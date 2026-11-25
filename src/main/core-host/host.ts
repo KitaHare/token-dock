@@ -1,0 +1,195 @@
+// 数据核心进程里的调度：先导近两天的日志和读额度（小条马上出数），再在后台补历史；之后定时轮询。
+// 不 import electron，依赖全部注入，方便测试。
+import { getDockMetrics, type DockMetrics } from '../../core/analytics/dock-metrics';
+import type { QuotaService } from '../../core/providers/quota-service';
+import type { UsageStore } from '../../core/storage/usage-store';
+import type { DockSnapshot, ProviderId, Settings } from '../../shared/contracts';
+import { buildSnapshot } from './snapshot';
+
+export interface Ingest {
+  runFastPass(): Promise<unknown>;
+  runBackfill(onProgress?: (p: { done: number; total: number }) => void): Promise<unknown>;
+  pollActive(): Promise<unknown>;
+}
+
+export interface HostDeps {
+  store: Pick<UsageStore, 'sumByTool' | 'sessionsActiveSince' | 'outputBetween'>;
+  ingest: Ingest;
+  quota: Pick<QuotaService, 'refresh' | 'states'>;
+  emit: (s: DockSnapshot) => void;
+  log: (line: string) => void;
+  now?: () => number;
+}
+
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+/** 有会话在跑时每 3 秒读一次新日志（每秒 token 数要跟得上），没在跑时 15 秒一次。 */
+export const POLL_BUSY_MS = 3 * SECOND;
+export const POLL_IDLE_MS = 15 * SECOND;
+/** 额度多久查一次：本地文件便宜，15 秒；Antigravity 本机服务 60 秒；DeepSeek 按设置。 */
+export const QUOTA_EVERY_MS: Record<Exclude<ProviderId, 'deepseek'>, number> = { claude: 15 * SECOND, codex: 15 * SECOND, gemini: MINUTE };
+export const TICK_MS = 3 * SECOND;
+
+function dayStart(now: number): number {
+  const d = new Date(now);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+function monthStart(now: number): number {
+  const d = new Date(now);
+  return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+}
+
+export class CoreHost {
+  private metrics: DockMetrics | null = null;
+  private backfillPercent: number | null = null;
+  private fastDone = false;
+  private nextPoll = 0;
+  private polling: Promise<void> | null = null;
+  private quotaChain: Promise<void> = Promise.resolve();
+  private readonly lastQuota = new Map<ProviderId, number>();
+  private lastEmitted = '';
+  private lastProgressEmit = 0;
+  private timer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(private readonly deps: HostDeps, private settings: Settings) {}
+
+  private now(): number {
+    return this.deps.now?.() ?? Date.now();
+  }
+
+  /** 开始：读额度和近两天日志并行，读完先出一次数，再补历史。 */
+  async start(): Promise<void> {
+    this.emit();
+    const t0 = this.now();
+    const quota = this.refreshQuota(this.shownProviders());
+    const fast = this.deps.ingest.runFastPass().then(
+      (stats) => {
+        this.fastDone = true;
+        this.computeMetrics();
+        this.deps.log(`近两天日志导入完成，用时 ${this.now() - t0}ms ${JSON.stringify(stats)}`);
+      },
+      (err: unknown) => {
+        this.fastDone = true;
+        this.deps.log(`近两天日志导入出错：${errorName(err)}`);
+      },
+    );
+    await Promise.all([quota, fast]);
+    this.emit();
+    this.timer = setInterval(() => void this.tick(), TICK_MS);
+    void this.backfill();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  private async backfill(): Promise<void> {
+    const t0 = this.now();
+    this.backfillPercent = 0;
+    try {
+      const stats = await this.deps.ingest.runBackfill(({ done, total }) => {
+        this.backfillPercent = total > 0 ? (done / total) * 100 : 100;
+        const now = this.now();
+        if (now - this.lastProgressEmit >= SECOND) {
+          this.lastProgressEmit = now;
+          this.emit();
+        }
+      });
+      this.deps.log(`历史日志补完，用时 ${this.now() - t0}ms ${JSON.stringify(stats)}`);
+    } catch (err) {
+      this.deps.log(`补历史日志出错：${errorName(err)}`);
+    }
+    this.backfillPercent = null;
+    this.computeMetrics();
+    this.emit();
+  }
+
+  updateSettings(settings: Settings): void {
+    const before = this.settings;
+    this.settings = settings;
+    const newlyShown = this.shownProviders().filter((id) => !before.shown[id]);
+    if (newlyShown.length > 0) void this.refreshQuota(newlyShown).then(() => this.emit());
+    this.emit();
+  }
+
+  /** 立即刷新：读新日志 + 查所有显示的家（含 DeepSeek）。ok=false 表示有的这次没读到。 */
+  async refreshNow(): Promise<boolean> {
+    await Promise.all([this.poll(), this.refreshQuota(this.shownProviders())]);
+    this.emit();
+    const shown = new Set(this.shownProviders());
+    return this.deps.quota.states().filter((s) => shown.has(s.provider)).every((s) => s.status.ok);
+  }
+
+  /** 定时：到点的才做。 */
+  async tick(): Promise<void> {
+    const now = this.now();
+    const due = this.shownProviders().filter((id) => now - (this.lastQuota.get(id) ?? 0) >= this.intervalOf(id));
+    await Promise.all([now >= this.nextPoll ? this.poll() : Promise.resolve(), due.length > 0 ? this.refreshQuota(due) : Promise.resolve()]);
+    this.computeMetrics();
+    this.emit();
+  }
+
+  private intervalOf(id: ProviderId): number {
+    return id === 'deepseek' ? this.settings.deepseekIntervalMinutes * MINUTE : QUOTA_EVERY_MS[id];
+  }
+
+  private shownProviders(): ProviderId[] {
+    return this.settings.order.filter((id) => this.settings.shown[id]);
+  }
+
+  private poll(): Promise<void> {
+    if (!this.fastDone) return Promise.resolve();
+    this.polling ??= this.deps.ingest.pollActive().then(
+      () => undefined,
+      (err: unknown) => this.deps.log(`读新日志出错：${errorName(err)}`),
+    ).finally(() => {
+      this.polling = null;
+      this.computeMetrics();
+      const busy = (this.metrics?.activeSessions.total ?? 0) > 0;
+      this.nextPoll = this.now() + (busy ? POLL_BUSY_MS : POLL_IDLE_MS);
+    });
+    return this.polling;
+  }
+
+  /** 排队执行：QuotaService 正在查时再调用会直接拿到上一次的结果，所以串起来。 */
+  private refreshQuota(ids: ProviderId[]): Promise<void> {
+    const now = this.now();
+    for (const id of ids) this.lastQuota.set(id, now);
+    this.quotaChain = this.quotaChain.then(() => this.deps.quota.refresh(ids)).catch((err: unknown) => this.deps.log(`查额度出错：${errorName(err)}`));
+    return this.quotaChain;
+  }
+
+  private computeMetrics(): void {
+    if (!this.fastDone) return;
+    const now = this.now();
+    try {
+      this.metrics = getDockMetrics(this.deps.store as UsageStore, { now, todayStart: dayStart(now), monthStart: monthStart(now) });
+    } catch (err) {
+      this.deps.log(`统计出错：${errorName(err)}`);
+    }
+  }
+
+  snapshot(): DockSnapshot {
+    return buildSnapshot({
+      now: this.now(),
+      settings: this.settings,
+      states: this.deps.quota.states(),
+      metrics: this.metrics,
+      backfillPercent: this.backfillPercent,
+    });
+  }
+
+  private emit(): void {
+    const s = this.snapshot();
+    const key = JSON.stringify({ ...s, generatedAt: '' });
+    if (key === this.lastEmitted) return;
+    this.lastEmitted = key;
+    this.deps.emit(s);
+  }
+}
+
+/** 日志里只记错误的类型，不记内容（内容可能带路径、令牌）。 */
+function errorName(err: unknown): string {
+  return err instanceof Error ? err.name : typeof err;
+}

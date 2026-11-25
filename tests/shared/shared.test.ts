@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS } from '../../src/shared/contracts';
+import { formatPercent } from '../../src/shared/format';
+import { clampTransparency, tintFor } from '../../src/shared/glass';
+import { applySettingsPatch, sanitizeSettings } from '../../src/shared/settings';
+import { agoText, resetText, updatedText } from '../../src/shared/time-text';
+
+describe('玻璃透明度换算（R-013）', () => {
+  it('磨砂：叠色 = (100 − 透明度) ÷ 100', () => {
+    expect(tintFor(80, false)).toBe(0.2);
+    expect(tintFor(40, false)).toBe(0.6);
+    expect(tintFor(100, false)).toBe(0);
+  });
+  it('退路：映射到 0.92–0.65，每档都比磨砂深', () => {
+    expect(tintFor(40, true)).toBe(0.92);
+    expect(tintFor(80, true)).toBe(0.74);
+    expect(tintFor(100, true)).toBe(0.65);
+    for (let t = 40; t <= 100; t += 5) expect(tintFor(t, true)).toBeGreaterThan(tintFor(t, false));
+  });
+  it('夹到 40–100、取整到 5；坏值用默认 80', () => {
+    expect(clampTransparency(12)).toBe(40);
+    expect(clampTransparency(140)).toBe(100);
+    expect(clampTransparency(83)).toBe(85);
+    expect(clampTransparency(82)).toBe(80);
+    expect(clampTransparency(Number.NaN)).toBe(80);
+    expect(clampTransparency('90')).toBe(80);
+  });
+});
+
+describe('百分号（R-014）', () => {
+  it('四舍五入成整数加 %，空值给 —', () => {
+    expect(formatPercent(61.4)).toBe('61%');
+    expect(formatPercent(99.5)).toBe('100%');
+    expect(formatPercent(0)).toBe('0%');
+    expect(formatPercent(null)).toBe('—');
+    expect(formatPercent(undefined)).toBe('—');
+    expect(formatPercent(Number.NaN)).toBe('—');
+  });
+});
+
+describe('时间说法', () => {
+  // 2026-11-25 是周三；本机时区
+  const now = new Date(2026, 10, 25, 10, 0).getTime();
+  it('多久以前', () => {
+    expect(agoText(now - 20_000, now)).toBe('刚刚');
+    expect(updatedText(now - 5 * 60_000, now)).toBe('5 分钟前更新');
+    expect(agoText(now - 3 * 3600_000, now)).toBe('3 小时前');
+    expect(agoText(now - 9 * 86400_000, now)).toBe('9 天前');
+  });
+  it('24 小时内说还有多久', () => {
+    expect(resetText(now + (2 * 60 + 14) * 60_000, now)).toBe('2 小时 14 分钟后重置');
+    expect(resetText(now + 38 * 60_000, now)).toBe('38 分钟后重置');
+    expect(resetText(now + 3 * 3600_000, now)).toBe('3 小时后重置');
+    expect(resetText(now + 30_000, now)).toBe('不到 1 分钟后重置');
+    expect(resetText(now - 1, now)).toBe('已过重置时间');
+  });
+  it('更远的说星期几、下周几', () => {
+    expect(resetText(new Date(2026, 10, 28, 1, 0).getTime(), now)).toBe('周六 01:00 重置');
+    expect(resetText(new Date(2026, 10, 30, 5, 12).getTime(), now)).toBe('下周一 05:12 重置');
+    expect(resetText(new Date(2026, 11, 12, 5, 12).getTime(), now)).toBe('12月12日 05:12 重置');
+  });
+});
+
+describe('设置校验', () => {
+  it('坏文件、空文件用默认设置', () => {
+    expect(sanitizeSettings(null)).toEqual(DEFAULT_SETTINGS);
+    expect(sanitizeSettings('x')).toEqual(DEFAULT_SETTINGS);
+  });
+  it('缺 glassTransparency 用 80；越界夹到 40–100；应急项只认 fallback', () => {
+    const s = sanitizeSettings({ orientation: 'top', layer: 'appbar', glassTransparency: 7, glassMode: 'weird' });
+    expect(s.orientation).toBe('top');
+    expect(s.layer).toBe('appbar');
+    expect(s.glassTransparency).toBe(40);
+    expect(s.glassMode).toBe('auto');
+    expect(sanitizeSettings({}).glassTransparency).toBe(80);
+    expect(sanitizeSettings({ glassMode: 'fallback' }).glassMode).toBe('fallback');
+  });
+  it('顺序去重、补齐；至少显示一家；DeepSeek 频率只认列表里的', () => {
+    const s = sanitizeSettings({
+      order: ['gemini', 'gemini', 'nope', 'claude'],
+      shown: { claude: false, codex: false, gemini: false, deepseek: false },
+      deepseekIntervalMinutes: 7,
+    });
+    expect(s.order).toEqual(['gemini', 'claude', 'codex', 'deepseek']);
+    expect(Object.values(s.shown).filter(Boolean)).toHaveLength(1);
+    expect(s.shown.gemini).toBe(true);
+    expect(s.deepseekIntervalMinutes).toBe(60);
+  });
+  it('合并改动时只改给的字段', () => {
+    const s = applySettingsPatch(DEFAULT_SETTINGS, { shown: { ...DEFAULT_SETTINGS.shown, deepseek: false }, glassTransparency: 55 });
+    expect(s.shown).toEqual({ claude: true, codex: true, gemini: true, deepseek: false });
+    expect(s.glassTransparency).toBe(55);
+    expect(s.layer).toBe(DEFAULT_SETTINGS.layer);
+  });
+});

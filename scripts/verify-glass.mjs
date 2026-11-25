@@ -1,0 +1,372 @@
+// 实机核对脚本（第 02 轮 PLAN.md 2.5）：在真机上跑 TokenDock，量磨砂、圆角、透明度、溢出、自动隐藏、退路、停靠栏，并截图。
+// 用法（先 npm run build）：npx electron scripts/verify-glass.mjs
+// 防误截：背景窗口置顶、截图只截背景窗口那一块、保存前核对背景像素（对不上说明有别的窗口挡在前面，不保存）。
+// 用单独的数据目录（不碰用户自己的设置）；结果写进 projects/token-dock/evidence/build-1/。
+import { app, BrowserWindow, desktopCapturer, screen } from 'electron';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const appDir = resolve(here, '..');
+const OUT = resolve(appDir, '../evidence/build-1');
+mkdirSync(OUT, { recursive: true });
+const tmp = mkdtempSync(join(tmpdir(), 'tokendock-verify-'));
+// 背景窗口有一部分被小条盖着时，Chromium 会误判它被挡住、停止往屏幕上画（实测只剩白底），核对时关掉这个判断
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+app.setPath('userData', join(tmp, 'userData'));
+process.env.TOKENDOCK_DATA_DIR = join(tmp, 'data');
+process.env.TOKENDOCK_TEST_HOOK = '1';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const results = [];
+function check(name, pass, detail) {
+  results.push({ name, pass: Boolean(pass), detail });
+  console.log(`${pass ? '通过' : '不通过'}  ${name}  ${JSON.stringify(detail)}`);
+}
+
+// ---------- 背景窗口 ----------
+const PARA = '本周完成了额度小条的需求确认和方案拍板。两份方案的分歧主要在玻璃效果的做法和数据核心放在哪个进程，最后决定先做半天技术验证再定。数据部分分成几包派给后端，界面和窗口管理自己写，要边改边看。下周计划：设计稿定稿以后开始实现，验收时各家数字要和官方界面对得上。';
+const BACKDROPS = {
+  doc: `<body style="margin:0;background:#f4f5f7;color:#1f2329;font:13px/1.9 'Microsoft YaHei UI',sans-serif;padding:24px 28px;overflow:hidden">${Array.from({ length: 40 }, () => `<p style="margin:0 0 6px">${PARA}</p>`).join('')}</body>`,
+  wall: `<body style="margin:0;overflow:hidden"><div style="position:fixed;inset:0;background-image:radial-gradient(600px 400px at 70% 30%, #ff8a3d 0%, rgba(255,138,61,0) 60%), radial-gradient(500px 500px at 20% 75%, #1fbf8f 0%, rgba(31,191,143,0) 65%), linear-gradient(160deg, #173a8c 0%, #5b2a9e 55%, #0e2546 100%)"></div></body>`,
+};
+let backdrop = null;
+let backdropBounds = null;
+/** 背景窗口比截图区四边各大 40（贴屏幕边的那边除外），磨砂取样不会取到背景外面的东西。 */
+async function showBackdrop(kind, region) {
+  const file = join(tmp, `backdrop-${kind}.html`);
+  writeFileSync(file, `<!doctype html><meta charset="utf-8">${BACKDROPS[kind]}`, 'utf8');
+  const b = screen.getPrimaryDisplay().bounds;
+  const x0 = Math.max(b.x, region.x - 40), y0 = Math.max(b.y, region.y - 40);
+  const x1 = Math.min(b.x + b.width, region.x + region.width + 40), y1 = Math.min(b.y + b.height, region.y + region.height + 40);
+  backdropBounds = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+  if (!backdrop) {
+    backdrop = new BrowserWindow({ ...backdropBounds, show: false, frame: false, resizable: true, skipTaskbar: true, focusable: false, alwaysOnTop: true, backgroundColor: '#ffffff' });
+  }
+  backdrop.setBounds(backdropBounds);
+  await backdrop.loadFile(file);
+  backdrop.showInactive();
+  await sleep(500);
+}
+
+// ---------- 截图和像素 ----------
+async function captureScreen(region) {
+  const d = screen.getPrimaryDisplay();
+  const sf = d.scaleFactor;
+  const [src] = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: Math.round(d.size.width * sf), height: Math.round(d.size.height * sf) } });
+  return src.thumbnail.crop({ x: Math.round(region.x * sf), y: Math.round(region.y * sf), width: Math.round(region.width * sf), height: Math.round(region.height * sf) });
+}
+function pixels(img) {
+  const { width, height } = img.getSize();
+  const bmp = img.toBitmap();
+  return {
+    width, height,
+    at(x, y) {
+      const i = (Math.round(y) * width + Math.round(x)) * 4;
+      return { r: bmp[i + 2], g: bmp[i + 1], b: bmp[i] };
+    },
+  };
+}
+const diff = (a, b) => Math.max(Math.abs(a.r - b.r), Math.abs(a.g - b.g), Math.abs(a.b - b.b));
+const lum = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+function stats(p, rect) {
+  const vals = [];
+  const sum = { r: 0, g: 0, b: 0 };
+  for (let y = rect.y; y < rect.y + rect.h; y++) {
+    for (let x = rect.x; x < rect.x + rect.w; x++) {
+      const c = p.at(x, y);
+      vals.push(lum(c));
+      sum.r += c.r; sum.g += c.g; sum.b += c.b;
+    }
+  }
+  const n = vals.length;
+  const mean = vals.reduce((a, v) => a + v, 0) / n;
+  const sd = Math.sqrt(vals.reduce((a, v) => a + (v - mean) ** 2, 0) / n);
+  return { mean, sd, rgb: { r: sum.r / n, g: sum.g / n, b: sum.b / n } };
+}
+
+/** 截屏 + 背景自己的渲染（参照）。返回两张图和换算函数（屏幕逻辑像素 → 图里的实际像素）。 */
+async function shoot(region) {
+  // 背景提到最前（压住用户自己的置顶小窗），再把小条、悬停卡提到背景前面
+  backdrop.moveTop();
+  for (const w of [dockWin(), edgeWin(), cardWin()]) if (w?.isVisible()) w.moveTop();
+  await sleep(400);
+  const shot = await captureScreen(region);
+  const ref = await backdrop.webContents.capturePage({ x: region.x - backdropBounds.x, y: region.y - backdropBounds.y, width: region.width, height: region.height });
+  const sf = screen.getPrimaryDisplay().scaleFactor;
+  return { shot, p: pixels(shot), ref: pixels(ref.resize({ width: shot.getSize().width, height: shot.getSize().height })), toPx: (x, y) => ({ x: (x - region.x) * sf, y: (y - region.y) * sf }), sf };
+}
+
+/** 保存前核对：背景窗口的四个角（小条和卡都不在那儿）必须和背景自己的渲染一样。 */
+function backdropOnTop(s, avoid) {
+  const { width, height } = s.p;
+  const pts = [[6, 6], [width - 6, 6], [6, height - 6], [width - 6, height - 6]];
+  const free = pts.filter(([x, y]) => !avoid.some((r) => x >= r.x - 4 && x <= r.x + r.w + 4 && y >= r.y - 4 && y <= r.y + r.h + 4));
+  const d = free.map(([x, y]) => ({ at: [x, y], diff: diff(s.p.at(x, y), s.ref.at(x, y)) }));
+  return { ok: free.length >= 2 && d.every((v) => v.diff < 30), d };
+}
+function save(s, name, avoid) {
+  const { ok, d } = backdropOnTop(s, avoid);
+  if (ok) writeFileSync(join(OUT, name), s.shot.toPNG());
+  check(`截图 ${name} 背景在最前面（没截到别的窗口）`, ok, { 保存: ok, 角: d });
+}
+
+// ---------- TokenDock 的窗口 ----------
+const viewWin = (v) => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.getURL().includes(`view=${v}`));
+const dockWin = () => viewWin('dock');
+const cardWin = () => viewWin('card');
+const edgeWin = () => viewWin('edge');
+async function waitFor(fn, ms = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const v = await fn();
+    if (v) return v;
+    await sleep(100);
+  }
+  return null;
+}
+const js = (w, code) => w.webContents.executeJavaScript(code);
+async function anchor(id) {
+  return js(dockWin(), `(() => { const r = document.querySelector('[data-p="${id}"]').getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height }; })()`);
+}
+/** 窗口在屏幕上的位置（逻辑像素），换成截图里的实际像素矩形。 */
+function pxRect(s, b) {
+  const tl = s.toPx(b.x, b.y);
+  return { x: Math.round(tl.x), y: Math.round(tl.y), w: Math.round(b.width * s.sf), h: Math.round(b.height * s.sf) };
+}
+
+// ---------- 固定数据：极端值 ----------
+function fixedSnapshot(now) {
+  const iso = (ms) => new Date(ms).toISOString();
+  const w = (pct, h) => ({ remainingPercent: pct, resetsAt: iso(now + h * 3600e3), isReset: false, isLow: pct < 10, seenAt: iso(now - 40 * 60e3) });
+  const notice = { title: 'Codex 最近没在用', text: '显示的是上次读到的数字，下次用 Codex 时自动更新。', badge: '最近没更新，悬停看详情' };
+  const base = { today: { tokens: 132_800_000, costUsd: null }, month: { tokens: 3_080_000_000, costUsd: null }, activeSessions: 0, sessions: [], updatedAt: iso(now - 40 * 60e3) };
+  return {
+    generatedAt: iso(now), todayTokens: 185_700_000, todayCostUsd: null, runningSessions: 3, tokensPerSecond: 98, backfill: null,
+    providers: [
+      { ...base, id: 'claude', displayName: 'Claude', plan: null, fiveHour: w(100, 2), week: w(100, 50), status: 'stale', issue: 'idle', notice: { ...notice, title: 'Claude Code 最近没在用' } },
+      { ...base, id: 'codex', displayName: 'GPT', plan: 'Plus', fiveHour: w(100, 1), week: w(100, 90), status: 'stale', issue: 'idle', notice },
+      { ...base, id: 'gemini', displayName: 'Gemini', plan: null, fiveHour: w(6, 3), week: w(9, 40), status: 'live', issue: null, notice: null, today: { tokens: null, costUsd: null }, month: { tokens: null, costUsd: null } },
+      { ...base, id: 'deepseek', displayName: 'DeepSeek', plan: null, balance: { amount: 12345.67, currency: 'CNY', isLow: false, granted: 0, toppedUp: 12345.67 }, status: 'error', issue: 'network', notice: { title: '这次没查到 DeepSeek 余额', text: '显示的是上次查到的余额。', badge: '这次没查到，悬停看详情' }, today: { tokens: null, costUsd: null }, month: { tokens: null, costUsd: null } },
+    ],
+  };
+}
+
+// ---------- 主流程 ----------
+app.whenReady().then(() => run().catch((err) => {
+  check('脚本跑完', false, String(err?.stack ?? err).split(String.fromCharCode(10)).slice(0, 4).join(' | '));
+  finish();
+}));
+
+async function run() {
+  const d = screen.getPrimaryDisplay();
+  const wa = d.workArea;
+  // 右侧一条（避开屏幕右下角：用户可能有自己的置顶小窗）
+  const rightRegion = { x: wa.x + wa.width - 460, y: wa.y + 80, width: 460, height: wa.height - 220 };
+  await showBackdrop('doc', rightRegion);
+  {
+    // 背景窗口真的画到屏幕上了：截图和背景自己的渲染逐点对得上（这时还没有小条）
+    const s = await shoot(rightRegion);
+    // 按块比平均亮度（逐点比会被文字的亚像素颜色干扰）
+    const blocks = [];
+    for (let i = 1; i < 4; i++) for (let j = 1; j < 4; j++) {
+      const r = { x: Math.round((s.p.width * i) / 4) - 20, y: Math.round((s.p.height * j) / 4) - 20, w: 40, h: 40 };
+      blocks.push(Math.abs(stats(s.p, r).mean - stats(s.ref, r).mean));
+    }
+    check('背景窗口画到屏幕上了（截图和背景自己的渲染对得上）', blocks.every((v) => v < 12), blocks.map((v) => +v.toFixed(1)));
+
+  }
+
+  await import(pathToFileURL(join(appDir, 'out/main/index.js')).href);
+  const hook = await waitFor(() => globalThis.__tokendock);
+  const dock = await waitFor(() => dockWin()?.isVisible() && dockWin());
+  check('小条出现了', Boolean(dock), dock ? dock.getBounds() : null);
+  if (!dock) return finish();
+  // 等数据核心出第一份数
+  const first = await waitFor(() => {
+    const snap = hook.wm.getSnapshot();
+    return snap && snap.todayTokens !== null && snap.providers.length > 0 && snap.providers.every((p) => p.status !== 'loading') && snap;
+  }, 30000);
+  check('数据核心出了第一份数', Boolean(first), first ? { todayTokens: first.todayTokens, providers: first.providers.map((p) => `${p.id}:${p.status}`) } : null);
+  if (!first) return finish();
+  await sleep(500);
+
+  // 1) 窗口正好包住内容：窗口尺寸 = 小条内容尺寸
+  const inner = await js(dock, `(() => { const r = document.querySelector('.dock-inner').getBoundingClientRect(); return { w: r.width, h: r.height }; })()`);
+  const db = dock.getBounds();
+  check('窗口贴合内容（一直在最上面，竖条）', Math.abs(db.width - inner.w) <= 1 && Math.abs(db.height - inner.h) <= 1, { window: db, content: inner });
+  check('竖条离屏幕右边 8', Math.abs(wa.x + wa.width - (db.x + db.width) - 8) <= 1, { right: wa.x + wa.width - (db.x + db.width) });
+
+  // 2) 白底文档 × 透明度 40 / 80 / 100（悬停 Claude）
+  hook.wm.hoverEnter('claude', await anchor('claude'));
+  const card = await waitFor(() => cardWin()?.isVisible() && cardWin());
+  check('悬停卡出现了', Boolean(card), card?.getBounds());
+  const lumByT = {};
+  let ringByT = {};
+  for (const t of [40, 80, 100]) {
+    hook.wm.updateSettings({ glassTransparency: t });
+    await sleep(500);
+    const s = await shoot(rightRegion);
+    const cb = cardWin().getBounds();
+    const cr = pxRect(s, cb);
+    // 悬停卡左边内边距那一条（没有字）
+    const strip = { x: cr.x + Math.round(4 * s.sf), y: cr.y + Math.round(20 * s.sf), w: Math.round(8 * s.sf), h: cr.h - Math.round(40 * s.sf) };
+    const st = stats(s.p, strip);
+    const sr = stats(s.ref, strip);
+    lumByT[t] = Math.round(st.mean);
+    if (t === 80) {
+      check('白底文档上背后的字被糊开（明暗差比原图小一半以上）', st.sd < sr.sd * 0.5 && sr.sd > 20, { 磨砂后: +st.sd.toFixed(1), 原图: +sr.sd.toFixed(1) });
+    }
+    // 圆环颜色：Claude 外圈最上面那一点
+    const ring = await js(dock, `(() => { const r = document.querySelector('[data-p="claude"] svg.rings').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height * 3 / 48 }; })()`);
+    const rp = s.toPx(dockWin().getBounds().x + ring.x, dockWin().getBounds().y + ring.y);
+    ringByT[t] = s.p.at(rp.x, rp.y);
+    save(s, `doc-hover-claude-${t}.png`, [cr, pxRect(s, dockWin().getBounds())]);
+  }
+  check('透明度 40% / 80% / 100% 时白底上越来越亮', lumByT[40] < lumByT[80] && lumByT[80] < lumByT[100], lumByT);
+  check('圆环颜色不随透明度变', diff(ringByT[40], ringByT[100]) < 40, ringByT);
+  hook.wm.updateSettings({ glassTransparency: 80 });
+
+  // 3) 彩色壁纸：窗口带着背景的颜色（不是灰板、黑板）
+  await showBackdrop('wall', rightRegion);
+  hook.wm.hoverEnter('codex', await anchor('codex'));
+  await sleep(600);
+  {
+    const s = await shoot(rightRegion);
+    const cr = pxRect(s, cardWin().getBounds());
+    const strip = { x: cr.x + Math.round(4 * s.sf), y: cr.y + Math.round(20 * s.sf), w: Math.round(8 * s.sf), h: cr.h - Math.round(40 * s.sf) };
+    const st = stats(s.p, strip).rgb;
+    const sr = stats(s.ref, strip).rgb;
+    const tint = 0.2;
+    const expect = { r: sr.r * (1 - tint) + 16 * tint, g: sr.g * (1 - tint) + 20 * tint, b: sr.b * (1 - tint) + 28 * tint };
+    const fmt = (c) => [c.r, c.g, c.b].map(Math.round);
+    check('彩色背景上悬停卡带着背景的颜色', diff(st, expect) < 30 && Math.max(sr.r, sr.g, sr.b) - Math.min(sr.r, sr.g, sr.b) > 30, { 实际: fmt(st), 预期: fmt(expect), 背景: fmt(sr) });
+    // 圆角：窗口矩形四个角往里 1 像素（圆角外面）应该和窗口外 3 像素处一样是没模糊的背景；有方块的话会暗 20%。
+    // 用同一张截图比（截图和背景自己的渲染之间本来就差十几个色阶）；壁纸颜色平滑，相邻几个像素本来就差不多。
+    const corners = (r) => [
+      [[r.x + 1, r.y + 1], [r.x - 3, r.y - 3]],
+      [[r.x + r.w - 2, r.y + 1], [r.x + r.w + 2, r.y - 3]],
+      [[r.x + 1, r.y + r.h - 2], [r.x - 3, r.y + r.h + 2]],
+      [[r.x + r.w - 2, r.y + r.h - 2], [r.x + r.w + 2, r.y + r.h + 2]],
+    ].map(([[x, y], [ox, oy]]) => diff(s.p.at(x, y), s.p.at(ox, oy)));
+    const cd = corners(cr);
+    check('悬停卡四个角外面是背景色（圆角 8，没有方块）', cd.every((v) => v < 12), cd);
+    const dd = corners(pxRect(s, dockWin().getBounds()));
+    check('小条四个角外面是背景色（圆角 8，没有方块）', dd.every((v) => v < 12), dd);
+    save(s, 'wall-hover-codex.png', [cr, pxRect(s, dockWin().getBounds())]);
+  }
+
+  // 4) 极端值「100%/100%」+ 角标不溢出、不折行；金额和 token 数不带「%」
+  hook.setFixedSnapshot(fixedSnapshot(Date.now()));
+  await sleep(500);
+  const overflow = await js(dock, `(() => [...document.querySelectorAll('.provider .vals')].map((v) => ({ text: v.textContent, sw: v.scrollWidth, cw: v.clientWidth, h: v.getBoundingClientRect().height, btn: v.closest('.provider').scrollWidth <= v.closest('.provider').clientWidth })))()`);
+  check('竖条「100%/100%」+ 角标不溢出、不折行', overflow.every((o) => o.sw <= o.cw + 0.5 && o.h < 22 && o.btn), overflow);
+  const texts = await js(dock, `(() => ({ stats: [...document.querySelectorAll('.stat .value')].map((e) => e.textContent), vals: [...document.querySelectorAll('.provider .vals')].map((e) => e.textContent) }))()`);
+  const pctOk = texts.vals.slice(0, 3).every((t) => /^\d+%\/\d+%$|^—\/—$/.test(t)) && !/%/.test(texts.vals[3]) && texts.stats.every((t) => !/%/.test(t));
+  check('百分比带「%」，金额和 token 数不带', pctOk, texts);
+  hook.wm.hoverEnter('deepseek', await anchor('deepseek'));
+  await sleep(500);
+  const cardText = await js(cardWin(), 'document.querySelector(".card-inner").innerText');
+  check('DeepSeek 悬停卡金额不带「%」', !/%/.test(cardText), cardText.replace(/\n/g, ' | '));
+  {
+    const s = await shoot(rightRegion);
+    save(s, 'extreme-values.png', [pxRect(s, cardWin().getBounds()), pxRect(s, dockWin().getBounds())]);
+  }
+  // 横条也量一次
+  hook.wm.updateSettings({ orientation: 'top' });
+  await sleep(800);
+  const topOverflow = await js(dockWin(), `(() => [...document.querySelectorAll('.stat, .provider .vals')].map((v) => ({ text: v.textContent, h: v.getBoundingClientRect().height })))()`);
+  check('横条统计块和数值都是一行', topOverflow.every((o) => o.h < 40), topOverflow);
+  const topInner = await js(dockWin(), `(() => { const r = document.querySelector('.dock-inner').getBoundingClientRect(); return { w: r.width, h: r.height }; })()`);
+  const tb = dockWin().getBounds();
+  check('窗口贴合内容（一直在最上面，横条）', Math.abs(tb.width - topInner.w) <= 1 && Math.abs(tb.height - topInner.h) <= 1, { window: tb, content: topInner });
+  {
+    const topRegion = { x: Math.round(wa.x + wa.width / 2 - 480), y: wa.y, width: 960, height: 400 };
+    await showBackdrop('wall', topRegion);
+    hook.wm.hoverEnter('codex', await anchor('codex'));
+    await sleep(600);
+    const s = await shoot(topRegion);
+    save(s, 'top-topmost-hover.png', [pxRect(s, cardWin().getBounds()), pxRect(s, dockWin().getBounds())]);
+  }
+  hook.setFixedSnapshot(null);
+  hook.wm.unpin();
+  hook.wm.updateSettings({ orientation: 'right' });
+  await showBackdrop('wall', rightRegion);
+  await sleep(600);
+
+  // 5) 自动隐藏：收起时小条窗口不可见，只剩细线
+  hook.wm.updateSettings({ layer: 'autohide' });
+  const collapsed = await waitFor(() => !dockWin().isVisible() && edgeWin()?.isVisible(), 4000);
+  check('自动隐藏收起时小条窗口不可见、细线出现', Boolean(collapsed), { dock: dockWin().isVisible(), edge: edgeWin()?.isVisible(), edgeBounds: edgeWin()?.getBounds() });
+  if (collapsed) {
+    const s = await shoot(rightRegion);
+    save(s, 'autohide-collapsed.png', [pxRect(s, edgeWin().getBounds())]);
+  }
+  // 打开设置时展开并保持
+  hook.wm.openSettings();
+  const expanded = await waitFor(() => dockWin().isVisible(), 3000);
+  await sleep(800);
+  check('自动隐藏时打开设置，小条展开并保持', Boolean(expanded) && dockWin().isVisible(), {});
+  const settingsWin = viewWin('settings');
+  if (settingsWin) {
+    await sleep(300);
+    const img = await settingsWin.webContents.capturePage();
+    writeFileSync(join(OUT, 'settings.png'), img.toPNG());
+    const sb = settingsWin.getBounds();
+    const sh = await js(settingsWin, 'document.querySelector(".settings").getBoundingClientRect().height');
+    check('设置窗口高度贴合内容', Math.abs(sb.height - Math.ceil(sh)) <= 1, { window: sb, content: sh });
+  }
+  hook.wm.closeSettings();
+
+  // 6) 退路：配置文件应急项 glassMode = fallback
+  hook.wm.updateSettings({ layer: 'topmost' });
+  await sleep(500);
+  hook.wm.updateSettings({ glassMode: 'fallback' });
+  await sleep(500);
+  const g = hook.wm.getGlass();
+  const tint = await js(dockWin(), 'getComputedStyle(document.documentElement).getPropertyValue("--tint")');
+  check('应急项 glassMode=fallback 时走退路、叠色按 0.74', g.mode === 'fallback' && g.reason === 'forced' && Math.abs(Number(tint) - 0.74) < 0.01, { glass: g, tint });
+  hook.wm.hoverEnter('claude', await anchor('claude'));
+  await sleep(600);
+  {
+    const s = await shoot(rightRegion);
+    save(s, 'fallback-hover-claude.png', [pxRect(s, cardWin().getBounds()), pxRect(s, dockWin().getBounds())]);
+  }
+  hook.wm.unpin();
+  hook.wm.updateSettings({ glassMode: 'auto' });
+  await sleep(400);
+  check('应急项改回 auto 后恢复磨砂', hook.wm.getGlass().mode === 'frosted', hook.wm.getGlass());
+
+  // 7) 占一条屏幕边：贴右边、从顶到任务栏、直角
+  hook.wm.updateSettings({ layer: 'appbar' });
+  await sleep(1200);
+  {
+    const ab = dockWin().getBounds();
+    const d2 = screen.getPrimaryDisplay();
+    check('停靠栏贴右边、宽 88、高到任务栏上沿', Math.abs(ab.x + ab.width - (d2.bounds.x + d2.bounds.width)) <= 1 && Math.abs(ab.width - 88) <= 1 && Math.abs(ab.y - d2.bounds.y) <= 1, { dock: ab, workArea: d2.workArea });
+    check('其他窗口的工作区让出了这一条', Math.abs(d2.workArea.x + d2.workArea.width - ab.x) <= 1, { workArea: d2.workArea });
+    const region = { x: d2.bounds.x + d2.bounds.width - 460, y: d2.bounds.y, width: 460, height: 600 };
+    await showBackdrop('wall', region);
+    const s = await shoot(region);
+    const dr = pxRect(s, ab);
+    const corner = diff(s.p.at(dr.x + 1, dr.y + 1), s.ref.at(dr.x + 1, dr.y + 1));
+    check('停靠栏是直角（角上也是玻璃）', corner > 8, { corner });
+    save(s, 'appbar-right.png', [dr]);
+  }
+  hook.wm.updateSettings({ layer: 'topmost' });
+  await sleep(800);
+  const restored = screen.getPrimaryDisplay();
+  check('换回「一直在最上面」后工作区还给系统', restored.workArea.width === wa.width, { before: wa, after: restored.workArea });
+
+  finish();
+}
+
+function finish() {
+  const pass = results.filter((r) => r.pass).length;
+  writeFileSync(join(OUT, 'verify-glass.json'), JSON.stringify({ ranAt: new Date().toISOString(), pass, total: results.length, results }, null, 2), 'utf8');
+  console.log(`\n${pass}/${results.length} 通过`);
+  backdrop?.destroy();
+  app.quit();
+}

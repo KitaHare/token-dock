@@ -1,0 +1,83 @@
+// 界面上的文字（设计稿 draft-5 的写法）。纯函数，单元测试覆盖。
+import type { DeepSeekInterval, GlassFallbackReason, ProviderCard, ProviderId, QuotaWindow } from '@shared/contracts';
+import { formatMoney, formatPercent, formatTokens } from '@shared/format';
+import { resetText, updatedText } from '@shared/time-text';
+
+export const NAMES: Record<ProviderId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek' };
+export const SETTING_NAMES: Record<ProviderId, string> = {
+  claude: 'Claude（Claude Code）',
+  codex: 'GPT（Codex）',
+  gemini: 'Gemini（Antigravity）',
+  deepseek: 'DeepSeek（API 余额）',
+};
+/** 数据从哪个工具来。 */
+export const SOURCE_TOOL: Record<ProviderId, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Antigravity', deepseek: 'DeepSeek' };
+
+export const LOADING_TEXT: Record<ProviderId, string> = {
+  claude: '正在读取额度和今日用量。第一次启动会在后台导入历史记录，不影响看当前额度。',
+  codex: '正在读取额度和今日用量。第一次启动会在后台导入历史记录，不影响看当前额度。',
+  gemini: '正在连接本机的 Antigravity 读取额度。',
+  deepseek: '正在查询 API 余额。',
+};
+
+/** 磨砂用不了时的原因（第 02 轮 PLAN.md 2.3 的五种；文案定稿于 design/draft-5/app.js）。 */
+export const FALLBACK_TEXT: Record<GlassFallbackReason, string> = {
+  'transparency-off': 'Windows 的透明效果已关闭（或正处于节能模式），小条和详情卡改成了半透明深色。在 Windows 设置 → 个性化 → 颜色里打开「透明效果」后自动恢复。',
+  'high-contrast': 'Windows 正在使用高对比度主题，小条和详情卡改成了半透明深色；关掉高对比度后自动恢复。',
+  unsupported: '这台电脑的 Windows 用不了磨砂效果，小条和详情卡改成了半透明深色。',
+  'api-failed': '这台电脑的 Windows 用不了磨砂效果，小条和详情卡改成了半透明深色。',
+  forced: '配置文件里设成了一直用半透明深色，没有开磨砂。',
+};
+
+export const INTERVAL_LABEL: Record<DeepSeekInterval, string> = {
+  5: '5 分钟', 15: '15 分钟', 30: '30 分钟', 60: '1 小时', 360: '6 小时', 720: '12 小时', 1440: '24 小时',
+};
+
+export function freqText(minutes: DeepSeekInterval): string {
+  return `每 ${INTERVAL_LABEL[minutes]}查一次（可在设置里改）`;
+}
+
+/** 进度条下面那一行：什么时候重置。 */
+export function resetLine(card: ProviderCard, kind: 'fiveHour' | 'week', now: number): string {
+  const w = card[kind];
+  const other = card[kind === 'fiveHour' ? 'week' : 'fiveHour'];
+  if (!w) return '';
+  if (w.isReset && other?.isReset) return '已过重置时间';
+  if (w.isReset) return `已过重置时间，按满额显示；下次用 ${SOURCE_TOOL[card.id]} 时更新`;
+  if (w.remainingPercent !== null && w.remainingPercent >= 100) return kind === 'fiveHour' ? '5 小时内没用过' : '一周内没用过';
+  return w.resetsAt ? resetText(Date.parse(w.resetsAt), now) : '';
+}
+
+export function updatedLine(card: ProviderCard, now: number): string {
+  return card.updatedAt ? updatedText(Date.parse(card.updatedAt), now) : '';
+}
+
+function pct(w: QuotaWindow | undefined): string {
+  return formatPercent(w?.remainingPercent);
+}
+
+/** 小条上 DeepSeek 下面那行。 */
+export function deepseekDockLabel(card: ProviderCard): string {
+  if (card.status === 'loading') return '读取中';
+  if (!card.balance) return card.issue === 'no-key' ? '没设 Key' : '没查到';
+  return formatMoney(card.balance.amount, card.balance.currency);
+}
+
+/** 读屏用的完整说明：悬停卡是单独的窗口，读屏读不到，所以把内容放进按钮的描述里（Gemini 审稿第 12 条）。 */
+export function srText(card: ProviderCard, now: number, interval: DeepSeekInterval): string {
+  if (card.status === 'loading') return LOADING_TEXT[card.id];
+  const notice = card.notice ? `${card.notice.title}。${card.notice.text}` : '';
+  const updated = updatedLine(card, now);
+  if (card.id === 'deepseek') {
+    const b = card.balance;
+    if (!b) return notice;
+    const money = (v: number | null) => (v === null ? '—' : formatMoney(v, b.currency));
+    return `余额 ${money(b.amount)}${b.isLow ? '，余额低于 ¥5' : ''}；赠送 ${money(b.granted)}，充值 ${money(b.toppedUp)}；${freqText(interval)}；${updated}。${notice}`;
+  }
+  if (card.status === 'never') return notice;
+  const plan = card.plan ? `${card.plan} 套餐；` : '';
+  const five = `5 小时剩 ${pct(card.fiveHour)}${card.fiveHour?.isReset ? '（已重置）' : ''}，${resetLine(card, 'fiveHour', now)}`;
+  const week = `一周剩 ${pct(card.week)}${card.week?.isReset ? '（已重置）' : ''}，${resetLine(card, 'week', now)}`;
+  const totals = card.today.tokens === null ? '' : `今日 ${formatTokens(card.today.tokens)} token，本月 ${formatTokens(card.month.tokens ?? 0)} token；`;
+  return `${plan}${five}；${week}；${totals}${updated}。${notice}`;
+}

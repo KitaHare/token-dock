@@ -1,37 +1,212 @@
-// Electron 主进程入口。骨架阶段只开一个小条窗口；窗口外壳（三种显示方式、两种位置、玻璃、托盘）在技术验证之后写。
+// Electron 主进程入口：只允许开一个；建窗口、托盘、数据核心进程；转发界面和数据核心之间的消息。
 import { join } from 'node:path';
-import { app, BrowserWindow, session } from 'electron';
+import { Menu, Tray, app, ipcMain, session, utilityProcess, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type UtilityProcess } from 'electron';
+import { IPC, PROVIDER_IDS, type AnchorRect, type ProviderId, type Settings, type ViewName } from '../shared/contracts';
+import type { CorePaths, FromCore, ToCore } from './core-host/protocol';
+import { initLog, log } from './log';
+import { SettingsStore } from './settings-store';
+import { trayIcon } from './tray-icon';
+import { WindowManager } from './window-manager';
 
-function createDock(): BrowserWindow {
-  const win = new BrowserWindow({
-    width: 76,
-    height: 560,
-    frame: false,
-    resizable: false,
-    skipTaskbar: true,
-    show: false,
-    backgroundColor: '#00000000',
-    webPreferences: {
-      preload: join(__dirname, '../preload/index.mjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-  win.once('ready-to-show', () => win.show());
-  if (process.env['ELECTRON_RENDERER_URL']) void win.loadURL(process.env['ELECTRON_RENDERER_URL']);
-  else void win.loadFile(join(__dirname, '../renderer/index.html'));
-  return win;
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  process.exit(0);
 }
 
+const home = app.getPath('home');
+// 核对脚本（scripts/verify-glass.mjs）用单独的数据目录，不碰用户自己的设置
+const dataDir = process.env['TOKENDOCK_DATA_DIR'] || join(home, '.token-dock');
+initLog(join(dataDir, 'app.log'));
+const claudeHome = process.env['CLAUDE_CONFIG_DIR'] || join(home, '.claude');
+const codexHome = process.env['CODEX_HOME'] || join(home, '.codex');
+const paths: CorePaths = {
+  db: join(dataDir, 'tokendock.db'),
+  claudeProjects: join(claudeHome, 'projects'),
+  codexRoots: [join(codexHome, 'sessions'), join(codexHome, 'archived_sessions')],
+  claudeQuotaDir: join(home, '.quota-widget'),
+  antigravityHubDir: join(home, '.gemini', 'antigravity', 'daemon'),
+};
+
+const store = new SettingsStore(join(dataDir, 'settings.json'), (what) => log(what));
+let quitting = false;
+let tray: Tray | null = null;
+
+// ---------- 数据核心进程 ----------
+
+let core: UtilityProcess | null = null;
+let coreRestarts = 0;
+let refreshSeq = 0;
+const pendingRefresh = new Map<number, (r: { ok: boolean }) => void>();
+
+function toCore(msg: ToCore): void {
+  core?.postMessage(msg);
+}
+
+function startCore(): void {
+  const child = utilityProcess.fork(join(__dirname, 'core-host.js'), [], { serviceName: 'TokenDock 数据核心' });
+  core = child;
+  child.on('message', (msg: FromCore) => {
+    if (msg.type === 'snapshot') {
+      if (!fixedSnapshot) wm.applySnapshot(msg.snapshot);
+    }
+    else if (msg.type === 'refreshDone') {
+      pendingRefresh.get(msg.id)?.({ ok: msg.ok });
+      pendingRefresh.delete(msg.id);
+    } else if (msg.type === 'log') log(`数据核心：${msg.line}`);
+  });
+  child.on('exit', (code) => {
+    core = null;
+    for (const resolve of pendingRefresh.values()) resolve({ ok: false });
+    pendingRefresh.clear();
+    if (quitting) return;
+    log(`数据核心退出了（代码 ${code}）`);
+    if (coreRestarts < 5) {
+      coreRestarts++;
+      setTimeout(startCore, 2000 * coreRestarts);
+    }
+  });
+  child.postMessage({ type: 'init', settings: store.get(), paths } satisfies ToCore);
+}
+
+function refreshNow(): Promise<{ ok: boolean }> {
+  if (!core) return Promise.resolve({ ok: false });
+  const id = ++refreshSeq;
+  return new Promise((resolve) => {
+    pendingRefresh.set(id, resolve);
+    toCore({ type: 'refresh', id });
+    setTimeout(() => {
+      if (pendingRefresh.delete(id)) resolve({ ok: false });
+    }, 30_000);
+  });
+}
+
+// ---------- 窗口 ----------
+
+function load(win: BrowserWindow, view: ViewName): void {
+  const dev = process.env['ELECTRON_RENDERER_URL'];
+  if (dev) void win.loadURL(`${dev}?view=${view}`);
+  else void win.loadFile(join(__dirname, '../renderer/index.html'), { query: { view } });
+}
+
+function applyAutostart(on: boolean): void {
+  if (!app.isPackaged) {
+    log('开发模式不写开机自启');
+    return;
+  }
+  // 只写 HKCU\Software\Microsoft\Windows\CurrentVersion\Run\TokenDock（PROJECT.md 已批准）
+  app.setLoginItemSettings({ openAtLogin: on, name: 'TokenDock', path: process.execPath, args: [] });
+}
+
+const wm = new WindowManager({
+  preload: join(__dirname, '../preload/index.cjs'),
+  load,
+  store,
+  onSettingsChanged(next: Settings, prev: Settings) {
+    toCore({ type: 'settings', settings: next });
+    if (next.autostart !== prev.autostart) applyAutostart(next.autostart);
+  },
+  refreshNow,
+  quit: () => app.quit(),
+  log,
+  onMenuChanged: () => tray?.setContextMenu(Menu.buildFromTemplate(wm.menuTemplate())),
+});
+
+// 只给核对脚本用：TOKENDOCK_TEST_HOOK=1 时把窗口管理器挂出来，可以注入固定数据（比如极端值「100%/100%」）
+let fixedSnapshot = false;
+if (process.env['TOKENDOCK_TEST_HOOK'] === '1') {
+  (globalThis as Record<string, unknown>)['__tokendock'] = {
+    wm,
+    store,
+    setFixedSnapshot(s: Parameters<WindowManager['applySnapshot']>[0] | null) {
+      fixedSnapshot = s !== null;
+      if (s) wm.applySnapshot(s);
+    },
+  };
+}
+
+// ---------- 界面消息（先核对来源和参数） ----------
+
+const isProvider = (v: unknown): v is ProviderId => typeof v === 'string' && (PROVIDER_IDS as readonly string[]).includes(v);
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 100_000;
+const isRect = (v: unknown): v is AnchorRect => {
+  const r = v as AnchorRect | null;
+  return !!r && isNum(r.x) && isNum(r.y) && isNum(r.width) && isNum(r.height);
+};
+/** 界面能改的设置项；glassMode 是应急项，只能手改配置文件。 */
+const EDITABLE: ReadonlyArray<keyof Settings> = ['orientation', 'layer', 'order', 'shown', 'deepseekIntervalMinutes', 'autostart', 'glassTransparency'];
+function cleanPatch(v: unknown): Partial<Settings> {
+  if (!v || typeof v !== 'object') return {};
+  const out: Record<string, unknown> = {};
+  for (const k of EDITABLE) if (k in v) out[k] = (v as Record<string, unknown>)[k];
+  return out as Partial<Settings>;
+}
+
+function on(channel: string, fn: (e: IpcMainEvent, ...args: unknown[]) => void): void {
+  ipcMain.on(channel, (e, ...args) => {
+    if (wm.isOwnSender(e.sender)) fn(e, ...args);
+  });
+}
+function handle(channel: string, fn: (e: IpcMainInvokeEvent, ...args: unknown[]) => unknown): void {
+  ipcMain.handle(channel, (e, ...args) => {
+    if (!wm.isOwnSender(e.sender)) throw new Error('拒绝');
+    return fn(e, ...args);
+  });
+}
+
+handle(IPC.getInitial, () => ({ snapshot: wm.getSnapshot(), settings: wm.effectiveSettings(), glass: wm.getGlass(), hover: wm.getHover() }));
+handle(IPC.refreshNow, () => refreshNow());
+handle(IPC.updateSettings, (_e, patch) => wm.updateSettings(cleanPatch(patch)));
+on(IPC.previewSettings, (_e, patch) => wm.previewSettings(cleanPatch(patch)));
+on(IPC.reportContentSize, (e, size) => {
+  const s = size as { width: unknown; height: unknown; key?: unknown };
+  if (!s || !isNum(s.width) || !isNum(s.height) || s.width <= 0 || s.height <= 0) return;
+  wm.reportContentSize(e.sender, { width: s.width, height: s.height, key: typeof s.key === 'string' ? s.key.slice(0, 64) : '' });
+});
+on(IPC.openSettings, () => wm.openSettings());
+on(IPC.closeSettings, () => wm.closeSettings());
+on(IPC.hoverEnter, (_e, id, rect) => isProvider(id) && isRect(rect) && wm.hoverEnter(id, rect));
+on(IPC.hoverLeave, () => wm.hoverLeave());
+on(IPC.togglePin, (_e, id, rect) => isProvider(id) && isRect(rect) && wm.togglePin(id, rect));
+on(IPC.unpin, () => wm.unpin());
+on(IPC.cardPointer, (_e, inside) => wm.cardPointer(inside === true));
+on(IPC.keyboardFocus, (_e, focused) => wm.reportKeyboardFocus(focused === true));
+on(IPC.contextMenu, () => wm.showContextMenu());
+
+// ---------- 生命周期 ----------
+
+app.on('second-instance', () => wm.openSettings());
+
 app.whenReady().then(() => {
+  log(`启动 TokenDock ${app.getVersion()}`);
   // 界面进程一律不许联网（C-002）：只放行本地页面和开发时的本机服务
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
     const url = details.url;
-    const allowed = url.startsWith('file:') || url.startsWith('devtools:') || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(url);
+    const allowed = url.startsWith('file:') || url.startsWith('devtools:') || url.startsWith('data:') || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(url);
     callback({ cancel: !allowed });
   });
-  createDock();
+  wm.create();
+  startCore();
+  tray = new Tray(trayIcon());
+  tray.setToolTip('TokenDock');
+  tray.setContextMenu(Menu.buildFromTemplate(wm.menuTemplate()));
+  tray.on('click', () => wm.openSettings());
 });
 
-app.on('window-all-closed', () => app.quit());
+// 托盘程序：关掉设置窗口不退出
+app.on('window-all-closed', () => {});
+
+app.on('before-quit', () => {
+  quitting = true;
+  wm.dispose();
+  toCore({ type: 'shutdown' });
+  const c = core;
+  setTimeout(() => c?.kill(), 1500);
+});
+
+// 异常退出时也要把屏幕边还给系统
+process.on('exit', () => wm.dispose());
+process.on('uncaughtException', (err) => {
+  log(`主进程异常：${err.name}`);
+  wm.dispose();
+  app.exit(1);
+});

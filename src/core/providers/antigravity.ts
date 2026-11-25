@@ -24,7 +24,8 @@ function parseReading(text: string, now: number): QuotaReading | null {
   const groups = response?.groups;
   if (!Array.isArray(groups)) return null;
 
-  const group = groups.map(record).find((entry) => entry?.name === 'Gemini Models');
+  // 真实返回里组名在 displayName（2026-11-25 实测）；也认 name，防止以后改回去
+  const group = groups.map(record).find((entry) => (entry?.displayName ?? entry?.name) === 'Gemini Models');
   if (!Array.isArray(group?.buckets)) return null;
 
   let fiveHour: QuotaWindowReading | null = null;
@@ -34,8 +35,10 @@ function parseReading(text: string, now: number): QuotaReading | null {
     if (bucket?.window !== '5h' && bucket?.window !== 'weekly') continue;
 
     const remaining = bucket.remainingFraction === undefined ? 0 : bucket.remainingFraction;
-    const resetsAt = parseTime(bucket.resetTime);
-    if (typeof remaining !== 'number' || !(remaining >= 0 && remaining <= 1) || resetsAt === null) return null;
+    // 额度满着（这一档没用过）时没有 resetTime（2026-11-25 实测），重置时间记为未知
+    const resetsAt = bucket.resetTime === undefined ? null : parseTime(bucket.resetTime);
+    if (typeof remaining !== 'number' || !(remaining >= 0 && remaining <= 1)) return null;
+    if (bucket.resetTime !== undefined && resetsAt === null) return null;
 
     const window = { usedPercent: (1 - remaining) * 100, resetsAt };
     if (bucket.window === '5h') fiveHour = window;

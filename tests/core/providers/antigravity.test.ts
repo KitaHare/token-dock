@@ -9,24 +9,27 @@ const now = Date.parse('2026-11-25T03:52:00Z');
 const csrfToken = 'fake-csrf-secret-782';
 const fiveHourReset = '2026-11-25T05:36:17Z';
 const weeklyReset = '2026-11-30T20:20:23Z';
+// 结构照 2026-11-25 真机返回（组名在 displayName；满着的档没有 resetTime），说明文字换成了占位
 const quotaText = JSON.stringify({
   response: {
     groups: [
       {
-        name: 'Claude and GPT models',
+        displayName: 'Gemini Models',
+        description: 'placeholder',
         buckets: [
-          { window: '5h', remainingFraction: 1, resetTime: fiveHourReset },
-          { window: 'weekly', remainingFraction: 1, resetTime: weeklyReset },
+          { bucketId: 'gemini-weekly', displayName: 'Weekly Limit Remaining', window: 'weekly', remainingFraction: 0.573, resetTime: weeklyReset },
+          { bucketId: 'gemini-5h', displayName: 'Five Hour Limit Remaining', window: '5h', resetTime: fiveHourReset },
         ],
       },
       {
-        name: 'Gemini Models',
+        displayName: 'Claude and GPT models',
         buckets: [
-          { window: '5h', resetTime: fiveHourReset },
-          { window: 'weekly', remainingFraction: 0.573, resetTime: weeklyReset },
+          { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 1 },
+          { bucketId: '3p-5h', window: '5h', remainingFraction: 1 },
         ],
       },
     ],
+    description: 'placeholder',
   },
   ignored: csrfToken,
 });
@@ -116,17 +119,48 @@ it('没有运行中的服务，或端口已换了归属时，返回 not-running'
   expect(raw).not.toHaveBeenCalled();
 });
 
+it('额度满着的那一档没有 resetTime 时按剩 100%、重置时间未知；也认旧的 name 字段', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-gemini-'));
+  await writeHub(dir.path, 12345, 53711);
+  const raw = vi.fn<RawRequest>().mockResolvedValue({
+    status: 200,
+    text: JSON.stringify({ response: { groups: [{ name: 'Gemini Models', buckets: [
+      { window: '5h', remainingFraction: 1 },
+      { window: 'weekly', remainingFraction: 0.25, resetTime: weeklyReset },
+    ] }] } }),
+  });
+  const result = await readGeminiQuota({
+    hubDir: dir.path,
+    http: createGuardedHttp(raw),
+    listServers: async () => [{ pid: 12345, listeningPorts: [53711] }],
+  }, now);
+  expect(result.reading).toEqual({
+    provider: 'gemini',
+    fiveHour: { usedPercent: 0, resetsAt: null },
+    week: { usedPercent: 75, resetsAt: Date.parse(weeklyReset) },
+    plan: null,
+    seenAt: now,
+  });
+});
+
 it.each([
-  { name: 'Gemini Models', buckets: [{ window: '5h', remainingFraction: 0.5, resetTime: fiveHourReset }] },
+  { displayName: 'Gemini Models', buckets: [{ window: '5h', remainingFraction: 0.5, resetTime: fiveHourReset }] },
   {
-    name: 'Gemini Models',
+    displayName: 'Gemini Models',
     buckets: [
       { window: '5h', remainingFraction: null, resetTime: fiveHourReset },
       { window: 'weekly', remainingFraction: 0.4, resetTime: weeklyReset },
     ],
   },
   {
-    name: 'Gemini 4 Argon',
+    displayName: 'Gemini Models',
+    buckets: [
+      { window: '5h', remainingFraction: 0.5, resetTime: 'not-a-time' },
+      { window: 'weekly', remainingFraction: 0.4, resetTime: weeklyReset },
+    ],
+  },
+  {
+    displayName: 'Gemini 4 Argon',
     buckets: [
       { window: '5h', remainingFraction: 0.5, resetTime: fiveHourReset },
       { window: 'weekly', remainingFraction: 0.4, resetTime: weeklyReset },

@@ -1,0 +1,176 @@
+// 小条（R-001、R-002、R-009）：今日 token、各家双圈、会话数、每秒 token、刷新和设置。
+import { useEffect, useRef, useState } from 'react';
+import { Check, RefreshCw, Settings as SettingsIcon } from 'lucide-react';
+import type { AnchorRect, DockSnapshot, ProviderCard, ProviderId, Settings } from '@shared/contracts';
+import { formatPercent, formatTokens } from '@shared/format';
+import { dockLayoutKey } from '@shared/layout';
+import { Logo, Rings } from './components';
+import { api, useNow } from './state';
+import { NAMES, deepseekDockLabel, srText } from './text';
+
+function anchorOf(el: HTMLElement): AnchorRect {
+  const r = el.getBoundingClientRect();
+  return { x: r.left, y: r.top, width: r.width, height: r.height };
+}
+
+function ProviderButton({ card, active, now, interval }: { card: ProviderCard; active: boolean; now: number; interval: Settings['deepseekIntervalMinutes'] }) {
+  const id = card.id;
+  const dot = card.notice ? <span className="stale-dot" title={card.notice.badge} /> : null;
+  const stale = card.status === 'stale' || card.status === 'error';
+  let vals;
+  if (id === 'deepseek') {
+    const label = deepseekDockLabel(card);
+    vals = card.balance && card.status !== 'loading'
+      ? <span className={`vals num${stale ? ' stale' : ''}`}><span className={card.balance.isLow ? 'low' : ''}>{label}</span></span>
+      : <span className="vals muted">{label}</span>;
+  } else if (card.status === 'loading' || card.status === 'never') {
+    vals = <span className="vals muted num">—<span className="sep">/</span>—</span>;
+  } else {
+    vals = (
+      <span className={`vals num${stale ? ' stale' : ''}`}>
+        <span className={card.fiveHour?.isLow ? 'low' : ''}>{formatPercent(card.fiveHour?.remainingPercent)}</span>
+        <span className="sep">/</span>
+        <span className={card.week?.isLow ? 'low' : ''}>{formatPercent(card.week?.remainingPercent)}</span>
+      </span>
+    );
+  }
+  const descId = `desc-${id}`;
+  return (
+    <button
+      className={`provider${active ? ' active' : ''}`}
+      data-p={id}
+      aria-label={NAMES[id]}
+      aria-describedby={descId}
+      onMouseEnter={(e) => api.hoverEnter(id, anchorOf(e.currentTarget))}
+      onMouseLeave={() => api.hoverLeave()}
+      onFocus={(e) => api.hoverEnter(id, anchorOf(e.currentTarget))}
+      onBlur={() => api.hoverLeave()}
+      onClick={(e) => {
+        e.stopPropagation();
+        api.togglePin(id, anchorOf(e.currentTarget));
+      }}
+    >
+      {id === 'deepseek' ? (
+        <div className="ring-box plain"><Logo id={id} />{dot}</div>
+      ) : (
+        <div className="ring-box"><Rings card={card} /><Logo id={id} />{dot}</div>
+      )}
+      {vals}
+      <span className="sr-only" id={descId}>{srText(card, now, interval)}</span>
+    </button>
+  );
+}
+
+type RefreshState = 'idle' | 'busy' | 'done';
+
+export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot | null; settings: Settings; hoverId: ProviderId | null }) {
+  const now = useNow();
+  const innerRef = useRef<HTMLElement | null>(null);
+  const [refresh, setRefresh] = useState<RefreshState>('idle');
+  const [live, setLive] = useState('');
+  const key = dockLayoutKey(settings.orientation, settings.layer);
+  const providers = snapshot?.providers ?? [];
+
+  // 量内容尺寸报给主进程（窗口正好包住小条）
+  const lastSig = useRef('');
+  useEffect(() => {
+    const el = innerRef.current;
+    if (!el) return;
+    const send = () => {
+      const r = el.getBoundingClientRect();
+      const sig = `${key}:${r.width}x${r.height}`;
+      if (sig === lastSig.current) return;
+      lastSig.current = sig;
+      api.reportContentSize({ width: r.width, height: r.height, key });
+    };
+    send();
+    const ro = new ResizeObserver(send);
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  // 键盘焦点在小条里时，自动隐藏不收起（鼠标点出来的焦点不算）
+  useEffect(() => {
+    const el = innerRef.current;
+    if (!el) return;
+    const update = () => setTimeout(() => api.reportKeyboardFocus(el.querySelector(':focus-visible') !== null), 0);
+    el.addEventListener('focusin', update);
+    el.addEventListener('focusout', update);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') api.unpin();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      el.removeEventListener('focusin', update);
+      el.removeEventListener('focusout', update);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  const loading = snapshot === null || (snapshot.todayTokens === null && providers.every((p) => p.status === 'loading'));
+
+  async function onRefresh() {
+    if (refresh !== 'idle' || loading) return;
+    setRefresh('busy');
+    const { ok } = await api.refreshNow();
+    setLive(ok ? '已刷新' : '已刷新，有的数据没读到，悬停看详情');
+    setRefresh('done');
+    setTimeout(() => setRefresh('idle'), 1000);
+  }
+
+  const today = snapshot?.todayTokens ?? null;
+  const backfill = snapshot?.backfill ?? null;
+  const todayTitle = today === null
+    ? '正在读取今天的用量'
+    : `今日 Claude 和 GPT 合计 ${formatTokens(today)} token${backfill ? `；正在后台导入历史记录 ${backfill.percent}%，不影响看今天的数据` : ''}`;
+  const sessions = snapshot?.runningSessions ?? null;
+  const tps = snapshot?.tokensPerSecond ?? null;
+  const sTitle = sessions === null ? '正在读取' : `最近 2 分钟内在跑的会话：${sessions} 个`;
+  const pTitle = tps === null ? '正在读取' : `最近 1 分钟平均输出速度：每秒 ${tps} token`;
+  const refreshTitle = refresh === 'done' ? live : '立即刷新';
+
+  return (
+    <div className="dock glass" onClick={() => api.unpin()} onContextMenu={(e) => { e.preventDefault(); api.showContextMenu(); }}>
+      <nav className="dock-inner" ref={innerRef} aria-label="TokenDock 额度小条">
+        <div className="stat" title={todayTitle}>
+          <div className="label" aria-hidden="true">今日</div>
+          <div className="value num" aria-hidden="true">{today === null ? <span className="muted">读取中</span> : formatTokens(today)}</div>
+          {backfill && <div className="progress" aria-hidden="true"><i style={{ width: `${backfill.percent}%` }} /></div>}
+          <span className="sr-only">{todayTitle}</span>
+        </div>
+        <div className="providers">
+          {providers.map((card) => (
+            <ProviderButton key={card.id} card={card} active={hoverId === card.id} now={now} interval={settings.deepseekIntervalMinutes} />
+          ))}
+        </div>
+        <div className="spacer" />
+        <div className="stat" title={sTitle}>
+          <div className="label" aria-hidden="true">会话</div>
+          <div className="value small num" aria-hidden="true">{sessions ?? '—'}</div>
+          <span className="sr-only">{sTitle}</span>
+        </div>
+        <div className="stat" title={pTitle}>
+          <div className="label" aria-hidden="true">tok/s</div>
+          <div className="value small num" aria-hidden="true">{tps ?? '—'}</div>
+          <span className="sr-only">{pTitle}</span>
+        </div>
+        <div className="tools">
+          <button
+            className={`icon-btn${refresh === 'busy' ? ' spinning' : ''}`}
+            aria-label="立即刷新"
+            title={refreshTitle}
+            aria-busy={refresh === 'busy' || undefined}
+            disabled={loading || refresh !== 'idle'}
+            onClick={(e) => { e.stopPropagation(); void onRefresh(); }}
+          >
+            {refresh === 'done' ? <Check className="icon" aria-hidden="true" /> : <RefreshCw className="icon" aria-hidden="true" />}
+          </button>
+          <button className="icon-btn" aria-label="打开设置" title="设置" onClick={(e) => { e.stopPropagation(); api.openSettings(); }}>
+            <SettingsIcon className="icon" aria-hidden="true" />
+          </button>
+        </div>
+      </nav>
+      <div className="sr-only" aria-live="polite">{live}</div>
+    </div>
+  );
+}

@@ -1,0 +1,171 @@
+// 把数据核心的读数拼成小条要的 DockSnapshot，顺带写好每家出问题时的中文提示（设计稿 draft-5 的文案）。
+// 纯函数：不碰文件、不碰 Electron，方便测试。
+import type { DockMetrics } from '../../core/analytics/dock-metrics';
+import type { ProviderState } from '../../core/providers/quota-service';
+import type { BalanceReading, QuotaReading, QuotaWindowReading } from '../../core/types';
+import type { CardStatus, DockSnapshot, ProviderCard, ProviderId, ProviderIssue, QuotaWindow, Settings } from '../../shared/contracts';
+
+/** 超过 30 分钟没更新就算旧数据（Claude Code / Codex 最近没在用）。 */
+export const STALE_MS = 30 * 60_000;
+const DAY = 24 * 60 * 60_000;
+export const LOW_PERCENT = 10;
+export const LOW_BALANCE = 5;
+
+export const DISPLAY_NAMES: Record<ProviderId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek' };
+/** 数据从哪个工具来（提示里说「下次用 X 时自动更新」）。 */
+const SOURCE_TOOL: Record<'claude' | 'codex' | 'gemini', string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Antigravity' };
+
+const BADGE = {
+  idle: '最近没更新，悬停看详情',
+  never: '还没读到，悬停看详情',
+  failed: '这次没读到，悬停看详情',
+  notRunning: 'Antigravity 没开，悬停看详情',
+  noKey: '没设 API Key，悬停看详情',
+  deepseekFailed: '这次没查到，悬停看详情',
+};
+
+export interface SnapshotInput {
+  now: number;
+  settings: Pick<Settings, 'order' | 'shown'>;
+  states: ProviderState[];
+  /** 近两天的日志还没读完时为 null。 */
+  metrics: DockMetrics | null;
+  backfillPercent: number | null;
+}
+
+const iso = (ms: number | null | undefined): string | null => (ms === null || ms === undefined ? null : new Date(ms).toISOString());
+
+export function quotaWindow(r: QuotaWindowReading | null, seenAt: number, now: number): QuotaWindow {
+  if (!r) return { remainingPercent: null, resetsAt: null, isReset: false, isLow: false, seenAt: iso(seenAt) };
+  const isReset = r.resetsAt !== null && r.resetsAt <= now;
+  const remaining = isReset ? 100 : Math.min(100, Math.max(0, 100 - r.usedPercent));
+  return { remainingPercent: remaining, resetsAt: iso(r.resetsAt), isReset, isLow: Math.round(remaining) < LOW_PERCENT, seenAt: iso(seenAt) };
+}
+
+type Notice = NonNullable<ProviderCard['notice']>;
+interface Verdict { status: CardStatus; issue: ProviderIssue | null; notice: Notice | null }
+
+function quotaVerdict(id: 'claude' | 'codex' | 'gemini', state: ProviderState | undefined, reading: QuotaReading | null, now: number): Verdict {
+  const tool = SOURCE_TOOL[id];
+  const name = DISPLAY_NAMES[id];
+  const status = state?.status;
+  const attempted = state?.lastAttemptAt != null;
+
+  if (!reading) {
+    if (!attempted) return { status: 'loading', issue: null, notice: null };
+    const code = status && !status.ok ? status.code : 'no-data';
+    if (id === 'gemini') {
+      if (code === 'not-running' || code === 'no-data') {
+        return { status: 'never', issue: 'not-running', notice: { title: '还没读到 Gemini 的额度', text: '打开 Antigravity 后自动读取。', badge: BADGE.never } };
+      }
+      return { status: 'never', issue: code === 'bad-format' ? 'bad-format' : 'network', notice: { title: '还没读到 Gemini 的额度', text: 'Antigravity 的本机服务没有回应，可能正在启动或刚升级；稍后自动重试。', badge: BADGE.never } };
+    }
+    if (code === 'bad-format') {
+      return { status: 'never', issue: 'bad-format', notice: { title: `还没读到 ${name} 的额度`, text: `${tool} 记下的数据格式不认识，可能 ${tool} 刚升级；稍后自动重试。`, badge: BADGE.never } };
+    }
+    return { status: 'never', issue: 'no-data', notice: { title: `还没读到 ${name} 的额度`, text: `用一次 ${tool} 后自动显示。`, badge: BADGE.never } };
+  }
+
+  if (status && !status.ok && status.code !== 'no-data' && status.code !== 'disabled') {
+    if (id === 'gemini' && status.code === 'not-running') {
+      return { status: 'stale', issue: 'not-running', notice: { title: 'Antigravity 没开', text: '显示的是上次读到的数字，打开 Antigravity 后自动恢复。', badge: BADGE.notRunning } };
+    }
+    const issue: ProviderIssue = status.code === 'bad-format' ? 'bad-format' : 'network';
+    const why = id === 'gemini' ? 'Antigravity 的本机服务没有回应' : `${tool} 记下的数据这次没读出来`;
+    return { status: 'error', issue, notice: { title: `这次没读到 ${name} 的额度`, text: `显示的是上次读到的数字；${why}，稍后自动重试。`, badge: BADGE.failed } };
+  }
+
+  const age = now - reading.seenAt;
+  if (age > STALE_MS) {
+    const days = Math.floor(age / DAY);
+    const title = days >= 1 ? `${tool} ${days} 天没用了` : `${tool} 最近没在用`;
+    const bothReset = [reading.fiveHour, reading.week].every((w) => w?.resetsAt != null && w.resetsAt <= now);
+    const text = bothReset
+      ? `5 小时和一周都已过重置时间，按满额显示；下次用 ${tool} 时自动更新。`
+      : id === 'gemini'
+        ? '显示的是上次读到的数字，稍后自动重试。'
+        : `显示的是上次读到的数字，下次用 ${tool} 时自动更新。`;
+    return { status: 'stale', issue: 'idle', notice: { title, text, badge: BADGE.idle } };
+  }
+  return { status: 'live', issue: null, notice: null };
+}
+
+function deepseekVerdict(state: ProviderState | undefined, reading: BalanceReading | null): Verdict {
+  const status = state?.status;
+  const attempted = state?.lastAttemptAt != null;
+  if (!attempted) return reading ? { status: 'live', issue: null, notice: null } : { status: 'loading', issue: null, notice: null };
+  if (!status || status.ok) return reading ? { status: 'live', issue: null, notice: null } : { status: 'loading', issue: null, notice: null };
+
+  if (status.code === 'no-key') {
+    return {
+      status: reading ? 'stale' : 'never',
+      issue: 'no-key',
+      notice: {
+        title: '没设 DeepSeek 的 API Key',
+        text: '在 Windows 用户环境变量里新建 DEEPSEEK_API_KEY，保存后点小条上的刷新按钮就能生效，不用重启 TokenDock。不用 DeepSeek 的话，可以在设置里不显示它。',
+        badge: BADGE.noKey,
+      },
+    };
+  }
+  const issue: ProviderIssue = status.code === 'http-error' ? 'http-error' : status.code === 'bad-format' ? 'bad-format' : 'network';
+  const lead = reading ? '显示的是上次查到的余额。' : '';
+  const text =
+    issue === 'http-error'
+      ? `${lead}DeepSeek 拒绝了查询，可能是 API Key 填错或已失效；改好环境变量 DEEPSEEK_API_KEY 后，点小条上的刷新按钮重试。`
+      : issue === 'bad-format'
+        ? `${lead}DeepSeek 返回的数据格式不认识，可能接口改了；稍后自动重试。`
+        : `${lead}检查网络或代理后，点小条上的刷新按钮重试。`;
+  return { status: reading ? 'error' : 'never', issue, notice: { title: '这次没查到 DeepSeek 余额', text, badge: BADGE.deepseekFailed } };
+}
+
+export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {
+  const { now, metrics } = input;
+  const state = input.states.find((s) => s.provider === id);
+  const tool = id === 'claude' || id === 'codex' ? id : null;
+  const base = {
+    id,
+    displayName: DISPLAY_NAMES[id],
+    today: { tokens: tool && metrics ? metrics.todayByTool[tool] : null, costUsd: null },
+    month: { tokens: tool && metrics ? metrics.monthByTool[tool] : null, costUsd: null },
+    activeSessions: tool && metrics ? metrics.activeSessions.byTool[tool] : 0,
+    sessions: [],
+  };
+
+  if (id === 'deepseek') {
+    const reading = state?.reading && state.reading.provider === 'deepseek' ? state.reading : null;
+    const v = deepseekVerdict(state, reading);
+    return {
+      ...base,
+      plan: null,
+      ...(reading
+        ? { balance: { amount: reading.amount, currency: reading.currency, isLow: reading.amount < LOW_BALANCE, granted: reading.granted, toppedUp: reading.toppedUp } }
+        : {}),
+      ...v,
+      updatedAt: iso(reading?.seenAt),
+    };
+  }
+
+  const reading = state?.reading && state.reading.provider !== 'deepseek' ? state.reading : null;
+  const v = quotaVerdict(id, state, reading, now);
+  return {
+    ...base,
+    plan: reading?.plan ?? null,
+    ...(reading ? { fiveHour: quotaWindow(reading.fiveHour, reading.seenAt, now), week: quotaWindow(reading.week, reading.seenAt, now) } : {}),
+    ...v,
+    updatedAt: iso(reading?.seenAt),
+  };
+}
+
+export function buildSnapshot(input: SnapshotInput): DockSnapshot {
+  const { metrics, settings } = input;
+  const ids = settings.order.filter((id) => settings.shown[id]);
+  return {
+    generatedAt: new Date(input.now).toISOString(),
+    todayTokens: metrics ? metrics.todayTokens : null,
+    todayCostUsd: null,
+    runningSessions: metrics ? metrics.activeSessions.total : null,
+    tokensPerSecond: metrics ? metrics.tokensPerSecond : null,
+    backfill: input.backfillPercent === null ? null : { percent: Math.max(0, Math.min(100, Math.round(input.backfillPercent))) },
+    providers: ids.map((id) => buildCard(id, input)),
+  };
+}
