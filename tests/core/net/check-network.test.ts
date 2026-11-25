@@ -1,0 +1,82 @@
+import { mkdir, mkdtempDisposable, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { text } from 'node:stream/consumers';
+import { Worker } from 'node:worker_threads';
+import { expect, it } from 'vitest';
+
+async function scan(root: string) {
+  const worker = new Worker(resolve('scripts/check-network.mjs'), { argv: [root], stdout: true, stderr: true });
+  const exit = new Promise<number>((done, reject) => {
+    worker.once('exit', done);
+    worker.once('error', reject);
+  });
+  const [status, stdout, stderr] = await Promise.all([exit, text(worker.stdout), text(worker.stderr)]);
+  return { status, stdout, stderr };
+}
+
+it('临时源码里的 fetch( 返回退出码 1 并标出文件和行', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-network-'));
+  await writeFile(join(dir.path, 'request.ts'), [
+    '// fetch(url) 只是注释',
+    '/* net.request(url)',
+    '   XMLHttpRequest */',
+    'const url = "https://example.invalid"; fetch(url);',
+  ].join('\r\n'));
+
+  const result = await scan(dir.path);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(/request\.ts:4 /);
+  expect(result.stderr.trim().split(/\r?\n/)).toHaveLength(1);
+});
+
+it('报告全部禁用调用和网络模块导入，包括 TSX 和跨注释的调用', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-network-'));
+  const source = [
+    "import type { Server } from 'node:http';",
+    "import 'node:https';",
+    "const sockets = import('node:net');",
+    "require('http');",
+    "export { get } from 'https';",
+    "import 'net';",
+    'net.fetch(url);',
+    'net /* some comment */ . request(url);',
+    'http.request(url);',
+    'https.request(url);',
+    'new WebSocket(url);',
+    'new XMLHttpRequest();',
+    'new EventSource(url);',
+    'const template = `https://example.invalid/${globalThis.fetch /* test */ (url)}`;',
+    'const view = <span>{fetch(url)}</span>;',
+  ];
+  await writeFile(join(dir.path, 'violations.tsx'), source.join('\n'));
+
+  const result = await scan(dir.path);
+  expect(result.status).toBe(1);
+  expect(result.stderr.trim().split(/\r?\n/)).toHaveLength(source.length);
+  for (const line of source.keys()) {
+    expect(result.stderr).toContain('violations.tsx:' + (line + 1) + ' ');
+  }
+});
+
+it('跳过注释、白名单入口、非 TypeScript 文件，干净时只输出一行', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-network-'));
+  await mkdir(join(dir.path, 'core', 'net'), { recursive: true });
+  await mkdir(join(dir.path, 'main', 'net', 'inner'), { recursive: true });
+  await writeFile(join(dir.path, 'core', 'net', 'guarded-fetch.ts'), 'fetch(url);\n');
+  await writeFile(join(dir.path, 'main', 'net', 'inner', 'transport.ts'), 'net.fetch(url);\n');
+  await writeFile(join(dir.path, 'skip.js'), 'new WebSocket(url);\n');
+  await writeFile(join(dir.path, 'clean.ts'), [
+    "// import 'node:http';",
+    '/* net.fetch(url)',
+    '   net.request(url) */',
+    'const url = "https://example.invalid";',
+    'const raw = "/* quote */";',
+    'const label = `https://example.invalid/${1 /* fetch(url) */}`;',
+  ].join('\n'));
+
+  const result = await scan(dir.path);
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe('');
+  expect(result.stdout.trimEnd()).toBe('联网检查通过');
+});

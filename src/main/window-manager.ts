@@ -1,0 +1,630 @@
+// 四种窗口：小条、悬停卡、细线（自动隐藏收起时）、设置。摆放、磨砂、圆角、悬停卡、自动隐藏都在这里。
+// 第 01 轮 PLAN.md 2.2；第 02 轮 plan/02-frosted-glass/PLAN.md 2.2；设计稿 design/draft-5。
+import { release } from 'node:os';
+import { BrowserWindow, Menu, nativeTheme, powerMonitor, screen, type MenuItemConstructorOptions, type WebContents } from 'electron';
+import type { AnchorRect, DockSnapshot, GlassStatus, HoverState, ProviderId, Settings, ViewName } from '../shared/contracts';
+import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, DOCK_HEIGHT, DOCK_WIDTH, HOVER_HIDE_DELAY, SETTINGS_WIDTH, dockLayoutKey } from '../shared/layout';
+import { cardRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, toPx, type Rect } from './geometry';
+import { afterApply, decideGlass, describeGlass, windowsBuildOf } from './glass-policy';
+import type { SettingsStore } from './settings-store';
+import { trayIcon } from './tray-icon';
+import { ABE_RIGHT, ABE_TOP, ABN_FULLSCREENAPP, ABN_POSCHANGED, APPBAR_CALLBACK, AppBar } from './win32/appbar';
+import { hwndOf } from './win32/ffi';
+import { disableFrosted, enableFrosted, isEnergySaverOn, setCorners } from './win32/glass';
+import { isTransparencyEnabled } from './win32/registry';
+import { setWindowRectPx } from './win32/window-pos';
+import { IPC } from '../shared/contracts';
+import { clampTransparency } from '../shared/glass';
+
+const WM_SETTINGCHANGE = 0x001a;
+const WM_DWMCOMPOSITIONCHANGED = 0x031e;
+const WM_POWERBROADCAST = 0x0218;
+const GLASS_DEBOUNCE_MS = 150;
+const AUTOHIDE_POLL_MS = 50;
+
+export interface WindowManagerDeps {
+  preload: string;
+  load(win: BrowserWindow, view: ViewName): void;
+  store: SettingsStore;
+  /** 设置改了以后通知数据核心、开机自启等。 */
+  onSettingsChanged(next: Settings, prev: Settings): void;
+  refreshNow(): Promise<{ ok: boolean }>;
+  quit(): void;
+  log(line: string): void;
+  /** 托盘菜单要跟着设置变（勾选项）。 */
+  onMenuChanged(): void;
+}
+
+type Size = { width: number; height: number; key: string };
+
+function readWord(b: Buffer): number {
+  return b.length >= 8 ? Number(b.readBigUInt64LE(0)) : b.readUInt32LE(0);
+}
+
+export class WindowManager {
+  private dock!: BrowserWindow;
+  private card!: BrowserWindow;
+  private edge!: BrowserWindow;
+  private settingsWin: BrowserWindow | null = null;
+  private settingsShown = false;
+
+  private snapshot: DockSnapshot | null = null;
+  private glass: GlassStatus = { mode: 'frosted' };
+  private hover: HoverState = null;
+  private anchor: AnchorRect | null = null;
+  private hideTimer: ReturnType<typeof setTimeout> | null = null;
+  private cardPointerInside = false;
+
+  private dockReport: Size | null = null;
+  private cardReport: Size | null = null;
+  private dockRect: Rect | null = null;
+  private cardShownRect: Rect | null = null;
+
+  private appbar: AppBar | null = null;
+  private collapsed = false;
+  private autohideTimer: ReturnType<typeof setInterval> | null = null;
+  private hotSince: number | null = null;
+  private leaveSince: number | null = null;
+  private keyboardFocus = false;
+  private menuOpen = false;
+  private previewTransparency: number | null = null;
+  private glassTimer: ReturnType<typeof setTimeout> | null = null;
+  private ready = { dock: false, card: false };
+  private disposed = false;
+
+  constructor(private readonly deps: WindowManagerDeps) {}
+
+  // ---------- 创建 ----------
+
+  create(): void {
+    this.dock = this.makeGlassWindow('dock', true);
+    this.card = this.makeGlassWindow('card', false);
+    this.edge = this.makeGlassWindow('edge', false);
+    this.edge.setIgnoreMouseEvents(true);
+
+    this.dock.once('ready-to-show', () => {
+      this.ready.dock = true;
+      this.refreshGlass('创建窗口');
+      this.layout();
+    });
+    this.card.once('ready-to-show', () => {
+      this.ready.card = true;
+      this.refreshGlass('创建窗口');
+    });
+    this.edge.once('ready-to-show', () => setCorners(hwndOf(this.edge), false));
+
+    // 点到别处（小条失去焦点）就收起固定住的悬停卡
+    this.dock.on('blur', () => {
+      if (this.hover?.pinned) this.unpin();
+    });
+    this.dock.on('session-end', () => this.dispose());
+
+    // 系统设置变了（透明效果、主题、高对比度、节能）：重新判断磨砂
+    for (const msg of [WM_SETTINGCHANGE, WM_DWMCOMPOSITIONCHANGED, WM_POWERBROADCAST]) {
+      this.dock.hookWindowMessage(msg, () => this.scheduleGlass('系统设置变化'));
+    }
+    this.dock.hookWindowMessage(APPBAR_CALLBACK, (wParam, lParam) => {
+      const code = readWord(wParam);
+      if (code === ABN_POSCHANGED) this.layout();
+      if (code === ABN_FULLSCREENAPP) {
+        // 有程序全屏（看视频、演示）时停靠栏让到下面，退出全屏再回到最上面
+        const fullscreen = readWord(lParam) !== 0;
+        this.dock.setAlwaysOnTop(!fullscreen);
+      }
+    });
+
+    screen.on('display-metrics-changed', () => {
+      this.scheduleGlass('显示器缩放变化');
+      this.layout();
+    });
+    screen.on('display-added', () => this.layout());
+    screen.on('display-removed', () => this.layout());
+    powerMonitor.on('resume', () => {
+      this.scheduleGlass('睡眠唤醒');
+      this.layout();
+    });
+    nativeTheme.on('updated', () => this.scheduleGlass('系统主题变化'));
+  }
+
+  private makeGlassWindow(view: ViewName, focusable: boolean): BrowserWindow {
+    const win = new BrowserWindow({
+      width: view === 'dock' ? DOCK_WIDTH : 10,
+      height: 10,
+      show: false,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      // 必须是 true：resizable:false 时 Electron 会把窗口尺寸锁死，SetWindowPos 改不了大小（.cache 里实测）。
+      // 没有 thickFrame，用户拖不动边框，只有程序能改。
+      resizable: true,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      hasShadow: false,
+      thickFrame: false,
+      alwaysOnTop: true,
+      focusable,
+      title: 'TokenDock',
+      webPreferences: this.webPreferences(),
+    });
+    this.guard(win.webContents);
+    this.deps.load(win, view);
+    return win;
+  }
+
+  private webPreferences() {
+    return {
+      preload: this.deps.preload,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      backgroundThrottling: false,
+    };
+  }
+
+  /** 界面不许开新窗口、不许跳到别的页面。 */
+  private guard(wc: WebContents): void {
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wc.on('will-navigate', (e) => e.preventDefault());
+  }
+
+  /** 只认自己的窗口发来的消息。 */
+  isOwnSender(wc: WebContents): boolean {
+    return [this.dock, this.card, this.edge, this.settingsWin].some((w) => w && !w.isDestroyed() && w.webContents === wc);
+  }
+
+  // ---------- 设置 ----------
+
+  /** 给界面用的设置：拖滑块时带上还没写盘的透明度。 */
+  effectiveSettings(): Settings {
+    const s = this.deps.store.get();
+    return this.previewTransparency === null ? s : { ...s, glassTransparency: this.previewTransparency };
+  }
+
+  getGlass(): GlassStatus {
+    return this.glass;
+  }
+
+  getHover(): HoverState {
+    return this.hover;
+  }
+
+  getSnapshot(): DockSnapshot | null {
+    return this.snapshot;
+  }
+
+  previewSettings(patch: Partial<Settings>): void {
+    if (typeof patch.glassTransparency !== 'number') return;
+    // 经过和写盘时同样的整理（夹到 40–100、取整到 5）
+    this.previewTransparency = clampTransparency(patch.glassTransparency);
+    this.broadcast(IPC.settingsChanged, this.effectiveSettings(), ['dock', 'card']);
+  }
+
+  updateSettings(patch: Partial<Settings>): Settings {
+    const prev = this.deps.store.get();
+    const next = this.deps.store.update(patch);
+    if ('glassTransparency' in patch) this.previewTransparency = null;
+    const placeChanged = prev.layer !== next.layer || prev.orientation !== next.orientation;
+    if (placeChanged) {
+      this.collapsed = false;
+      this.leaveSince = null;
+      this.hideHover();
+      this.layout();
+      this.refreshGlass('换显示方式');
+    } else if (prev.glassMode !== next.glassMode) {
+      this.refreshGlass('应急项变化');
+    }
+    this.deps.onSettingsChanged(next, prev);
+    this.broadcast(IPC.settingsChanged, this.effectiveSettings());
+    this.deps.onMenuChanged();
+    return next;
+  }
+
+  // ---------- 数据 ----------
+
+  applySnapshot(s: DockSnapshot): void {
+    this.snapshot = s;
+    this.broadcast(IPC.snapshot, s, ['dock', 'card']);
+    if (this.hover && !s.providers.some((p) => p.id === this.hover?.id)) this.hideHover();
+  }
+
+  // ---------- 摆放 ----------
+
+  private display() {
+    return screen.getPrimaryDisplay();
+  }
+
+  reportContentSize(wc: WebContents, size: Size): void {
+    if (this.dock && wc === this.dock.webContents) {
+      this.dockReport = size;
+      this.layout();
+    } else if (this.card && wc === this.card.webContents) {
+      this.cardReport = size;
+      this.positionCard();
+    } else if (this.settingsWin && !this.settingsWin.isDestroyed() && wc === this.settingsWin.webContents) {
+      this.sizeSettings(size.height);
+    }
+  }
+
+  layout(): void {
+    if (this.disposed || !this.dock || this.dock.isDestroyed() || !this.ready.dock) return;
+    const s = this.deps.store.get();
+    const d = this.display();
+    const sf = d.scaleFactor;
+    const hwnd = hwndOf(this.dock);
+
+    if (s.layer === 'appbar') {
+      this.stopAutohide();
+      this.edge.hide();
+      this.appbar ??= new AppBar(hwnd);
+      if (!this.appbar.register()) {
+        this.deps.log('停靠栏注册失败，改成浮在最上面');
+      } else {
+        const monitor = screen.dipToScreenRect(null, d.bounds);
+        const thickness = Math.round((s.orientation === 'right' ? DOCK_WIDTH : DOCK_HEIGHT) * sf);
+        const px = this.appbar.place(s.orientation === 'right' ? ABE_RIGHT : ABE_TOP, monitor, thickness);
+        if (px) {
+          setWindowRectPx(hwnd, px);
+          this.dockRect = screen.screenToDipRect(null, px);
+          setCorners(hwnd, false);
+          this.showDock();
+          this.positionCard();
+          return;
+        }
+      }
+    } else if (this.appbar?.registered) {
+      this.appbar.remove();
+      this.dock.setAlwaysOnTop(true);
+    }
+
+    const report = this.dockReport && this.dockReport.key === dockLayoutKey(s.orientation, s.layer) ? this.dockReport : null;
+    if (!report) return; // 等界面按新的摆法报告尺寸
+    const rect = floatingDockRect(s.orientation, d.workArea, report);
+    this.dockRect = rect;
+    setWindowRectPx(hwnd, toPx(rect, sf));
+    setCorners(hwnd, true);
+
+    if (s.layer === 'autohide') {
+      this.startAutohide();
+      if (this.collapsed) {
+        this.hideHover();
+        this.dock.hide();
+        const line = edgeWindowRect(s.orientation, d.bounds, d.workArea);
+        setWindowRectPx(hwndOf(this.edge), toPx(line, sf));
+        this.edge.webContents.send(IPC.settingsChanged, this.effectiveSettings());
+        this.edge.showInactive();
+        return;
+      }
+    } else {
+      this.stopAutohide();
+    }
+    this.edge.hide();
+    this.showDock();
+    this.positionCard();
+  }
+
+  private showDock(): void {
+    if (this.dock.isVisible()) return;
+    this.dock.showInactive();
+    // 隐藏后再显示时重设一次磨砂（系统重建窗口表面后模糊可能丢）
+    this.refreshGlass('重新显示');
+  }
+
+  // ---------- 悬停卡 ----------
+
+  hoverEnter(id: ProviderId, rect: AnchorRect): void {
+    if (this.hover?.pinned) return;
+    this.clearHideTimer();
+    this.setHover({ id, pinned: false }, rect);
+  }
+
+  hoverLeave(): void {
+    if (this.hover?.pinned) return;
+    this.scheduleHide();
+  }
+
+  cardPointer(inside: boolean): void {
+    this.cardPointerInside = inside;
+    if (inside) this.clearHideTimer();
+    else if (!this.hover?.pinned) this.scheduleHide();
+  }
+
+  /** 点一下固定住悬停卡；再点同一家、点空白处或按 Esc 收起（设计稿 draft-5）。 */
+  togglePin(id: ProviderId, rect: AnchorRect): void {
+    this.clearHideTimer();
+    if (this.hover?.pinned && this.hover.id === id) this.unpin();
+    else this.setHover({ id, pinned: true }, rect);
+  }
+
+  unpin(): void {
+    this.hideHover();
+  }
+
+  private setHover(h: NonNullable<HoverState>, rect: AnchorRect): void {
+    const changedId = this.hover?.id !== h.id;
+    this.hover = h;
+    this.anchor = rect;
+    if (changedId) this.cardReport = null; // 等卡按新的一家报告尺寸再摆
+    this.broadcast(IPC.hover, this.hover, ['dock', 'card']);
+    this.positionCard();
+  }
+
+  private hideHover(): void {
+    this.clearHideTimer();
+    if (this.hover === null && !this.card?.isVisible()) return;
+    this.hover = null;
+    this.anchor = null;
+    this.cardShownRect = null;
+    if (this.card && !this.card.isDestroyed()) this.card.hide();
+    this.broadcast(IPC.hover, null, ['dock', 'card']);
+  }
+
+  private scheduleHide(): void {
+    this.clearHideTimer();
+    this.hideTimer = setTimeout(() => {
+      if (!this.cardPointerInside && !this.hover?.pinned) this.hideHover();
+    }, HOVER_HIDE_DELAY);
+  }
+
+  private clearHideTimer(): void {
+    if (this.hideTimer) clearTimeout(this.hideTimer);
+    this.hideTimer = null;
+  }
+
+  private positionCard(): void {
+    if (!this.card || this.card.isDestroyed() || !this.ready.card) return;
+    if (!this.hover || !this.anchor || !this.dockRect || !this.dock.isVisible()) {
+      if (this.card.isVisible()) this.card.hide();
+      return;
+    }
+    const r = this.cardReport;
+    if (!r || r.key !== this.hover.id) return;
+    const s = this.deps.store.get();
+    const d = this.display();
+    const rect = cardRect(s.orientation, this.dockRect, this.anchor, r, d.workArea);
+    setWindowRectPx(hwndOf(this.card), toPx(rect, d.scaleFactor));
+    this.cardShownRect = rect;
+    if (!this.card.isVisible()) {
+      this.card.showInactive();
+      this.refreshGlass('重新显示');
+    }
+    this.card.moveTop();
+  }
+
+  // ---------- 自动隐藏 ----------
+
+  reportKeyboardFocus(on: boolean): void {
+    this.keyboardFocus = on;
+  }
+
+  private startAutohide(): void {
+    if (this.autohideTimer) return;
+    this.autohideTimer = setInterval(() => this.autohideTick(), AUTOHIDE_POLL_MS);
+  }
+
+  private stopAutohide(): void {
+    if (this.autohideTimer) clearInterval(this.autohideTimer);
+    this.autohideTimer = null;
+    this.collapsed = false;
+    this.hotSince = null;
+    this.leaveSince = null;
+  }
+
+  /** 设置窗口开着、菜单开着、悬停卡固定着、键盘焦点在小条上时都不收（设计稿 draft-5、Gemini 审稿第 5、6 条）。 */
+  private isBusy(): boolean {
+    // 设置窗口一开始创建就算「忙」，不等它显示出来（审查第 1 轮第 9 条：显示得慢时小条会先收回去）
+    const settingsOpen = this.settingsWin !== null && !this.settingsWin.isDestroyed();
+    return this.menuOpen || settingsOpen || Boolean(this.hover?.pinned) || (this.keyboardFocus && this.dock.isFocused());
+  }
+
+  private autohideTick(): void {
+    const s = this.deps.store.get();
+    if (s.layer !== 'autohide') return this.stopAutohide();
+    const d = this.display();
+    const p = screen.getCursorScreenPoint();
+    const now = Date.now();
+    if (this.collapsed) {
+      if (inHotZone(s.orientation, p, d.bounds, d.workArea)) {
+        this.hotSince ??= now;
+        if (now - this.hotSince >= AUTOHIDE_SHOW_DELAY) this.expand();
+      } else {
+        this.hotSince = null;
+      }
+      return;
+    }
+    if (!this.dockRect) return;
+    const card = this.card.isVisible() ? this.cardShownRect : null;
+    if (this.isBusy() || inSafeZone(s.orientation, p, this.dockRect, d.bounds, card)) {
+      this.leaveSince = null;
+      return;
+    }
+    this.leaveSince ??= now;
+    if (now - this.leaveSince >= AUTOHIDE_HIDE_DELAY) this.collapse();
+  }
+
+  private expand(): void {
+    this.collapsed = false;
+    this.hotSince = null;
+    this.leaveSince = null;
+    this.layout();
+  }
+
+  private collapse(): void {
+    this.collapsed = true;
+    this.leaveSince = null;
+    this.keyboardFocus = false;
+    this.layout();
+  }
+
+  // ---------- 磨砂 ----------
+
+  private scheduleGlass(reason: string): void {
+    if (this.glassTimer) clearTimeout(this.glassTimer);
+    this.glassTimer = setTimeout(() => this.refreshGlass(reason), GLASS_DEBOUNCE_MS);
+  }
+
+  /** 判断能不能用磨砂，并对小条和悬停卡重设一次；状态变了就告诉界面、记日志。 */
+  refreshGlass(reason: string): void {
+    if (this.disposed) return;
+    const s = this.deps.store.get();
+    let status = decideGlass({
+      forced: s.glassMode === 'fallback',
+      windowsBuild: windowsBuildOf(release()),
+      highContrast: nativeTheme.shouldUseHighContrastColors,
+      transparencyEnabled: isTransparencyEnabled(),
+      energySaver: isEnergySaverOn(),
+    });
+    const wins: Array<[BrowserWindow, boolean, boolean]> = [
+      [this.dock, this.ready.dock, s.layer !== 'appbar'],
+      [this.card, this.ready.card, true],
+    ];
+    for (const [win, ready, round] of wins) {
+      if (!win || win.isDestroyed() || !ready) continue;
+      const hwnd = hwndOf(win);
+      if (status.mode === 'frosted') status = afterApply(status, enableFrosted(hwnd));
+      else disableFrosted(hwnd);
+      setCorners(hwnd, round);
+    }
+    // 小条接口失败时，悬停卡也一起走退路，两边样子一致
+    if (status.mode === 'fallback') for (const [win, ready] of wins) if (win && !win.isDestroyed() && ready) disableFrosted(hwndOf(win));
+
+    const changed = JSON.stringify(status) !== JSON.stringify(this.glass);
+    this.glass = status;
+    if (changed || reason === '创建窗口') {
+      this.deps.log(`玻璃：${describeGlass(status)}；Windows ${release()}；原因：${reason}`);
+    }
+    if (changed) this.broadcast(IPC.glassStatus, status);
+  }
+
+  // ---------- 设置窗口 ----------
+
+  openSettings(): void {
+    if (this.settingsWin && !this.settingsWin.isDestroyed()) {
+      this.settingsWin.show();
+      this.settingsWin.focus();
+      return;
+    }
+    const w = new BrowserWindow({
+      width: SETTINGS_WIDTH,
+      height: 560,
+      show: false,
+      frame: false,
+      resizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      backgroundColor: '#1d2129',
+      title: 'TokenDock 设置',
+      icon: trayIcon(),
+      webPreferences: this.webPreferences(),
+    });
+    this.settingsWin = w;
+    this.settingsShown = false;
+    this.guard(w.webContents);
+    this.deps.load(w, 'settings');
+    w.once('ready-to-show', () => setCorners(hwndOf(w), true));
+    // 界面报告高度后再显示；万一没报告，半秒后照样显示
+    setTimeout(() => this.showSettings(), 500);
+    w.on('closed', () => {
+      this.settingsWin = null;
+      this.deps.store.flush();
+      if (this.previewTransparency !== null) {
+        this.previewTransparency = null;
+        this.broadcast(IPC.settingsChanged, this.effectiveSettings(), ['dock', 'card']);
+      }
+    });
+    // 自动隐藏时打开设置：小条展开并保持，拖滑块能看到效果（Gemini 审稿第 5 条）
+    if (this.deps.store.get().layer === 'autohide' && this.collapsed) this.expand();
+  }
+
+  private sizeSettings(height: number): void {
+    const w = this.settingsWin;
+    if (!w || w.isDestroyed()) return;
+    const h = Math.ceil(height);
+    const wa = this.display().workArea;
+    const bounds = { width: SETTINGS_WIDTH, height: Math.min(h, wa.height - 16) };
+    if (!this.settingsShown) {
+      w.setBounds({ ...bounds, x: Math.round(wa.x + (wa.width - bounds.width) / 2), y: Math.round(wa.y + (wa.height - bounds.height) / 2) });
+      this.showSettings();
+    } else {
+      w.setSize(bounds.width, bounds.height);
+    }
+  }
+
+  private showSettings(): void {
+    const w = this.settingsWin;
+    if (!w || w.isDestroyed() || this.settingsShown) return;
+    this.settingsShown = true;
+    if (this.deps.store.get().layer === 'autohide' && this.collapsed) this.expand();
+    w.show();
+    w.focus();
+  }
+
+  closeSettings(): void {
+    if (this.settingsWin && !this.settingsWin.isDestroyed()) this.settingsWin.close();
+  }
+
+  // ---------- 菜单 ----------
+
+  menuTemplate(): MenuItemConstructorOptions[] {
+    const s = this.deps.store.get();
+    const layer = (value: Settings['layer'], label: string): MenuItemConstructorOptions => ({
+      label, type: 'radio', checked: s.layer === value, click: () => this.updateSettings({ layer: value }),
+    });
+    const orient = (value: Settings['orientation'], label: string): MenuItemConstructorOptions => ({
+      label, type: 'radio', checked: s.orientation === value, click: () => this.updateSettings({ orientation: value }),
+    });
+    return [
+      { label: '立即刷新', click: () => void this.deps.refreshNow() },
+      { label: '设置…', click: () => this.openSettings() },
+      { type: 'separator' },
+      { label: '显示方式', enabled: false },
+      layer('topmost', '一直在最上面'),
+      layer('appbar', '占一条屏幕边'),
+      layer('autohide', '自动隐藏'),
+      { type: 'separator' },
+      { label: '位置', enabled: false },
+      orient('right', '屏幕右侧'),
+      orient('top', '屏幕顶部'),
+      { type: 'separator' },
+      { label: '退出 TokenDock', click: () => this.deps.quit() },
+    ];
+  }
+
+  showContextMenu(): void {
+    const menu = Menu.buildFromTemplate(this.menuTemplate());
+    menu.on('menu-will-show', () => {
+      this.menuOpen = true;
+    });
+    menu.on('menu-will-close', () => {
+      this.menuOpen = false;
+    });
+    menu.popup({ window: this.dock });
+  }
+
+  // ---------- 广播、退出 ----------
+
+  private broadcast(channel: string, payload: unknown, only?: ViewName[]): void {
+    const targets: Array<[ViewName, BrowserWindow | null]> = [
+      ['dock', this.dock],
+      ['card', this.card],
+      ['edge', this.edge],
+      ['settings', this.settingsWin],
+    ];
+    for (const [view, win] of targets) {
+      if (only && !only.includes(view)) continue;
+      if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+    }
+  }
+
+  /** 所有退出路径都调：先把屏幕边还给系统。 */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.stopAutohide();
+    this.appbar?.remove();
+    this.deps.store.flush();
+  }
+}

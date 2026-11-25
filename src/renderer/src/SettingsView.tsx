@@ -1,0 +1,221 @@
+// 设置窗口（R-006、R-007、R-013）：位置、显示方式、玻璃透明度、显示哪几家和顺序、DeepSeek 刷新频率、开机自启。改动立即生效。
+import { useEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, CircleAlert, X } from 'lucide-react';
+import { DEEPSEEK_INTERVALS, type DeepSeekInterval, type GlassStatus, type ProviderId, type Settings } from '@shared/contracts';
+import { GLASS_MAX, GLASS_MIN, GLASS_STEP } from '@shared/glass';
+import { Logo } from './components';
+import { api } from './state';
+import { FALLBACK_TEXT, INTERVAL_LABEL, NAMES, SETTING_NAMES } from './text';
+
+const LAYERS: Array<{ value: Settings['layer']; label: string; hint: string }> = [
+  { value: 'topmost', label: '一直在最上面', hint: '盖在其他窗口上面' },
+  { value: 'appbar', label: '占一条屏幕边', hint: '其他窗口最大化时会让开，谁也不挡谁' },
+  { value: 'autohide', label: '自动隐藏', hint: '平时只露一条细线，鼠标移到屏幕边上时出现' },
+];
+const ORIENTS: Array<{ value: Settings['orientation']; label: string }> = [
+  { value: 'right', label: '屏幕右侧' },
+  { value: 'top', label: '屏幕顶部' },
+];
+
+export function SettingsView({ settings: initial, glass }: { settings: Settings; glass: GlassStatus }) {
+  const [settings, setSettings] = useState(initial);
+  const [glassValue, setGlassValue] = useState(initial.glassTransparency);
+  const focusAfter = useRef<string | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+
+  // 报给主进程的是内容的自然高度（标题 + 正文全高 + 底栏）。工作区比它矮时窗口被截短，正文可以滚动（审查第 1 轮第 10 条）
+  useEffect(() => {
+    const root = rootRef.current;
+    const body = bodyRef.current;
+    if (!root || !body) return;
+    let last = 0;
+    const send = () => {
+      // 自然高度 = 现在的高度 + 正文被挡住的那部分（窗口够高时后者为 0）
+      const height = Math.ceil(root.getBoundingClientRect().height + (body.scrollHeight - body.clientHeight));
+      if (height === last) return;
+      last = height;
+      api.reportContentSize({ width: root.getBoundingClientRect().width, height, key: 'settings' });
+    };
+    send();
+    const ro = new ResizeObserver(send);
+    ro.observe(body);
+    for (const child of Array.from(body.children)) ro.observe(child);
+    return () => ro.disconnect();
+  });
+  const sliderRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setSettings(initial);
+    setGlassValue(initial.glassTransparency);
+  }, [initial]);
+
+  // 列表重画后把焦点还给刚才操作的那个控件
+  useEffect(() => {
+    const sel = focusAfter.current;
+    if (!sel) return;
+    focusAfter.current = null;
+    const el = rootRef.current?.querySelector<HTMLElement>(sel);
+    const target = el && !(el as HTMLButtonElement).disabled ? el : rootRef.current?.querySelector<HTMLElement>('.plist input');
+    target?.focus();
+  });
+
+  async function update(patch: Partial<Settings>, focusSel?: string) {
+    if (focusSel) focusAfter.current = focusSel;
+    setSettings(await api.updateSettings(patch));
+  }
+
+  // 拖滑块：实时预览，松手才保存
+  useEffect(() => {
+    const el = sliderRef.current;
+    if (!el) return;
+    const commit = () => void update({ glassTransparency: Number(el.value) });
+    el.addEventListener('change', commit);
+    return () => el.removeEventListener('change', commit);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') api.closeSettings();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const fallback = glass.mode === 'fallback' ? glass.reason : null;
+  const shownCount = settings.order.filter((id) => settings.shown[id]).length;
+  const dsOff = !settings.shown.deepseek;
+
+  function move(id: ProviderId, delta: -1 | 1) {
+    const order = [...settings.order];
+    const i = order.indexOf(id);
+    const j = i + delta;
+    if (j < 0 || j >= order.length) return;
+    [order[i], order[j]] = [order[j]!, order[i]!];
+    void update({ order }, `[data-move="${id}:${delta}"]`);
+  }
+
+  function onSegKey(e: React.KeyboardEvent) {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    const next = settings.orientation === 'right' ? 'top' : 'right';
+    void update({ orientation: next }, `[data-orient="${next}"]`);
+  }
+
+  return (
+    <div className="settings" ref={rootRef} role="dialog" aria-labelledby="settingsTitle">
+      <header>
+        <h1 id="settingsTitle">TokenDock 设置</h1>
+        <button className="icon-btn" aria-label="关闭设置" onClick={() => api.closeSettings()}><X className="icon" aria-hidden="true" /></button>
+      </header>
+      <div className="body" ref={bodyRef}>
+        <section>
+          <h2>位置</h2>
+          <div className="seg" role="radiogroup" aria-label="位置" onKeyDown={onSegKey}>
+            {ORIENTS.map((o) => {
+              const on = settings.orientation === o.value;
+              return (
+                <button key={o.value} role="radio" data-orient={o.value} aria-checked={on} tabIndex={on ? 0 : -1} className={on ? 'on' : ''} onClick={() => void update({ orientation: o.value })}>
+                  {o.label}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+        <section>
+          <h2>显示方式</h2>
+          {LAYERS.map((l) => (
+            <label className="radio" key={l.value}>
+              <input type="radio" name="layer" value={l.value} checked={settings.layer === l.value} onChange={() => void update({ layer: l.value })} />
+              <span>{l.label}<span className="hint">{l.hint}</span></span>
+            </label>
+          ))}
+        </section>
+        <section>
+          <h2><label htmlFor="glass">玻璃透明度</label></h2>
+          <div className="slider-row">
+            <input
+              type="range"
+              id="glass"
+              ref={sliderRef}
+              min={GLASS_MIN}
+              max={GLASS_MAX}
+              step={GLASS_STEP}
+              value={glassValue}
+              aria-describedby="glassHint glassFallback"
+              aria-valuetext={fallback ? `${glassValue}%，现在是半透明深色` : `${glassValue}%`}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setGlassValue(v);
+                api.previewSettings({ glassTransparency: v });
+              }}
+            />
+            <output htmlFor="glass" className="num">{glassValue}%</output>
+          </div>
+          <div className="hint" id="glassHint">
+            {fallback
+              ? '拖动可调半透明深色的深浅（默认 80%）；文字和圆环不会变淡。'
+              : '数字越大越透、底色越浅（默认 80%）；文字和圆环不会变淡。白色窗口上看不清时可以调低。'}
+          </div>
+          <div id="glassFallback" aria-live="polite">
+            {fallback && (
+              <div className="fallback-note"><CircleAlert className="icon" aria-hidden="true" /><span>{FALLBACK_TEXT[fallback]}</span></div>
+            )}
+          </div>
+        </section>
+        <section>
+          <h2>显示哪几家、顺序</h2>
+          <ul className="plist">
+            {settings.order.map((id, i) => (
+              <li key={id}>
+                <label>
+                  <input
+                    type="checkbox"
+                    data-show={id}
+                    checked={settings.shown[id]}
+                    disabled={settings.shown[id] && shownCount === 1}
+                    onChange={(e) => void update({ shown: { ...settings.shown, [id]: e.target.checked } }, `[data-show="${id}"]`)}
+                  />
+                  <Logo id={id} />
+                  {SETTING_NAMES[id]}
+                </label>
+                <button className="icon-btn" data-move={`${id}:-1`} aria-label={`${NAMES[id]} 上移`} title="上移" disabled={i === 0} onClick={() => move(id, -1)}>
+                  <ChevronUp className="icon" aria-hidden="true" />
+                </button>
+                <button className="icon-btn" data-move={`${id}:1`} aria-label={`${NAMES[id]} 下移`} title="下移" disabled={i === settings.order.length - 1} onClick={() => move(id, 1)}>
+                  <ChevronDown className="icon" aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="hint" aria-live="polite">{shownCount === 1 ? '至少要显示一家。' : ''}</div>
+        </section>
+        <section>
+          <div className={`line${dsOff ? ' disabled' : ''}`}>
+            <span>DeepSeek 余额多久查一次<span className="hint">{dsOff ? '不显示 DeepSeek 时不查余额' : ''}</span></span>
+            <select
+              aria-label="DeepSeek 余额多久查一次"
+              disabled={dsOff}
+              value={settings.deepseekIntervalMinutes}
+              onChange={(e) => void update({ deepseekIntervalMinutes: Number(e.target.value) as DeepSeekInterval })}
+            >
+              {DEEPSEEK_INTERVALS.map((m) => <option key={m} value={m}>{INTERVAL_LABEL[m]}</option>)}
+            </select>
+          </div>
+        </section>
+        <section>
+          <div className="line">
+            <span>开机自动启动</span>
+            <button className={`switch${settings.autostart ? ' on' : ''}`} role="switch" aria-checked={settings.autostart} aria-label="开机自动启动" onClick={() => void update({ autostart: !settings.autostart })}>
+              <i />
+            </button>
+          </div>
+        </section>
+      </div>
+      <footer>
+        <span className="hint">改动立即生效</span>
+        <button className="btn" onClick={() => api.closeSettings()}>关闭</button>
+      </footer>
+    </div>
+  );
+}

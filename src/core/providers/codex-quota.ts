@@ -1,0 +1,118 @@
+import { open, readdir, stat } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import type { QuotaReading, QuotaWindowReading } from '../types';
+import { isPercentage, parseJson, parseTime, record } from './parse';
+import { failed, type SourceResult } from './source-result';
+
+const LOOKBACK_DAYS = 8;
+const DAY_MS = 24 * 60 * 60 * 1_000;
+const TAIL_BYTES = 4 * 1024 * 1024;
+
+function recentDirectories(root: string, now: number): Set<string> {
+  const directories = new Set<string>();
+  const day = new Date(now);
+  for (let offset = 0; offset < LOOKBACK_DAYS; offset += 1) {
+    const month = String(day.getMonth() + 1).padStart(2, '0');
+    const date = String(day.getDate()).padStart(2, '0');
+    directories.add(join(root, String(day.getFullYear()), month, date));
+    day.setDate(day.getDate() - 1);
+  }
+  return directories;
+}
+
+async function* rolloutFiles(root: string): AsyncGenerator<string> {
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    const path = join(root, entry.name);
+    if (entry.isDirectory()) yield* rolloutFiles(path);
+    if (entry.isFile() && /^rollout-.+\.jsonl$/.test(entry.name)) yield path;
+  }
+}
+
+// 小条每 15 秒刷新一次；文件大小没变（日志只会追加）就沿用上次从这个文件读到的结果，不再读 4MB 尾巴。
+// 大小用打开后的文件句柄取：正在写的文件，按路径取的修改时间和大小会滞后。
+// 同一路径被等长的新文件替换时，大小不变但文件身份（ino）和修改时间会变，一起比（审查第 1 轮第 13 条）。
+const tailCache = new Map<string, { key: string; latest: QuotaReading | null }>();
+
+async function latestInFile(path: string): Promise<QuotaReading | null> {
+  await using file = await open(path, 'r');
+  const { size, ino, mtimeMs } = await file.stat();
+  const key = `${size}:${ino}:${mtimeMs}`;
+  const cached = tailCache.get(path);
+  if (cached && cached.key === key) return cached.latest;
+
+  let latest: QuotaReading | null = null;
+  // 起点可能在半行中间。JSON 解析会跳过不完整的行。
+  for (const line of (await readTail(file, size)).split('\n')) {
+    const reading = parseReading(line);
+    if (reading && (!latest || reading.seenAt > latest.seenAt)) latest = reading;
+  }
+  tailCache.set(path, { key, latest });
+  return latest;
+}
+
+async function readTail(file: Awaited<ReturnType<typeof open>>, size: number): Promise<string> {
+  const length = Math.min(TAIL_BYTES, size);
+  const start = size - length;
+  const buffer = Buffer.alloc(length);
+  let offset = 0;
+  while (offset < length) {
+    const { bytesRead } = await file.read(buffer, offset, length - offset, start + offset);
+    if (bytesRead === 0) break;
+    offset += bytesRead;
+  }
+  return buffer.toString('utf8', 0, offset);
+}
+
+function parseReading(line: string): QuotaReading | null {
+  const event = record(parseJson(line));
+  if (event?.type !== 'event_msg') return null;
+  const payload = record(event.payload);
+  if (payload?.type !== 'token_count') return null;
+
+  const limits = record(payload.rate_limits);
+  if (!limits || (limits.limit_id !== undefined && limits.limit_id !== 'codex')) return null;
+  const seenAt = parseTime(event.timestamp);
+  if (seenAt === null) return null;
+
+  let fiveHour: QuotaWindowReading | null = null;
+  let week: QuotaWindowReading | null = null;
+  for (const value of [limits.primary, limits.secondary]) {
+    const data = record(value);
+    if (!data || !isPercentage(data.used_percent)) continue;
+    const resetTime = typeof data.resets_at === 'number' ? new Date(data.resets_at * 1_000).getTime() : NaN;
+    const window = { usedPercent: data.used_percent, resetsAt: Number.isFinite(resetTime) ? resetTime : null };
+    if (data.window_minutes === 300) fiveHour = window;
+    if (data.window_minutes === 10_080) week = window;
+  }
+  if (!fiveHour && !week) return null;
+
+  const plan = limits.plan_type;
+  return {
+    provider: 'codex',
+    fiveHour,
+    week,
+    plan: typeof plan === 'string' && /^[a-z][a-z0-9_-]*$/i.test(plan) ? plan.charAt(0).toUpperCase() + plan.slice(1) : null,
+    seenAt,
+  };
+}
+
+export async function readCodexQuota(codexRoots: string[], now: number): Promise<SourceResult<QuotaReading>> {
+  const cutoff = now - LOOKBACK_DAYS * DAY_MS;
+  let latest: QuotaReading | null = null;
+  for (const root of codexRoots) {
+    const datedDirectories = recentDirectories(root, now);
+    for await (const path of rolloutFiles(root)) {
+      try {
+        if (!datedDirectories.has(dirname(path)) && (await stat(path)).mtimeMs < cutoff) continue;
+
+        const reading = await latestInFile(path);
+        if (reading && (!latest || reading.seenAt > latest.seenAt)) latest = reading;
+      } catch {
+        // 文件可能在扫描时被移到归档目录，继续读其他文件。
+      }
+    }
+  }
+
+  return latest ? { reading: latest, status: { ok: true } } : failed('no-data');
+}

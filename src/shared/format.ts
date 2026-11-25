@@ -29,3 +29,9 @@ export function formatMoney(amount: number, currency: string): string {
 function trimZeros(s: string): string {
   return s.includes('.') ? s.replace(/\.?0+$/, '') : s;
 }
+
+/** 百分比：四舍五入成整数加「%」（R-014）；空或坏数字给「—」。 */
+export function formatPercent(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+  return `${Math.round(value)}%`;
+}

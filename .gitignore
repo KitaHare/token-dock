@@ -3,3 +3,4 @@ out/
 release/
 .cache/
 *.log
+__pycache__/

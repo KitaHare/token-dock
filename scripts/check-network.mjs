@@ -1,0 +1,104 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
+
+const sourceRoot = resolve(process.argv[2] ?? 'src');
+const forbidden = [
+  ['net', '.', 'fetch'],
+  ['net', '.', 'request'],
+  ['http', '.', 'request'],
+  ['https', '.', 'request'],
+  ['fetch', '('],
+  ['new', 'WebSocket'],
+  ['XMLHttpRequest'],
+  ['EventSource'],
+];
+const networkModule = /^(['"`])(?:node:)?(?:https?|net)\1$/;
+
+function* sourceFiles(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    const name = relative(sourceRoot, path).split(sep).join('/');
+    if (name === 'main/net' || name === 'core/net/guarded-fetch.ts') continue;
+    if (entry.isDirectory()) yield* sourceFiles(path);
+    else if (entry.isFile() && /\.tsx?$/.test(name)) yield path;
+  }
+}
+
+function* codeTokens(source) {
+  // 忽略注释，保留字符串为单个 token。模板字符串只有插值中的内容作为代码扫描。
+  const token = /(?<trivia>\s+|\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?(?:\*\/|$))|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[\p{ID_Start}$_][\p{ID_Continue}$\u200c\u200d]*|./suy;
+  const template = /(?:\\[\s\S]|[^`\\$]|\$(?!\{))*(?<end>`|\$\{|$)/y;
+  const interpolationDepth = [];
+  let templateStart = null;
+  let offset = 0;
+
+  while (offset < source.length) {
+    if (templateStart !== null) {
+      template.lastIndex = offset;
+      const part = template.exec(source);
+      if (!part || part.groups.end === '') return;
+      offset = template.lastIndex;
+      if (part.groups.end === '${') {
+        interpolationDepth.push(0);
+        yield { value: '${', index: offset - 2 };
+      } else {
+        yield { value: source.slice(templateStart, offset), index: templateStart };
+      }
+      templateStart = null;
+      continue;
+    }
+
+    token.lastIndex = offset;
+    const match = token.exec(source);
+    offset = token.lastIndex;
+    if (match.groups.trivia !== undefined) continue;
+
+    const [value] = match;
+    if (value === '`') {
+      templateStart = match.index;
+      continue;
+    }
+    const level = interpolationDepth.length - 1;
+    if (level >= 0 && value === '{') interpolationDepth[level] += 1;
+    if (level >= 0 && value === '}') {
+      if (interpolationDepth[level] === 0) {
+        interpolationDepth.pop();
+        templateStart = offset;
+      } else {
+        interpolationDepth[level] -= 1;
+      }
+    }
+    yield { value, index: match.index };
+  }
+}
+
+function* violations(source) {
+  const tokens = [...codeTokens(source)];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const { value, index } = tokens[i];
+    const pattern = forbidden.find((parts) => parts.every((part, n) => tokens[i + n]?.value === part));
+    if (pattern) {
+      yield index;
+      i += pattern.length - 1;
+      continue;
+    }
+
+    const prev = tokens[i - 1]?.value;
+    const callee = tokens[i - 2]?.value;
+    const isImport = prev === 'from' || prev === 'import' || (prev === '(' && (callee === 'import' || callee === 'require'));
+    if (isImport && networkModule.test(value)) yield index;
+  }
+}
+
+let passed = true;
+for (const file of sourceFiles(sourceRoot)) {
+  const source = readFileSync(file, 'utf8');
+  for (const index of violations(source)) {
+    const line = source.slice(0, index).split(/\r\n|[\r\n\u2028\u2029]/).length;
+    console.error(relative(process.cwd(), file).split(sep).join('/') + ':' + line + ' 发现白名单入口外的联网代码');
+    passed = false;
+  }
+}
+
+if (passed) console.log('联网检查通过');
+else process.exitCode = 1;

@@ -1,0 +1,131 @@
+import { mkdir, mkdtempDisposable, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
+import { readCodexQuota } from '../../../src/core/providers/codex-quota';
+
+const now = new Date(2026, 10, 25, 12).getTime();
+const hourMs = 60 * 60 * 1_000;
+const fiveHourReset = 1795558470;
+const weekReset = 1795704879;
+
+function logLine(ts: number, used: number, fields: Record<string, unknown> = {}, type = 'token_count') {
+  return JSON.stringify({
+    timestamp: new Date(ts).toISOString(),
+    type: 'event_msg',
+    payload: {
+      type,
+      info: { total_token_usage: { total_tokens: 19615 } },
+      rate_limits: {
+        primary: { used_percent: 43, window_minutes: 10080, resets_at: weekReset },
+        secondary: { used_percent: used, window_minutes: 300, resets_at: fiveHourReset },
+        ...fields,
+      },
+    },
+  });
+}
+
+it('用事件时间选择较新额度，即使活动文件的修改时间早于扫描范围', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-codex-'));
+  const sessions = join(dir.path, 'sessions');
+  const recent = join(sessions, '2026', '11', '24');
+  const archives = join(dir.path, 'archived_sessions');
+  await mkdir(recent, { recursive: true });
+  await mkdir(archives);
+  const liveFile = join(recent, 'rollout-active.jsonl');
+  const archived = join(archives, 'rollout-closed.jsonl');
+  const seenAt = now - 3 * hourMs;
+  await writeFile(liveFile, [
+    logLine(seenAt, 2.5, { limit_id: 'codex', plan_type: 'plus' }),
+    logLine(now - 6 * hourMs, 88, { limit_id: 'codex', plan_type: 'plus' }),
+    logLine(now - hourMs, 100, { limit_id: 'another-model', plan_type: 'plus' }),
+    logLine(now, 99, { limit_id: 'codex' }, 'not-a-token-count'),
+  ].join('\n'));
+  const stale = new Date(now - 10 * 24 * hourMs);
+  await utimes(liveFile, stale, stale);
+  await writeFile(archived, logLine(now - 4 * hourMs, 50, { limit_id: 'codex' }));
+  await utimes(archived, new Date(now), new Date(now));
+
+  await expect(readCodexQuota([sessions, archives], now)).resolves.toEqual({
+    reading: {
+      provider: 'codex',
+      fiveHour: { usedPercent: 2.5, resetsAt: fiveHourReset * 1_000 },
+      week: { usedPercent: 43, resetsAt: weekReset * 1_000 },
+      plan: 'Plus',
+      seenAt,
+    },
+    status: { ok: true },
+  });
+});
+
+it('扫描近期写过的归档文件，并读取没有 limit_id 的老事件', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-codex-'));
+  const archive = join(dir.path, '2026', '10', '15');
+  await mkdir(archive, { recursive: true });
+  const file = join(archive, 'rollout-saved.jsonl');
+  await writeFile(file, logLine(now, 5));
+  await utimes(file, new Date(now - hourMs), new Date(now - hourMs));
+
+  await expect(readCodexQuota([dir.path], now)).resolves.toMatchObject({
+    reading: { fiveHour: { usedPercent: 5 }, plan: null, seenAt: now },
+    status: { ok: true },
+  });
+});
+
+it('只从最后 4 MiB 找完整事件，并跳过正在追加的半行', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-codex-'));
+  const file = join(dir.path, 'rollout-large.jsonl');
+  const seenAt = now - hourMs;
+  await writeFile(file, [
+    logLine(now, 99, { limit_id: 'codex' }),
+    'x'.repeat(4 * 1024 * 1024),
+    logLine(seenAt, 12, { limit_id: 'codex', plan_type: 'fake-account@example.invalid' }),
+    '{"timestamp":',
+  ].join('\n'));
+  await utimes(file, new Date(now), new Date(now));
+
+  const result = await readCodexQuota([dir.path], now);
+  expect(result).toMatchObject({
+    reading: { fiveHour: { usedPercent: 12 }, plan: null, seenAt },
+    status: { ok: true },
+  });
+  expect(JSON.stringify(result)).not.toContain('fake-account@example.invalid');
+});
+
+it('只有不适用的日志或其他限额时返回 no-data', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-codex-'));
+  const otherLimit = join(dir.path, 'rollout-other.jsonl');
+  await writeFile(otherLimit, logLine(now, 44, { limit_id: 'model-only' }));
+  await utimes(otherLimit, new Date(now), new Date(now));
+  const old = join(dir.path, 'rollout-old.jsonl');
+  await writeFile(old, logLine(now, 55, { limit_id: 'codex' }));
+  const stale = new Date(now - 10 * 24 * hourMs);
+  await utimes(old, stale, stale);
+  await writeFile(join(dir.path, 'session-other.jsonl'), logLine(now, 10));
+
+  await expect(readCodexQuota([join(dir.path, 'missing'), dir.path], now)).resolves.toEqual({
+    reading: null,
+    status: { ok: false, code: 'no-data' },
+  });
+});
+
+it('同一个文件再次读取时，追加了新事件就用新的，没变化就沿用上次结果', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-codex-'));
+  const day = join(dir.path, 'sessions', '2026', '11', '25');
+  await mkdir(day, { recursive: true });
+  const file = join(day, 'rollout-live.jsonl');
+  await writeFile(file, `${logLine(now - hourMs, 10)}\n`);
+
+  const first = await readCodexQuota([join(dir.path, 'sessions')], now);
+  expect(first.reading?.fiveHour?.usedPercent).toBe(10);
+
+  // 文件大小没变：结果不变
+  const again = await readCodexQuota([join(dir.path, 'sessions')], now);
+  expect(again.reading).toEqual(first.reading);
+
+  // 追加一条更新的事件：读到新的
+  await writeFile(file, `${logLine(now - hourMs, 10)}\n${logLine(now - 1000, 35)}\n`);
+  const appended = await readCodexQuota([join(dir.path, 'sessions')], now);
+  expect(appended.reading?.fiveHour?.usedPercent).toBe(35);
+  expect(appended.reading?.seenAt).toBe(now - 1000);
+});

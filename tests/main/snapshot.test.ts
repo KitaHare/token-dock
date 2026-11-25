@@ -1,0 +1,183 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { DockMetrics } from '../../src/core/analytics/dock-metrics';
+import type { ProviderState } from '../../src/core/providers/quota-service';
+import { CoreHost, type HostDeps } from '../../src/main/core-host/host';
+import { buildSnapshot, quotaWindow, STALE_MS } from '../../src/main/core-host/snapshot';
+import { DEFAULT_SETTINGS, type ProviderCard } from '../../src/shared/contracts';
+import { deepseekDockLabel, resetLine, srText } from '../../src/renderer/src/text';
+
+const now = Date.parse('2026-11-25T10:00:00Z');
+const H = 3600_000;
+const metrics: DockMetrics = {
+  todayTokens: 185_700_000,
+  todayByTool: { claude: 41_200_000, codex: 144_500_000, antigravity: 0 },
+  monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 0 },
+  activeSessions: { total: 3, byTool: { claude: 1, codex: 2, antigravity: 0 } },
+  tokensPerSecond: 98,
+};
+const quota = (provider: 'claude' | 'codex' | 'gemini', seenAt: number, five = 12, week = 39) => ({
+  provider, plan: provider === 'codex' ? 'Plus' : null, seenAt,
+  fiveHour: { usedPercent: five, resetsAt: now + 2 * H },
+  week: { usedPercent: week, resetsAt: now + 50 * H },
+});
+const ok = { ok: true } as const;
+function states(over: Partial<Record<ProviderState['provider'], Partial<ProviderState>>> = {}): ProviderState[] {
+  const base: ProviderState[] = [
+    { provider: 'claude', reading: quota('claude', now - 60_000), status: ok, lastAttemptAt: now },
+    { provider: 'codex', reading: quota('codex', now - 60_000), status: ok, lastAttemptAt: now },
+    { provider: 'gemini', reading: quota('gemini', now), status: ok, lastAttemptAt: now },
+    { provider: 'deepseek', reading: { provider: 'deepseek', amount: 42.5, currency: 'CNY', granted: 0, toppedUp: 42.5, seenAt: now }, status: ok, lastAttemptAt: now },
+  ];
+  return base.map((s) => ({ ...s, ...over[s.provider] }));
+}
+const card = (snap: ReturnType<typeof buildSnapshot>, id: string) => snap.providers.find((p) => p.id === id) as ProviderCard;
+
+describe('小条数据拼装', () => {
+  it('正常：剩余 = 100 − 已用；今日、本月 token 按家分；只含显示的家、按设置的顺序', () => {
+    const settings = { order: DEFAULT_SETTINGS.order, shown: { ...DEFAULT_SETTINGS.shown, gemini: false } };
+    const snap = buildSnapshot({ now, settings, states: states(), metrics, backfillPercent: null });
+    expect(snap.providers.map((p) => p.id)).toEqual(['claude', 'codex', 'deepseek']);
+    const claude = card(snap, 'claude');
+    expect(claude.status).toBe('live');
+    expect(claude.fiveHour?.remainingPercent).toBe(88);
+    expect(claude.week?.remainingPercent).toBe(61);
+    expect(claude.today.tokens).toBe(41_200_000);
+    expect(card(snap, 'codex').plan).toBe('Plus');
+    expect(card(snap, 'deepseek').balance).toEqual({ amount: 42.5, currency: 'CNY', isLow: false, granted: 0, toppedUp: 42.5 });
+    expect(snap.todayTokens).toBe(185_700_000);
+    expect(snap.runningSessions).toBe(3);
+  });
+
+  it('刚启动：没读过、也没存过的是 loading；近两天日志没读完时今日为 null', () => {
+    const snap = buildSnapshot({
+      now, settings: DEFAULT_SETTINGS,
+      states: states({ claude: { reading: null, lastAttemptAt: null, status: { ok: false, code: 'no-data' } } }),
+      metrics: null, backfillPercent: null,
+    });
+    expect(card(snap, 'claude').status).toBe('loading');
+    expect(snap.todayTokens).toBeNull();
+    expect(snap.tokensPerSecond).toBeNull();
+  });
+
+  it('超过 30 分钟没更新：旧数据 + 提示；超过一天写「N 天没用了」', () => {
+    let snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ codex: { reading: quota('codex', now - STALE_MS - 1) } }), metrics, backfillPercent: null });
+    expect(card(snap, 'codex')).toMatchObject({ status: 'stale', issue: 'idle', notice: { title: 'Codex 最近没在用', badge: '最近没更新，悬停看详情' } });
+    snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ claude: { reading: quota('claude', now - 9 * 24 * H) } }), metrics, backfillPercent: null });
+    expect(card(snap, 'claude').notice?.title).toBe('Claude Code 9 天没用了');
+  });
+
+  it('过了重置时间按 100% 并标已重置；两项都过了时提示说全', () => {
+    const old = { provider: 'claude' as const, plan: null, seenAt: now - 9 * 24 * H, fiveHour: { usedPercent: 94, resetsAt: now - 1 }, week: { usedPercent: 59, resetsAt: now - 1 } };
+    const snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ claude: { reading: old } }), metrics, backfillPercent: null });
+    const c = card(snap, 'claude');
+    expect(c.fiveHour).toMatchObject({ remainingPercent: 100, isReset: true, isLow: false });
+    expect(c.notice?.text).toBe('5 小时和一周都已过重置时间，按满额显示；下次用 Claude Code 时自动更新。');
+    expect(resetLine(c, 'fiveHour', now)).toBe('已过重置时间');
+  });
+
+  it('剩余低于 10% 标红（按四舍五入后的数）', () => {
+    expect(quotaWindow({ usedPercent: 91, resetsAt: now + H }, now, now).isLow).toBe(true);
+    expect(quotaWindow({ usedPercent: 90.4, resetsAt: now + H }, now, now).isLow).toBe(false);
+  });
+
+  it('Antigravity 没开：有旧数据时显示旧数据 + 提示；从没读到过时提示打开', () => {
+    let snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ gemini: { reading: quota('gemini', now - 2 * H), status: { ok: false, code: 'not-running' } } }), metrics, backfillPercent: null });
+    expect(card(snap, 'gemini')).toMatchObject({ status: 'stale', issue: 'not-running', notice: { title: 'Antigravity 没开' } });
+    snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ gemini: { reading: null, status: { ok: false, code: 'not-running' } } }), metrics, backfillPercent: null });
+    expect(card(snap, 'gemini')).toMatchObject({ status: 'never', notice: { title: '还没读到 Gemini 的额度', text: '打开 Antigravity 后自动读取。' } });
+    expect(card(snap, 'gemini').today.tokens).toBeNull();
+  });
+
+  it('DeepSeek：没设 Key、查不到、余额低', () => {
+    let snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ deepseek: { reading: null, status: { ok: false, code: 'no-key' } } }), metrics, backfillPercent: null });
+    const noKey = card(snap, 'deepseek');
+    expect(noKey).toMatchObject({ status: 'never', issue: 'no-key', notice: { title: '没设 DeepSeek 的 API Key', badge: '没设 API Key，悬停看详情' } });
+    expect(deepseekDockLabel(noKey)).toBe('没设 Key');
+    const low = { provider: 'deepseek' as const, amount: 3.2, currency: 'CNY', granted: 0, toppedUp: 3.2, seenAt: now - H };
+    snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ deepseek: { reading: low, status: { ok: false, code: 'network' } } }), metrics, backfillPercent: null });
+    const failed = card(snap, 'deepseek');
+    expect(failed).toMatchObject({ status: 'error', issue: 'network', balance: { isLow: true }, notice: { title: '这次没查到 DeepSeek 余额' } });
+    expect(failed.notice?.text).toContain('显示的是上次查到的余额');
+    expect(deepseekDockLabel(failed)).toBe('¥3.20');
+  });
+
+  it('读屏说明带上全部内容，百分比带 %、token 和金额不带', () => {
+    const snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states(), metrics, backfillPercent: null });
+    const text = srText(card(snap, 'codex'), now, 60);
+    expect(text).toContain('Plus 套餐');
+    expect(text).toContain('5 小时剩 88%');
+    expect(text).toContain('一周剩 61%');
+    expect(text).toContain('今日 144.5M token，本月 3.1B token');
+    expect(srText(card(snap, 'deepseek'), now, 60)).toContain('余额 ¥42.50；赠送 ¥0.00，充值 ¥42.50；每 1 小时查一次');
+    expect(srText(card(snap, 'deepseek'), now, 60)).not.toContain('%');
+  });
+
+  it('补历史的进度取整到 0–100', () => {
+    expect(buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states(), metrics, backfillPercent: 33.6 }).backfill).toEqual({ percent: 34 });
+  });
+});
+
+describe('数据核心调度', () => {
+  function makeHost(overrides: Partial<HostDeps> = {}) {
+    const st = states();
+    const quotaSvc = { refresh: vi.fn(async () => {}), states: vi.fn(() => st) };
+    const ingest = { runFastPass: vi.fn(async () => ({})), runBackfill: vi.fn(async () => ({})), pollActive: vi.fn(async () => ({})) };
+    const store = { sumByTool: vi.fn(() => ({ claude: { total: 1 }, codex: { total: 2 }, antigravity: { total: 0 } })), sessionsActiveSince: vi.fn(() => []), outputBetween: vi.fn(() => 0) };
+    const emitted: unknown[] = [];
+    const host = new CoreHost({ store: store as never, ingest, quota: quotaSvc as never, emit: (s) => emitted.push(s), log: () => {}, now: () => now, ...overrides }, DEFAULT_SETTINGS);
+    return { host, quotaSvc, ingest, emitted, st };
+  }
+
+  it('启动时读额度和近两天日志，然后补历史；同样的数据不重复发', async () => {
+    const { host, quotaSvc, ingest, emitted } = makeHost();
+    await host.start();
+    host.stop();
+    expect(ingest.runFastPass).toHaveBeenCalledOnce();
+    expect(quotaSvc.refresh).toHaveBeenCalledWith(['claude', 'codex', 'gemini', 'deepseek']);
+    await vi.waitFor(() => expect(ingest.runBackfill).toHaveBeenCalledOnce());
+    const keys = new Set(emitted.map((s) => JSON.stringify({ ...(s as object), generatedAt: '' })));
+    expect(keys.size).toBe(emitted.length);
+  });
+
+  it('立即刷新：显示的家有一家没读到就返回 false；不显示的家不算', async () => {
+    const { host, st } = makeHost();
+    await host.start();
+    host.stop();
+    expect(await host.refreshNow()).toBe(true);
+    st[2] = { ...st[2]!, status: { ok: false, code: 'not-running' } };
+    expect(await host.refreshNow()).toBe(false);
+    host.updateSettings({ ...DEFAULT_SETTINGS, shown: { ...DEFAULT_SETTINGS.shown, gemini: false } });
+    expect(await host.refreshNow()).toBe(true);
+  });
+});
+
+describe('审查第 1 轮跟进', () => {
+  it('美元余额不按人民币门槛标红（第 15 条）', () => {
+    const usd = { provider: 'deepseek' as const, amount: 4.9, currency: 'USD', granted: null, toppedUp: null, seenAt: now };
+    const snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ deepseek: { reading: usd } }), metrics, backfillPercent: null });
+    const d = card(snap, 'deepseek');
+    expect(d.balance?.isLow).toBe(false);
+    expect(srText(d, now, 60)).not.toContain('低于');
+  });
+
+  it('额度每 15–30 秒重读一次（需求第 8 节，第 14 条）', async () => {
+    const { QUOTA_EVERY_MS } = await import('../../src/main/core-host/host');
+    for (const ms of Object.values(QUOTA_EVERY_MS)) expect(ms).toBeLessThanOrEqual(30_000);
+  });
+
+  it('某一家额度查得慢时，今日用量照样先出、补历史照样开始（第 11 条）', async () => {
+    let release!: () => void;
+    const slow = new Promise<void>((r) => { release = r; });
+    const quotaSvc = { refresh: vi.fn(() => slow), states: vi.fn(() => states()) };
+    const ingest = { runFastPass: vi.fn(async () => ({})), runBackfill: vi.fn(async () => ({})), pollActive: vi.fn(async () => ({})) };
+    const store = { sumByTool: vi.fn(() => ({ claude: { total: 7 }, codex: { total: 0 }, antigravity: { total: 0 } })), sessionsActiveSince: vi.fn(() => []), outputBetween: vi.fn(() => 0) };
+    const emitted: Array<{ todayTokens: number | null }> = [];
+    const host = new CoreHost({ store: store as never, ingest, quota: quotaSvc as never, emit: (s) => emitted.push(s), log: () => {}, now: () => now }, DEFAULT_SETTINGS);
+    const started = host.start();
+    await vi.waitFor(() => expect(ingest.runBackfill).toHaveBeenCalledOnce());
+    expect(emitted.some((s) => s.todayTokens === 7)).toBe(true);
+    release();
+    await started;
+    host.stop();
+  });
+});

@@ -1,0 +1,73 @@
+// 隐私扫描（C-001：界面上任何地方都没有账号、邮箱）。npm run check 里在构建之后跑。
+// - 代码：src/ 和构建出的界面 out/renderer/ 里不许出现邮箱样式的文字、不许读账号字段。
+// - 加 --runtime：再扫运行数据目录（~/.token-dock 或 TOKENDOCK_DATA_DIR）里的日志、设置和数据库。
+// 发现问题只打印文件和行号，不打印匹配到的内容本身。
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, relative, resolve } from 'node:path';
+
+const appDir = resolve(import.meta.dirname, '..');
+// 任何字母表的邮箱都算（审查第 1 轮第 7 条）；顶级域名只认字母，版本号（react@19.3.1）不会误报
+const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}/u;
+// 这些字段名是各家日志里的账号信息，界面和主进程代码都不该去读（数据核心的导入器里按规矩丢弃，不算）
+const ACCOUNT_FIELDS = /\b(?:accountUuid|organizationUuid|emailAddress|session-owner|account_id|user_email)\b/;
+const problems = [];
+
+function* files(dir, exts) {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) yield* files(path, exts);
+    else if (exts.some((e) => entry.name.endsWith(e))) yield path;
+  }
+}
+
+function scanText(path, text, { fields }) {
+  text.split(/\r?\n/).forEach((line, i) => {
+    if (EMAIL.test(line)) problems.push(`${relative(appDir, path)}:${i + 1} 有邮箱样式的文字`);
+    if (fields && ACCOUNT_FIELDS.test(line)) problems.push(`${relative(appDir, path)}:${i + 1} 读了账号字段`);
+  });
+}
+
+// 1) 界面和主进程代码；数据核心 src/core/ 只查邮箱（导入器需要认出账号字段才能丢掉它）
+for (const path of files(join(appDir, 'src'), ['.ts', '.tsx', '.css', '.html', '.svg', '.md'])) {
+  const inCore = relative(join(appDir, 'src'), path).startsWith('core');
+  scanText(path, readFileSync(path, 'utf8'), { fields: !inCore });
+}
+// 2) 构建出的界面
+for (const path of files(join(appDir, 'out', 'renderer'), ['.js', '.css', '.html'])) {
+  scanText(path, readFileSync(path, 'utf8'), { fields: true });
+}
+
+// 3) 运行数据
+if (process.argv.includes('--runtime')) {
+  const dataDir = process.env.TOKENDOCK_DATA_DIR || join(homedir(), '.token-dock');
+  for (const name of ['app.log', 'app.log.1', 'settings.json']) {
+    const path = join(dataDir, name);
+    if (existsSync(path)) scanText(path, readFileSync(path, 'utf8'), { fields: true });
+  }
+  const db = join(dataDir, 'tokendock.db');
+  if (existsSync(db)) {
+    const { DatabaseSync } = await import('node:sqlite');
+    const conn = new DatabaseSync(db, { readOnly: true });
+    let rows = 0;
+    for (const { name } of conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()) {
+      const cols = conn.prepare(`PRAGMA table_info("${name}")`).all().map((c) => c.name);
+      for (const row of conn.prepare(`SELECT * FROM "${name}"`).iterate()) {
+        rows++;
+        for (const c of cols) {
+          const v = row[c];
+          if (typeof v === 'string' && (EMAIL.test(v) || ACCOUNT_FIELDS.test(v))) problems.push(`tokendock.db 表 ${name} 列 ${c} 有邮箱或账号字段`);
+        }
+      }
+    }
+    conn.close();
+    console.log(`运行数据：扫了日志、设置和数据库 ${rows} 行（${statSync(db).size} 字节）`);
+  }
+}
+
+if (problems.length > 0) {
+  console.error(`隐私扫描没通过（${problems.length} 处）：\n${[...new Set(problems)].join('\n')}`);
+  process.exit(1);
+}
+console.log('隐私扫描通过：没有邮箱、没有读账号字段');
