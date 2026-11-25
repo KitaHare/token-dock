@@ -54,8 +54,8 @@ export async function readClaudeQuota(claudeDir: string): Promise<SourceResult<Q
   return {
     reading: {
       provider: 'claude',
-      fiveHour: fiveHour?.reading ?? null,
-      week: week?.reading ?? null,
+      fiveHour: fiveHour ? { ...fiveHour.reading, seenAt: fiveHour.seenAt } : null,
+      week: week ? { ...week.reading, seenAt: week.seenAt } : null,
       plan: null,
       seenAt: Math.max(fiveHour?.seenAt ?? -Infinity, week?.seenAt ?? -Infinity),
     },

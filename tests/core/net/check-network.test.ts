@@ -80,3 +80,47 @@ it('跳过注释、白名单入口、非 TypeScript 文件，干净时只输出�
   expect(result.stderr).toBe('');
   expect(result.stdout.trimEnd()).toBe('联网检查通过');
 });
+
+it('.tsx 里 JSX 文案带英文撇号时，后面的 fetch( 也能查出来（审查第 2 轮第 9 条）', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-network-'));
+  await writeFile(join(dir.path, 'View.tsx'), [
+    'export function View() {',
+    '  return <p>Don\'t worry</p>;',
+    '}',
+    'export function load() {',
+    '  return fetch("https://example.invalid");',
+    '}',
+  ].join('\n'));
+
+  const result = await scan(dir.path);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(/View\.tsx:5 /);
+});
+
+it('.tsx：fetch 和括号之间夹了注释、后面还有单引号字符串，也能查出来（修 bug 分支第 1 轮第 7 条）', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-network-'));
+  await writeFile(join(dir.path, 'Sneaky.tsx'), [
+    'export function View() {',
+    '  return <p>Don\'t worry</p>;',
+    '}',
+    'export const go = () => fetch /* 注释 */ ("https://example.invalid");',
+    "export const label = 'ok';",
+  ].join('\n'));
+
+  const result = await scan(dir.path);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(/Sneaky\.tsx:4 /);
+});
+
+it('.tsx：只在注释里提到 fetch( 不算违规', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-network-'));
+  await writeFile(join(dir.path, 'Quiet.tsx'), [
+    '// 这里不用 fetch(url)，数据由主进程推过来',
+    '/* net.request 也不用 */',
+    'export const url = "https://example.invalid/a//b";',
+    'export const View = () => <p>Don\'t fetch anything</p>;',
+  ].join('\n'));
+
+  const result = await scan(dir.path);
+  expect(result.status).toBe(0);
+});

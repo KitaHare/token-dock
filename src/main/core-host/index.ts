@@ -7,6 +7,7 @@ import { UsageStore } from '../../core/storage/usage-store';
 import type { Settings } from '../../shared/contracts';
 import { rawRequest } from '../net/raw-request';
 import { listAntigravityServers } from '../win32/processes';
+import { setDeepSeekKeyInjected } from '../deepseek-key';
 import { readDeepSeekKey } from '../win32/registry';
 import { CoreHost } from './host';
 import type { FromCore, ToCore } from './protocol';
@@ -24,6 +25,7 @@ port.on('message', (e: { data: ToCore }) => {
   const msg = e.data;
   if (msg.type === 'init' && !host) {
     const { paths, settings } = msg;
+    setDeepSeekKeyInjected(msg.deepseekKeyInjected);
     store = UsageStore.open(paths.db);
     const http = createGuardedHttp(rawRequest);
     const engine = new IngestEngine({ store, roots: { claudeProjects: paths.claudeProjects, codexRoots: paths.codexRoots } });

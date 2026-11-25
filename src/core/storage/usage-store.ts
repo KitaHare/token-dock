@@ -88,6 +88,9 @@ interface QuotaRow {
   weekReset: number | null;
   plan: string | null;
   seenAt: number;
+  /** 第 3 版起：两个窗口各自的读数时间（旧行为 null，按整行的 seenAt）。 */
+  fiveHourSeenAt: number | null;
+  weekSeenAt: number | null;
 }
 
 type BalanceRow = Omit<BalanceReading, 'provider'> & { id: number };
@@ -192,7 +195,16 @@ export class UsageStore implements QuotaStore {
         migrateToV2(db);
         version = 2;
       }
-      if (version !== 2) throw new Error(`Unsupported usage database version: ${version}`);
+      if (version === 2) {
+        // 第 3 版：额度表存两个窗口各自的读数时间，重启后也能逐窗比新旧（修 bug 分支审查第 1 轮第 3 条）
+        const columns = new Set(db.prepare('PRAGMA table_info(quota_snapshots)').all().map((c) => (c as { name: string }).name));
+        for (const column of ['fiveHourSeenAt', 'weekSeenAt']) {
+          if (!columns.has(column)) db.exec(`ALTER TABLE quota_snapshots ADD COLUMN ${column} INTEGER;`);
+        }
+        db.exec('PRAGMA user_version = 3;');
+        version = 3;
+      }
+      if (version !== 3) throw new Error(`Unsupported usage database version: ${version}`);
       db.exec('COMMIT');
       return new UsageStore(db);
     } catch (error) {
@@ -309,15 +321,18 @@ export class UsageStore implements QuotaStore {
       const fiveHourReset = reading.fiveHour?.resetsAt ?? null;
       const weekUsed = reading.week?.usedPercent ?? null;
       const weekReset = reading.week?.resetsAt ?? null;
+      const fiveHourSeenAt = reading.fiveHour ? reading.fiveHour.seenAt ?? reading.seenAt : null;
+      const weekSeenAt = reading.week ? reading.week.seenAt ?? reading.seenAt : null;
       if (latest && latest.fiveHourUsed === fiveHourUsed && latest.fiveHourReset === fiveHourReset
         && latest.weekUsed === weekUsed && latest.weekReset === weekReset && latest.plan === reading.plan) {
-        this.db.prepare('UPDATE quota_snapshots SET seenAt = ? WHERE id = ?').run(reading.seenAt, latest.id);
+        this.db.prepare('UPDATE quota_snapshots SET seenAt = ?, fiveHourSeenAt = ?, weekSeenAt = ? WHERE id = ?')
+          .run(reading.seenAt, fiveHourSeenAt, weekSeenAt, latest.id);
         return;
       }
       this.db.prepare(`
-        INSERT INTO quota_snapshots (provider, fiveHourUsed, fiveHourReset, weekUsed, weekReset, plan, seenAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(reading.provider, fiveHourUsed, fiveHourReset, weekUsed, weekReset, reading.plan, reading.seenAt);
+        INSERT INTO quota_snapshots (provider, fiveHourUsed, fiveHourReset, weekUsed, weekReset, plan, seenAt, fiveHourSeenAt, weekSeenAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(reading.provider, fiveHourUsed, fiveHourReset, weekUsed, weekReset, reading.plan, reading.seenAt, fiveHourSeenAt, weekSeenAt);
     });
   }
 
@@ -326,8 +341,8 @@ export class UsageStore implements QuotaStore {
     if (!row) return null;
     return {
       provider: row.provider,
-      fiveHour: row.fiveHourUsed === null ? null : { usedPercent: row.fiveHourUsed, resetsAt: row.fiveHourReset },
-      week: row.weekUsed === null ? null : { usedPercent: row.weekUsed, resetsAt: row.weekReset },
+      fiveHour: row.fiveHourUsed === null ? null : { usedPercent: row.fiveHourUsed, resetsAt: row.fiveHourReset, seenAt: row.fiveHourSeenAt ?? row.seenAt },
+      week: row.weekUsed === null ? null : { usedPercent: row.weekUsed, resetsAt: row.weekReset, seenAt: row.weekSeenAt ?? row.seenAt },
       plan: row.plan,
       seenAt: row.seenAt,
     };

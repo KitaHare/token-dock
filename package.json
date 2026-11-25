@@ -11,13 +11,14 @@
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "check": "npm run typecheck && npm run test && npm run check:network && npm run build && npm run check:privacy",
+    "check": "npm run typecheck && npm run test && npm run check:network && npm run check:totals-script && npm run build && npm run check:privacy",
     "package": "npm run build && node scripts/package.mjs",
     "spike": "electron spike/main.cjs",
     "check:network": "node scripts/check-network.mjs",
     "check:privacy": "node scripts/check-privacy.mjs",
     "verify:glass": "electron scripts/verify-glass.mjs",
-    "status": "electron scripts/print-status.mjs"
+    "status": "electron scripts/print-status.mjs",
+    "check:totals-script": "python -I scripts/verify-totals.py --self-test"
   },
   "dependencies": {
     "koffi": "3.3.7",

@@ -31,14 +31,14 @@ it('旧版（第 1 版）的库打开时升级：删旧键的 Codex 老格式记
   store.close();
 
   const check = new DatabaseSync(file, { readOnly: true });
-  expect((check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(2);
+  expect((check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(3);
   const title = (check.prepare("SELECT title FROM sessions WHERE sessionId = 'claude-s1'").get() as { title: string }).title;
   expect(title).not.toContain('@');
   expect(title).toContain('修');
   check.close();
 });
 
-it('新建的库直接是第 2 版，再次打开不重复升级', async () => {
+it('新建的库直接升到最新版，再次打开不重复升级', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-migrate-'));
   const file = join(dir.path, 'usage.db');
   const a = UsageStore.open(file);

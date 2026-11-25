@@ -4,6 +4,7 @@ import { Menu, Tray, app, ipcMain, session, utilityProcess, type BrowserWindow, 
 import { IPC, PROVIDER_IDS, type AnchorRect, type ProviderId, type Settings, type ViewName } from '../shared/contracts';
 import type { CorePaths, FromCore, ToCore } from './core-host/protocol';
 import { initLog, log } from './log';
+import { deepSeekKeyInjectedAtStartup } from './win32/registry';
 import { SettingsStore } from './settings-store';
 import { trayIcon } from './tray-icon';
 import { WindowManager } from './window-manager';
@@ -28,6 +29,8 @@ const paths: CorePaths = {
 };
 
 const store = new SettingsStore(join(dataDir, 'settings.json'), (what) => log(what));
+// TokenDock 一启动就判断环境里的 DeepSeek Key 是不是另外注入的；数据核心重启后也沿用这个判断
+const deepseekKeyInjected = process.platform === 'win32' ? deepSeekKeyInjectedAtStartup() : false;
 let quitting = false;
 let tray: Tray | null = null;
 
@@ -65,7 +68,7 @@ function startCore(): void {
       setTimeout(startCore, 2000 * coreRestarts);
     }
   });
-  child.postMessage({ type: 'init', settings: store.get(), paths } satisfies ToCore);
+  child.postMessage({ type: 'init', settings: store.get(), paths, deepseekKeyInjected } satisfies ToCore);
 }
 
 function refreshNow(): Promise<{ ok: boolean }> {
