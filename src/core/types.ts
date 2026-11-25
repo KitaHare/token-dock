@@ -1,0 +1,105 @@
+// 数据核心（src/core/）内部共用的类型和接口。由主控 Claude 定死，派活的 Codex 只能照着实现、不能改。
+// 规则：src/core/ 里任何文件都不许 import 'electron'；网络、时间、文件位置都靠注入，方便测试。
+// 第 01 轮方案：projects/token-dock/PLAN.md 2.2、2.3。
+
+/** 会产生 token 用量记录的工具（第一期只导入 claude、codex；antigravity 第二期）。 */
+export type Tool = 'claude' | 'codex' | 'antigravity';
+
+/** 有额度的三家（小条上画双圈的）。 */
+export type QuotaProvider = 'claude' | 'codex' | 'gemini';
+
+/**
+ * 一次模型回复的用量，入库前已经归一化（PLAN.md 2.2「口径」）：
+ * - Claude：input_tokens 就是未缓存输入；cache_creation 拆 5 分钟 / 1 小时；cache_read 照抄；output_tokens 已含思考。
+ * - Codex：input_tokens 含 cached_input_tokens，所以 uncachedInput = max(0, input − cached)；cacheRead = cached；
+ *   output = output_tokens（已含推理）；reasoning = reasoning_output_tokens，只做展示，不再加进总数；
+ *   cache_write_input_tokens 记进 cacheWrite5m（Codex 不分档）。
+ * 总 token = uncachedInput + cacheWrite5m + cacheWrite1h + cacheRead + output。
+ */
+export interface UsageEvent {
+  tool: Tool;
+  /** 去重键，同一次回复无论在哪个文件、写了几行，都得到同一个键。规则见各导入器的说明。 */
+  key: string;
+  /** 根会话 id（子代理的记录归到父会话）。 */
+  sessionId: string;
+  /** UTC 毫秒。 */
+  ts: number;
+  model: string;
+  uncachedInput: number;
+  cacheWrite5m: number;
+  cacheWrite1h: number;
+  cacheRead: number;
+  output: number;
+  reasoning: number;
+}
+
+/** 会话的元数据（不含任何对话内容）。 */
+export interface SessionInfo {
+  tool: Tool;
+  /** 这一条记录对应的会话 id。子代理自己也有一行，parentSessionId 指向父会话。 */
+  sessionId: string;
+  parentSessionId: string | null;
+  /** 标题，最多 48 个字符；没有就是 null。绝不能放账号、邮箱、组织 id。 */
+  title: string | null;
+  firstTs: number;
+  lastTs: number;
+  lastModel: string | null;
+  /** 最近一次回复的输入侧 token（未缓存 + 缓存写 + 缓存读），用来算上下文占用。 */
+  contextTokens: number | null;
+  /** 模型上下文上限（Codex 日志里有 model_context_window；Claude 没有就是 null）。 */
+  contextLimit: number | null;
+}
+
+/** 一个额度窗口的读数。 */
+export interface QuotaWindowReading {
+  /** 已用百分比，0–100（原样保留小数）。 */
+  usedPercent: number;
+  /** 重置时间，UTC 毫秒；不知道就是 null。 */
+  resetsAt: number | null;
+}
+
+/** 某一家额度的一次读数。 */
+export interface QuotaReading {
+  provider: QuotaProvider;
+  fiveHour: QuotaWindowReading | null;
+  week: QuotaWindowReading | null;
+  /** 套餐名，例如 Plus；拿不到就是 null。绝不能是账号、邮箱。 */
+  plan: string | null;
+  /** 这份数据本身是什么时候产生的（日志事件时间 / mod 文件里的 seenAt / 查询成功的时间），UTC 毫秒。 */
+  seenAt: number;
+}
+
+/** DeepSeek 余额的一次读数。 */
+export interface BalanceReading {
+  provider: 'deepseek';
+  /** 总余额。 */
+  amount: number;
+  /** 币种，例如 CNY、USD。 */
+  currency: string;
+  granted: number | null;
+  toppedUp: number | null;
+  seenAt: number;
+}
+
+/** 读某一家失败的原因（界面上的中文由主控根据这个代码写）。 */
+export type SourceErrorCode =
+  | 'not-running' // Antigravity 没开
+  | 'no-key' // 没设 DEEPSEEK_API_KEY
+  | 'network' // 连不上（断网、代理、超时）
+  | 'http-error' // 对方返回非 2xx
+  | 'bad-format' // 数据格式不认识（对方可能升级了）
+  | 'no-data' // 本机还没有这家的任何记录（比如从没用过 Claude Code）
+  | 'disabled'; // 设置里不显示这一家，所以没去查
+
+export type SourceStatus = { ok: true } | { ok: false; code: SourceErrorCode; detail?: string };
+
+/**
+ * 额度和余额的持久化接口：数据核心存储层（派活单 01）实现，额度采集（派活单 02）调用。
+ * 同一 provider 只在数字变化时才新写一行（PLAN.md 2.2）；latest 返回最新一行。
+ */
+export interface QuotaStore {
+  saveQuota(r: QuotaReading): void;
+  latestQuota(provider: QuotaProvider): QuotaReading | null;
+  saveBalance(r: BalanceReading): void;
+  latestBalance(): BalanceReading | null;
+}
