@@ -154,7 +154,9 @@ it('每家各自查：同一家在查时不重复发请求，别的家不用等�
   const states = service.states();
   expect(states[2]).toMatchObject({ reading: { fiveHour: { usedPercent: 50 }, week: { usedPercent: 25 } }, status: { ok: true } });
   expect(states[3]).toMatchObject({ reading: { amount: 9.25 }, status: { ok: true } });
-  expect(raw).toHaveBeenCalledTimes(2);
+  // 额度和余额各一次；Gemini 额度读成功后在同一端口多查一次用户状态取套餐（第 03 轮，每小时一次）
+  expect(raw).toHaveBeenCalledTimes(3);
+  expect(new URL(raw.mock.calls[2]![0].url).pathname).toMatch(/GetUserStatus$/);
 });
 
 it('读到的额度比库里存的还旧时不倒退，库里的最新读数不被覆盖（审查第 1 轮第 5 条）', async () => {

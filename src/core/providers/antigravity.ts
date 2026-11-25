@@ -48,7 +48,26 @@ function parseReading(text: string, now: number): QuotaReading | null {
   return fiveHour && week ? { provider: 'gemini', fiveHour, week, plan: null, seenAt: now } : null;
 }
 
-export async function readGeminiQuota(deps: GeminiDeps, now: number): Promise<SourceResult<QuotaReading>> {
+const USER_STATUS_PATH = '/exa.language_server_pb.LanguageServerService/GetUserStatus';
+
+/**
+ * 用户状态接口的返回里只取订阅名 `userStatus.userTier.name`（如「Google AI Pro」，R-018）。
+ * 返回里还有邮箱等账号信息：只在这个函数里经过，不返回、不缓存、不进错误信息（C-007）。
+ * 不是字符串、带 @、空的、超过 40 个字符的都当没读到。
+ */
+export function parseGeminiPlan(text: string): string | null {
+  const tier = record(record(record(parseJson(text))?.userStatus)?.userTier);
+  const name = tier?.name;
+  if (typeof name !== 'string') return null;
+  const trimmed = name.trim();
+  return trimmed.length > 0 && trimmed.length <= 40 && !trimmed.includes('@') ? trimmed : null;
+}
+
+/**
+ * 读 Gemini 额度。includePlan 为 true 时（套餐每小时读一次），额度读成功后在同一个已核对过归属的端口上
+ * 再查一次用户状态，把订阅名放进读数的 plan；查不到时 plan 为 null（由额度服务沿用上次的）。
+ */
+export async function readGeminiQuota(deps: GeminiDeps, now: number, includePlan = false): Promise<SourceResult<QuotaReading>> {
   let servers: AntigravityServer[];
   try {
     servers = await deps.listServers();
@@ -101,6 +120,20 @@ export async function readGeminiQuota(deps: GeminiDeps, now: number): Promise<So
       const reading = parseReading(text, now);
       if (reading) {
         lastSuccessfulPorts.set(hubDir, hub.port);
+        if (includePlan) {
+          try {
+            const status = await guarded.request({
+              method: 'POST',
+              url: `http://${HOST}:${hub.port}${USER_STATUS_PATH}`,
+              headers: { 'Content-Type': 'application/json', 'X-Codeium-Csrf-Token': hub.token, 'Connect-Protocol-Version': '1' },
+              body: REQUEST_BODY,
+              timeoutMs: 5_000,
+            }, HOST);
+            reading.plan = parseGeminiPlan(status.text);
+          } catch {
+            // 套餐读不到不影响额度
+          }
+        }
         return { reading, status: { ok: true } };
       }
       code = 'bad-format';

@@ -337,6 +337,31 @@ async function run() {
     await sleep(300);
   }
 
+  // 2c) 第 03 轮：悬停卡标题行显示 Claude、Gemini 的套餐（真实数据：本机应为 Pro、Google AI Pro）
+  {
+    const planOf = async (id) => {
+      hook.wm.hoverEnter(id, await anchor(id));
+      await sleep(500);
+      return js(cardWin(), 'document.querySelector(".card-inner .plan")?.textContent ?? null');
+    };
+    const snap = hook.wm.getSnapshot();
+    const want = Object.fromEntries(snap.providers.map((p) => [p.id, p.plan]));
+    const claudePlan = await planOf('claude');
+    check('悬停 Claude，标题行显示套餐（从 ~/.claude.json 读到的）', claudePlan !== null && claudePlan === want.claude, { 显示: claudePlan, 数据: want.claude });
+    const geminiPlan = await planOf('gemini');
+    check('悬停 Gemini，标题行显示订阅名（从 Antigravity 用户状态读到的）', geminiPlan !== null && geminiPlan === want.gemini, { 显示: geminiPlan, 数据: want.gemini });
+    await showBackdrop('wall', rightRegion);
+    hook.wm.hoverEnter('gemini', await anchor('gemini'));
+    await sleep(600);
+    const s = await shoot(rightRegion);
+    save(s, 'wall-hover-gemini-plan.png', [pxRect(s, cardWin().getBounds()), pxRect(s, dockWin().getBounds())]);
+    hook.wm.hoverEnter('claude', await anchor('claude'));
+    await sleep(600);
+    const s2 = await shoot(rightRegion);
+    save(s2, 'wall-hover-claude-plan.png', [pxRect(s2, cardWin().getBounds()), pxRect(s2, dockWin().getBounds())]);
+    hook.wm.unpin();
+  }
+
   // 3) 彩色壁纸：窗口带着背景的颜色（不是灰板、黑板）
   await showBackdrop('wall', rightRegion);
   hook.wm.hoverEnter('codex', await anchor('codex'));

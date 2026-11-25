@@ -62,3 +62,28 @@ export async function readClaudeQuota(claudeDir: string): Promise<SourceResult<Q
     status: { ok: true },
   };
 }
+
+/**
+ * Claude 的套餐（R-017、C-008）：和旧 QuotaWidget 一样，只用文本匹配取 `~/.claude.json` 里的
+ * `"organizationType": "claude_xxx"`，不做 JSON 解析——账号对象里的邮箱、账号 id 等都不碰。
+ * claude_pro → Pro、claude_max → Max、claude_team → Team、claude_enterprise → Enterprise，其他首字母大写。
+ */
+const ORGANIZATION_TYPE = /"organizationType"\s*:\s*"claude_([a-z][a-z0-9_]{0,30})"/;
+const PLAN_NAMES: Record<string, string> = { pro: 'Pro', max: 'Max', team: 'Team', enterprise: 'Enterprise', free: 'Free' };
+
+export function parseClaudePlan(text: string): string | null {
+  const m = ORGANIZATION_TYPE.exec(text);
+  if (!m?.[1]) return null;
+  const key = m[1];
+  return PLAN_NAMES[key] ?? key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ');
+}
+
+/** 读不到文件、没有这个字段都返回 null。整份文本只在这里经过。 */
+export async function readClaudePlan(configFile: string): Promise<string | null> {
+  try {
+    await using file = await open(configFile, 'r');
+    return parseClaudePlan(await file.readFile('utf8'));
+  } catch {
+    return null;
+  }
+}

@@ -7,6 +7,8 @@ export interface CorePaths {
   codexRoots: string[];
   /** 旧 QuotaWidget 的 Claude Code mod 写的额度文件所在（C-005）。 */
   claudeQuotaDir: string;
+  /** `~/.claude.json`，只从里面取套餐（第 03 轮 C-008）。 */
+  claudeConfigFile: string;
   antigravityHubDir: string;
 }
 

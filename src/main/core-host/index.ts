@@ -33,6 +33,7 @@ port.on('message', (e: { data: ToCore }) => {
     const quota = new QuotaService({
       store,
       claudeDir: paths.claudeQuotaDir,
+      claudeConfigFile: paths.claudeConfigFile,
       codexRoots: paths.codexRoots,
       gemini: { hubDir: paths.antigravityHubDir, http, listServers: listAntigravityServers },
       deepseek: { http, getApiKey: readDeepSeekKey },
