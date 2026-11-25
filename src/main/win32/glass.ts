@@ -11,6 +11,7 @@ const DWMWCP_ROUND = 2;
 
 function setAccent(hwnd: number, state: number): boolean {
   const w = win32();
+  if (!w.SetWindowCompositionAttribute) return false;
   const p = w.alloc(w.ACCENT_POLICY, 1);
   w.encode(p, w.ACCENT_POLICY, { AccentState: state, AccentFlags: 0, GradientColor: 0, AnimationId: 0 });
   return Boolean(w.SetWindowCompositionAttribute(hwnd, { Attrib: WCA_ACCENT_POLICY, pvData: p, cbData: w.sizeof(w.ACCENT_POLICY) }));
@@ -37,7 +38,8 @@ export function disableFrosted(hwnd: number): void {
 /** 系统圆角：round = Windows 自带的 8 圆角，否则直角。Windows 10 上没有这个接口，返回 false。 */
 export function setCorners(hwnd: number, round: boolean): boolean {
   try {
-    return win32().DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, [round ? DWMWCP_ROUND : DWMWCP_DONOTROUND], 4) === 0;
+    const set = win32().DwmSetWindowAttribute;
+    return set !== null && set(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, [round ? DWMWCP_ROUND : DWMWCP_DONOTROUND], 4) === 0;
   } catch {
     return false;
   }

@@ -7,6 +7,14 @@ type Fn = (...args: unknown[]) => unknown;
 
 let cache: ReturnType<typeof declare> | null = null;
 
+function optional(bind: () => Fn): Fn | null {
+  try {
+    return bind();
+  } catch {
+    return null;
+  }
+}
+
 function declare() {
   const user32 = koffi.load('user32.dll');
   const shell32 = koffi.load('shell32.dll');
@@ -33,8 +41,10 @@ function declare() {
 
   return {
     RECT, APPBARDATA, ACCENT_POLICY, WCADATA, PROCESSENTRY32W, SYSTEM_POWER_STATUS,
-    SetWindowCompositionAttribute: user32.func('bool __stdcall SetWindowCompositionAttribute(intptr_t hwnd, TD_WCADATA *data)') as Fn,
-    DwmSetWindowAttribute: dwmapi.func('int32_t __stdcall DwmSetWindowAttribute(intptr_t hwnd, uint32_t attr, _In_ int32_t *value, uint32_t size)') as Fn,
+    // 这两个是可选的：没公开的磨砂接口哪天被 Windows 更新拿掉、或者老系统没有圆角接口时，只影响它自己（走退路 / 直角），
+    // 窗口定位和停靠栏照常能用（审查第 1 轮第 8 条）
+    SetWindowCompositionAttribute: optional(() => user32.func('bool __stdcall SetWindowCompositionAttribute(intptr_t hwnd, TD_WCADATA *data)') as Fn),
+    DwmSetWindowAttribute: optional(() => dwmapi.func('int32_t __stdcall DwmSetWindowAttribute(intptr_t hwnd, uint32_t attr, _In_ int32_t *value, uint32_t size)') as Fn),
     SetWindowPos: user32.func('bool __stdcall SetWindowPos(intptr_t hWnd, intptr_t after, int x, int y, int cx, int cy, uint32_t flags)') as Fn,
     GetWindowRect: user32.func('bool __stdcall GetWindowRect(intptr_t hWnd, _Out_ TD_RECT *rc)') as Fn,
     SHAppBarMessage: shell32.func('uintptr_t __stdcall SHAppBarMessage(uint32_t dwMessage, _Inout_ TD_APPBARDATA *pData)') as Fn,

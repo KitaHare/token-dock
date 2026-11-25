@@ -4,7 +4,7 @@ import { ChevronDown, ChevronUp, CircleAlert, X } from 'lucide-react';
 import { DEEPSEEK_INTERVALS, type DeepSeekInterval, type GlassStatus, type ProviderId, type Settings } from '@shared/contracts';
 import { GLASS_MAX, GLASS_MIN, GLASS_STEP } from '@shared/glass';
 import { Logo } from './components';
-import { api, useReportSize } from './state';
+import { api } from './state';
 import { FALLBACK_TEXT, INTERVAL_LABEL, NAMES, SETTING_NAMES } from './text';
 
 const LAYERS: Array<{ value: Settings['layer']; label: string; hint: string }> = [
@@ -21,7 +21,28 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
   const [settings, setSettings] = useState(initial);
   const [glassValue, setGlassValue] = useState(initial.glassTransparency);
   const focusAfter = useRef<string | null>(null);
-  const rootRef = useReportSize<HTMLDivElement>('settings', [settings, glass]);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+
+  // 报给主进程的是内容的自然高度（标题 + 正文全高 + 底栏）。工作区比它矮时窗口被截短，正文可以滚动（审查第 1 轮第 10 条）
+  useEffect(() => {
+    const root = rootRef.current;
+    const body = bodyRef.current;
+    if (!root || !body) return;
+    let last = 0;
+    const send = () => {
+      // 自然高度 = 现在的高度 + 正文被挡住的那部分（窗口够高时后者为 0）
+      const height = Math.ceil(root.getBoundingClientRect().height + (body.scrollHeight - body.clientHeight));
+      if (height === last) return;
+      last = height;
+      api.reportContentSize({ width: root.getBoundingClientRect().width, height, key: 'settings' });
+    };
+    send();
+    const ro = new ResizeObserver(send);
+    ro.observe(body);
+    for (const child of Array.from(body.children)) ro.observe(child);
+    return () => ro.disconnect();
+  });
   const sliderRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -87,7 +108,7 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
         <h1 id="settingsTitle">TokenDock 设置</h1>
         <button className="icon-btn" aria-label="关闭设置" onClick={() => api.closeSettings()}><X className="icon" aria-hidden="true" /></button>
       </header>
-      <div className="body">
+      <div className="body" ref={bodyRef}>
         <section>
           <h2>位置</h2>
           <div className="seg" role="radiogroup" aria-label="位置" onKeyDown={onSegKey}>

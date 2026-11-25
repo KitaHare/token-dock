@@ -167,11 +167,12 @@ button { font: inherit; color: inherit; }
 
 /* ---------- 设置窗口（不透明） ---------- */
 body.view-settings { background: var(--surface); }
-.settings { width: 100%; background: var(--surface); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 8px; }
+.settings { width: 100%; max-height: 100vh; display: flex; flex-direction: column; background: var(--surface); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 8px; }
+.settings header, .settings footer { flex: none; }
 .settings header { display: flex; align-items: center; justify-content: space-between; padding: 10px 8px 6px 20px; -webkit-app-region: drag; }
 .settings header button { -webkit-app-region: no-drag; }
 .settings header h1 { margin: 0; font-size: var(--fs-l); font-weight: 600; }
-.settings .body { padding: 4px 20px 8px; }
+.settings .body { padding: 4px 20px 8px; overflow-y: auto; min-height: 0; }
 .settings section { padding: 12px 0; }
 .settings section + section { border-top: 1px solid rgba(255, 255, 255, 0.07); }
 .settings h2 { margin: 0 0 8px; font-size: var(--fs-m); font-weight: 600; }

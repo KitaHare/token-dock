@@ -18,6 +18,8 @@ type Rc = { left: number; top: number; right: number; bottom: number };
 export class AppBar {
   private data: { cbSize: number; hWnd: number; uCallbackMessage: number; uEdge: number; rc: Rc; lParam: number } | null = null;
 
+  private lastSet: string | null = null;
+
   constructor(private readonly hwnd: number) {}
 
   get registered(): boolean {
@@ -26,15 +28,15 @@ export class AppBar {
 
   register(): boolean {
     if (this.data) return true;
-    const w = win32();
-    const data = { cbSize: w.sizeof(w.APPBARDATA), hWnd: this.hwnd, uCallbackMessage: APPBAR_CALLBACK, uEdge: ABE_RIGHT, rc: { left: 0, top: 0, right: 0, bottom: 0 }, lParam: 0 };
     try {
+      const w = win32();
+      const data = { cbSize: w.sizeof(w.APPBARDATA), hWnd: this.hwnd, uCallbackMessage: APPBAR_CALLBACK, uEdge: ABE_RIGHT, rc: { left: 0, top: 0, right: 0, bottom: 0 }, lParam: 0 };
       if (!w.SHAppBarMessage(ABM_NEW, data)) return false;
+      this.data = data;
+      return true;
     } catch {
       return false;
     }
-    this.data = data;
-    return true;
   }
 
   /**
@@ -42,6 +44,15 @@ export class AppBar {
    * 返回系统最终给的矩形（会避开任务栏、别的停靠栏）。
    */
   place(edge: typeof ABE_TOP | typeof ABE_RIGHT, monitor: PxRect, thickness: number): PxRect | null {
+    if (!this.data) return null;
+    try {
+      return this.placeUnsafe(edge, monitor, thickness);
+    } catch {
+      return null;
+    }
+  }
+
+  private placeUnsafe(edge: typeof ABE_TOP | typeof ABE_RIGHT, monitor: PxRect, thickness: number): PxRect | null {
     if (!this.data) return null;
     const w = win32();
     const rc: Rc = { left: monitor.x, top: monitor.y, right: monitor.x + monitor.width, bottom: monitor.y + monitor.height };
@@ -55,7 +66,13 @@ export class AppBar {
     if (edge === ABE_RIGHT) q.left = q.right - thickness;
     else q.bottom = q.top + thickness;
     this.data.rc = q;
-    w.SHAppBarMessage(ABM_SETPOS, this.data);
+    // 和上次申请的一样就不再 SETPOS：收到「位置变了」通知时重新摆，不会因为自己的申请又触发通知而来回打转
+    const key = `${edge}:${q.left},${q.top},${q.right},${q.bottom}`;
+    if (key !== this.lastSet) {
+      w.SHAppBarMessage(ABM_SETPOS, this.data);
+      const s = this.data.rc;
+      this.lastSet = `${edge}:${s.left},${s.top},${s.right},${s.bottom}`;
+    }
     const s = this.data.rc;
     return { x: s.left, y: s.top, width: s.right - s.left, height: s.bottom - s.top };
   }
@@ -68,5 +85,6 @@ export class AppBar {
       // 进程要退出了，尽力而为
     }
     this.data = null;
+    this.lastSet = null;
   }
 }

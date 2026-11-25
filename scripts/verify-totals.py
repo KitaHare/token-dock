@@ -6,7 +6,8 @@
   同一条回复（message.id + requestId）写了几行时每项取最大值。总数 = input + cache_creation + cache_read + output。
 - Codex：~/.codex/sessions/**/rollout-*.jsonl 和 archived_sessions/；文件里有 token_usage_record 就只用它（按 response_id 去重），
   总数 = input_tokens（已含缓存读）+ cache_write_input_tokens + output_tokens；没有的老文件按 token_count 的累计数差值算。
-- 今天 = 本机时区 0 点到核对时刻；会话数 = 最近 2 分钟有用量的根会话；每秒 token = 最近 60 秒输出 ÷ 60。
+- 今天 = 本机时区 0 点到核对时刻；每秒 token = 最近 60 秒输出 ÷ 60。
+- 会话数 = 核对时刻往前 2 分钟以来有用量的根会话；和小条的口径（sessions 表最近 2 分钟有动静的根会话）比，对不上也算不一致。
 用法：python -I scripts/verify-totals.py [--db 路径] [--lag 秒]。只读；不打印对话内容、路径以外的任何东西。
 """
 import argparse
@@ -36,7 +37,9 @@ def num(v):
 def claude_events():
     root = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(HOME, '.claude')
     best = {}
-    for path in glob.glob(os.path.join(root, 'projects', '*', '*.jsonl')):
+    # 主会话文件 + 子代理目录 <项目>/<父会话>/subagents/*.jsonl（行里的 sessionId 是父会话）
+    paths = glob.glob(os.path.join(root, 'projects', '*', '*.jsonl')) + glob.glob(os.path.join(root, 'projects', '*', '*', 'subagents', '*.jsonl'))
+    for path in paths:
         with open(path, encoding='utf-8', errors='replace') as f:
             for line in f:
                 try:
@@ -116,7 +119,8 @@ def codex_events():
 
 def summarize(events, start, end):
     today = sum(e[2] for e in events if start <= e[0] <= end)
-    sessions = {e[1] for e in events if end - 120_000 <= e[0] <= end}
+    # 和 sessions.lastTs >= 核对时刻 − 2 分钟 同一口径：之后又有用量的也算在跑
+    sessions = {e[1] for e in events if e[0] >= end - 120_000}
     out60 = sum(e[3] for e in events if end - 60_000 <= e[0] <= end)
     return today, sessions, out60
 
@@ -125,7 +129,8 @@ def from_db(db, tool, start, end):
     total = 'uncachedInput + cacheWrite5m + cacheWrite1h + cacheRead + output'
     today = db.execute(f'SELECT COALESCE(SUM({total}), 0) FROM usage_events WHERE tool = ? AND ts >= ? AND ts <= ?', (tool, start, end)).fetchone()[0]
     out60 = db.execute('SELECT COALESCE(SUM(output), 0) FROM usage_events WHERE tool = ? AND ts >= ? AND ts <= ?', (tool, end - 60_000, end)).fetchone()[0]
-    sessions = {r[0] for r in db.execute('SELECT DISTINCT sessionId FROM usage_events WHERE tool = ? AND ts >= ? AND ts <= ?', (tool, end - 120_000, end))}
+    # 小条的口径（core/analytics/dock-metrics.ts）：sessions 表里最近 2 分钟有动静的会话，子代理归到根会话
+    sessions = {r[0] for r in db.execute('SELECT DISTINCT COALESCE(parentSessionId, sessionId) FROM sessions WHERE tool = ? AND lastTs >= ?', (tool, end - 120_000))}
     return today, sessions, out60
 
 
@@ -149,12 +154,12 @@ def main():
     for tool, events in (('claude', claude), ('codex', codex + [e for e in fallback])):
         mine = summarize(events, start, end)
         theirs = from_db(db, tool, start, end)
-        same = mine[0] == theirs[0] and mine[2] == theirs[2]
+        same = mine[0] == theirs[0] and mine[2] == theirs[2] and mine[1] == theirs[1]
         ok &= same
         report['家'][tool] = {
             '今日 token（日志）': mine[0], '今日 token（TokenDock）': theirs[0], '差': theirs[0] - mine[0],
             '最近 60 秒输出（日志 / TokenDock）': [mine[2], theirs[2]],
-            '最近 2 分钟有用量的会话数（日志 / TokenDock 去重前）': [len(mine[1]), len(theirs[1])],
+            '最近 2 分钟在跑的会话数（日志 / TokenDock）': [len(mine[1]), len(theirs[1])],
         }
     report['Codex 老格式（token_count）今日 token'] = fb_today
     total_mine = sum(report['家'][t]['今日 token（日志）'] for t in report['家'])

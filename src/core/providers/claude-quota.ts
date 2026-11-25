@@ -14,7 +14,8 @@ function readWindow(value: unknown, mtimeMs: number): TimedWindow | null {
   const data = record(value);
   if (!data || !isPercentage(data.percentUsed)) return null;
 
-  const seenAt = data.seenAt == null ? mtimeMs : parseTime(data.seenAt);
+  // 文件修改时间带小数毫秒，库里的 seenAt 是整数列（审查第 1 轮第 4 条）
+  const seenAt = data.seenAt == null ? Math.floor(mtimeMs) : parseTime(data.seenAt);
   if (seenAt === null) return null;
   return { reading: { usedPercent: data.percentUsed, resetsAt: parseTime(data.resetsAt) }, seenAt };
 }

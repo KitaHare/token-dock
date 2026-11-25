@@ -33,11 +33,13 @@ interface LogFile {
   path: string;
   tool: LogTool;
   dateFolder: string | null;
+  parentSessionId?: string;
 }
 
 const chunkSize = 1024 * 1024;
 const linesPerTransaction = 5000;
 const defaultHotWindowMs = 30 * 60 * 1000;
+const coldCheckIntervalMs = 60_000;
 
 async function readDirectory(path: string): Promise<Dirent[]> {
   try {
@@ -55,6 +57,13 @@ async function findClaudeFiles(root: string): Promise<LogFile[]> {
     for (const entry of await readDirectory(folder)) {
       if (entry.isFile() && entry.name.endsWith('.jsonl')) {
         files.push({ path: join(folder, entry.name), tool: 'claude', dateFolder: null });
+      } else if (entry.isDirectory()) {
+        const subagents = join(folder, entry.name, 'subagents');
+        for (const agent of await readDirectory(subagents)) {
+          if (agent.isFile() && agent.name.endsWith('.jsonl')) {
+            files.push({ path: join(subagents, agent.name), tool: 'claude', dateFolder: null, parentSessionId: entry.name });
+          }
+        }
       }
     }
   }
@@ -107,6 +116,7 @@ async function hashHead(file: FileHandle, size: number): Promise<string> {
 export class IngestEngine {
   private fastPassFiles = new Set<string>();
   private readonly inFlight = new Map<string, Promise<boolean>>();
+  private nextColdCheckAt = -Infinity;
 
   constructor(private readonly options: IngestOptions) {}
 
@@ -153,6 +163,8 @@ export class IngestEngine {
         const todayFolder = localDateFolder(today);
         const hotSince = now - (this.options.hotWindowMs ?? defaultHotWindowMs);
         const cursors = new Map(this.options.store.listCursors().map((cursor) => [cursor.path, cursor]));
+        const checkCold = pass === 'poll' && now >= this.nextColdCheckAt;
+        if (checkCold) this.nextColdCheckAt = now + coldCheckIntervalMs;
 
         for (const file of files.values()) {
           const cursor = cursors.get(file.path);
@@ -162,6 +174,8 @@ export class IngestEngine {
             // A new session may still be writing its first usage record or an unfinished line.
             if (!cursor || hot || todayFile || cursor.lastEventTs === null || cursor.offset < cursor.size) {
               await this.processFile(file, pass, stats);
+            } else if (checkCold) {
+              await this.processFile(file, pass, stats, cursor.size);
             }
           } else if (hot || todayFile || file.dateFolder === yesterdayFolder || await this.modifiedSince(file.path, recentSince)) {
             if (await this.processFile(file, pass, stats)) completed.add(file.path);
@@ -183,13 +197,13 @@ export class IngestEngine {
     }
   }
 
-  private async processFile(file: LogFile, pass: Pass, stats: IngestStats): Promise<boolean> {
+  private async processFile(file: LogFile, pass: Pass, stats: IngestStats, coldSize?: number): Promise<boolean> {
     // A background backfill may overlap a poll. A cursor has one writer at a time.
     for (let pending = this.inFlight.get(file.path); pending; pending = this.inFlight.get(file.path)) {
       if (pass === 'poll') return false;
       await pending;
     }
-    const reading = this.readFile(file, stats).then(
+    const reading = this.readFile(file, stats, coldSize).then(
       () => true,
       () => {
         stats.badLines++;
@@ -202,25 +216,28 @@ export class IngestEngine {
     return reading;
   }
 
-  private async readFile(log: LogFile, stats: IngestStats): Promise<void> {
-    const { path, tool } = log;
+  private async readFile(log: LogFile, stats: IngestStats, coldSize?: number): Promise<void> {
+    const { path, tool, parentSessionId } = log;
     const file = await fs.open(path, 'r');
     try {
       const { size, mtimeMs } = await file.stat();
+      if (size === coldSize) return;
+
       const headHash = await hashHead(file, size);
       const { store } = this.options;
       let cursor = store.getCursor(path);
-      if (cursor && (cursor.tool !== tool || cursor.offset < 0 || cursor.offset > size || cursor.headHash !== headHash)) {
+      if (cursor && (cursor.tool !== tool || cursor.offset < 0 || cursor.offset > size
+        || size < cursor.size || cursor.headHash !== headHash)) {
         cursor = null;
       }
 
       let decoder;
       try {
-        decoder = createLogDecoder(store, tool, path, cursor);
+        decoder = createLogDecoder(store, tool, path, cursor, parentSessionId);
       } catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
         cursor = null;
-        decoder = createLogDecoder(store, tool, path, cursor);
+        decoder = createLogDecoder(store, tool, path, cursor, parentSessionId);
       }
       const start = cursor?.offset ?? 0;
       if (cursor && start === size && cursor.size === size && cursor.mtimeMs === mtimeMs) return;

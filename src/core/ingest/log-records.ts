@@ -1,6 +1,7 @@
 import { basename } from 'node:path';
 import type { FileCursor, UsageStore } from '../storage/usage-store';
 import type { SessionInfo, UsageEvent } from '../types';
+import { sanitizeTitle } from './title';
 
 export type LogTool = 'claude' | 'codex';
 type LogObject = Record<string, unknown>;
@@ -40,33 +41,35 @@ interface LogDecoder {
   serialize(): string | null;
 }
 
-export function createLogDecoder(store: UsageStore, tool: LogTool, path: string, cursor: FileCursor | null): LogDecoder {
-  if (tool === 'claude') return new ClaudeDecoder(store, cursor?.lastEventTs ?? null);
+export function createLogDecoder(
+  store: UsageStore, tool: LogTool, path: string, cursor: FileCursor | null, parentSessionId: string | null = null,
+): LogDecoder {
+  if (tool === 'claude') return new ClaudeDecoder(store, cursor?.lastEventTs ?? null, parentSessionId);
   return new CodexDecoder(store, basename(path), cursor);
 }
-
-const privateTitleText = /[\w.+%-]+@[\w.-]+\.[a-z]{2,}|\b(?:account|org(?:anization)?)[_-][\w-]+\b|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi;
 
 class ClaudeDecoder implements LogDecoder {
   private events: UsageEvent[] = [];
   private sessions: SessionInfo[] = [];
-  private readonly titles = new Map<string, string>();
+  private readonly titles = new Map<string, string | null>();
 
-  constructor(private readonly store: UsageStore, public lastEventTs: number | null) {}
+  constructor(
+    private readonly store: UsageStore,
+    public lastEventTs: number | null,
+    private readonly parentSessionId: string | null,
+  ) {}
 
   consume(row: LogObject): void {
-    const sessionId = string(row.sessionId);
-    if (sessionId === null) return;
-
+    const explicitSessionId = string(row.sessionId);
     if (row.type === 'custom-title') {
-      const title = string(row.customTitle);
-      if (title !== null) {
-        const sanitized = title.replace(privateTitleText, '…');
-        this.titles.set(sessionId, Array.from(sanitized).slice(0, 48).join(''));
+      if (explicitSessionId !== null && typeof row.customTitle === 'string') {
+        this.titles.set(explicitSessionId, sanitizeTitle(row.customTitle));
       }
       return;
     }
     if (row.type !== 'assistant') return;
+    const sessionId = explicitSessionId ?? this.parentSessionId;
+    if (sessionId === null) return;
 
     const message = object(row.message);
     const usage = object(message?.usage);
@@ -98,7 +101,10 @@ class ClaudeDecoder implements LogDecoder {
   flush(): number {
     const inserted = this.store.upsertEvents(this.events);
     for (const session of this.sessions) this.store.upsertSession(session);
-    for (const [sessionId, title] of this.titles) this.store.writeClaudeTitle(sessionId, title);
+    for (const [sessionId, title] of this.titles) {
+      if (title === null) this.store.clearClaudeTitle(sessionId);
+      else this.store.writeClaudeTitle(sessionId, title);
+    }
 
     this.events = [];
     this.sessions = [];
@@ -120,6 +126,7 @@ interface CodexState {
   contextTokens: number | null;
   contextLimit: number | null;
   hasRecords: boolean;
+  baselineTotal: number | null;
   lastTotal: number | null;
 }
 
@@ -140,6 +147,7 @@ class CodexDecoder implements LogDecoder {
       contextTokens: tokens(saved?.contextTokens),
       contextLimit: tokens(saved?.contextLimit),
       hasRecords: saved?.hasRecords === true,
+      baselineTotal: tokens(saved?.baselineTotal),
       lastTotal: tokens(saved?.lastTotal),
     };
     this.lastEventTs = cursor?.lastEventTs ?? null;
@@ -198,12 +206,18 @@ class CodexDecoder implements LogDecoder {
 
     const total = tokens(object(info?.total_token_usage)?.total_tokens);
     const sessionId = this.state.sessionId;
-    if (this.state.hasRecords || !usage || !sessionId || ts === null || total === null || total === this.state.lastTotal) {
+    if (this.state.hasRecords || sessionId === null || total === null
+      || total === this.state.baselineTotal || total === this.state.lastTotal) {
       return;
     }
+    if (this.state.parentSessionId !== null && this.state.baselineTotal === null && this.state.lastTotal === null) {
+      // The first cumulative count in a subagent rollout is replayed from its parent.
+      this.state.baselineTotal = total;
+      return;
+    }
+    if (!usage || ts === null) return;
     this.state.lastTotal = total;
-    const root = this.state.parentSessionId ?? sessionId;
-    this.addUsage(`codex:${root}:${total}`, sessionId, ts, usage);
+    this.addUsage(`codex:${sessionId}:${total}`, sessionId, ts, usage);
   }
 
   private addUsage(key: string, sessionId: string, ts: number, usage: LogObject): void {
@@ -238,6 +252,7 @@ class CodexDecoder implements LogDecoder {
   private preferRecords(): void {
     if (this.state.hasRecords) return;
     this.state.hasRecords = true;
+    this.state.baselineTotal = null;
     this.state.lastTotal = null;
     this.state.lastModel = null;
     this.lastEventTs = null;

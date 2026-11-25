@@ -9,7 +9,11 @@ import type { CardStatus, DockSnapshot, ProviderCard, ProviderId, ProviderIssue,
 export const STALE_MS = 30 * 60_000;
 const DAY = 24 * 60 * 60_000;
 export const LOW_PERCENT = 10;
+/** 余额低于 5 元变红（需求第 8 节）；只对人民币余额判断，别的币种没有可比的门槛（审查第 1 轮第 15 条）。 */
 export const LOW_BALANCE = 5;
+export function isLowBalance(amount: number, currency: string): boolean {
+  return currency === 'CNY' && amount < LOW_BALANCE;
+}
 
 export const DISPLAY_NAMES: Record<ProviderId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek' };
 /** 数据从哪个工具来（提示里说「下次用 X 时自动更新」）。 */
@@ -138,7 +142,7 @@ export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {
       ...base,
       plan: null,
       ...(reading
-        ? { balance: { amount: reading.amount, currency: reading.currency, isLow: reading.amount < LOW_BALANCE, granted: reading.granted, toppedUp: reading.toppedUp } }
+        ? { balance: { amount: reading.amount, currency: reading.currency, isLow: isLowBalance(reading.amount, reading.currency), granted: reading.granted, toppedUp: reading.toppedUp } }
         : {}),
       ...v,
       updatedAt: iso(reading?.seenAt),

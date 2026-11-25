@@ -1,5 +1,6 @@
 // 读注册表（只读）：系统透明效果开关、环境变量里的 DEEPSEEK_API_KEY。
 // Key 只在内存里用一下，不缓存、不写日志、不落盘（C-002）。
+import { pickDeepSeekKey, type RegistryRead } from '../deepseek-key';
 import { win32 } from './ffi';
 
 // HKEY 是句柄，(LONG)0x80000001 在 64 位上符号扩展成负数
@@ -50,14 +51,16 @@ export function isTransparencyEnabled(): boolean {
  * 用户新建环境变量后不用重启 TokenDock，点刷新就能生效（设计稿 draft-5 的提示）。
  */
 export function readDeepSeekKey(): string | null {
+  return pickDeepSeekKey(readRegistryKey, process.env['DEEPSEEK_API_KEY']);
+}
+
+function readRegistryKey(): RegistryRead {
   try {
     const user = readString(HKEY_CURRENT_USER, 'Environment', 'DEEPSEEK_API_KEY');
-    if (user?.trim()) return user.trim();
+    if (user?.trim()) return { ok: true, value: user.trim() };
     const system = readString(HKEY_LOCAL_MACHINE, 'SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment', 'DEEPSEEK_API_KEY');
-    if (system?.trim()) return system.trim();
+    return { ok: true, value: system?.trim() ? system.trim() : null };
   } catch {
-    // 退回到进程环境变量
+    return { ok: false };
   }
-  const env = process.env['DEEPSEEK_API_KEY'];
-  return env?.trim() ? env.trim() : null;
 }

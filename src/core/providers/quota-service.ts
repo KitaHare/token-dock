@@ -80,7 +80,11 @@ export class QuotaService {
     try {
       result = await this.read(provider, now);
       const { reading } = result;
-      if (reading?.provider === 'deepseek') this.deps.store.saveBalance(reading);
+      // 最新的日志一时读不到、只读到更旧的时，不能让界面倒退到旧数字（审查第 1 轮第 5 条）：以库里最新的为准
+      const stored = reading ? this.latest(provider) : null;
+      if (reading && stored && stored.seenAt > reading.seenAt) {
+        result = { reading: stored, status: result.status };
+      } else if (reading?.provider === 'deepseek') this.deps.store.saveBalance(reading);
       else if (reading) this.deps.store.saveQuota(reading);
     } catch {
       result = failed('bad-format');

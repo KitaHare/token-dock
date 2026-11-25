@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { sanitizeTitle } from '../ingest/title';
 import type { BalanceReading, QuotaProvider, QuotaReading, QuotaStore, SessionInfo, Tool, UsageEvent } from '../types';
 
 export interface FileCursor {
@@ -97,6 +98,29 @@ const sessionMerge = ['title', 'lastModel', 'contextTokens', 'contextLimit'].map
     THEN COALESCE(excluded.${column}, sessions.${column})
     ELSE COALESCE(sessions.${column}, excluded.${column}) END`).join(', ');
 
+/**
+ * 第 2 版（审查第 1 轮跟进，派活单 03）：
+ * - Codex 老格式（token_count）的去重键从「根会话 + 累计数」改成「文件自己的线程 + 累计数」。旧键的记录删掉，
+ *   清空 Codex 文件的读取进度，下次导入时重新读（有 token_usage_record 的按 response_id 去重，不会重复）。
+ * - 已存的标题按新规则（任何字母表的邮箱）重新去隐私。
+ * 只在这一次升级里做；新建的库直接走到第 2 版，删除对空表没有影响。
+ */
+function migrateToV2(db: DatabaseSync): void {
+  db.exec(`
+    DELETE FROM usage_events WHERE tool = 'codex' AND key LIKE 'codex:%:%';
+    DELETE FROM codex_fallback_events;
+    DELETE FROM codex_sources;
+    DELETE FROM file_cursors WHERE tool = 'codex';
+  `);
+  const update = db.prepare("UPDATE sessions SET title = ? WHERE tool = 'claude' AND sessionId = ?");
+  for (const row of db.prepare("SELECT sessionId, title FROM sessions WHERE tool = 'claude' AND title IS NOT NULL").all()) {
+    const { sessionId, title } = row as { sessionId: string; title: string };
+    const clean = sanitizeTitle(title);
+    if (clean !== title) update.run(clean, sessionId);
+  }
+  db.exec('PRAGMA user_version = 2;');
+}
+
 export class UsageStore implements QuotaStore {
   private readonly statements;
   private transactionDepth = 0;
@@ -159,9 +183,16 @@ export class UsageStore implements QuotaStore {
     const db = new DatabaseSync(file);
     try {
       db.exec('PRAGMA busy_timeout = 250; PRAGMA journal_mode = WAL; BEGIN IMMEDIATE');
-      const version = db.prepare('PRAGMA user_version').get()?.user_version;
-      if (version === 0) db.exec(`${schema} PRAGMA user_version = 1;`);
-      else if (version !== 1) throw new Error(`Unsupported usage database version: ${version}`);
+      let version = db.prepare('PRAGMA user_version').get()?.user_version;
+      if (version === 0) {
+        db.exec(`${schema} PRAGMA user_version = 1;`);
+        version = 1;
+      }
+      if (version === 1) {
+        migrateToV2(db);
+        version = 2;
+      }
+      if (version !== 2) throw new Error(`Unsupported usage database version: ${version}`);
       db.exec('COMMIT');
       return new UsageStore(db);
     } catch (error) {
@@ -221,6 +252,11 @@ export class UsageStore implements QuotaStore {
   /** @internal A Claude title can arrive before any timestamped usage. */
   writeClaudeTitle(sessionId: string, title: string): void {
     this.statements.writeClaudeTitle.run(sessionId, title);
+  }
+
+  /** @internal An empty or fully redacted title replaces the previous title. */
+  clearClaudeTitle(sessionId: string): void {
+    this.statements.writeClaudeTitle.run(sessionId, null);
   }
 
   getCursor(path: string): FileCursor | null {

@@ -31,13 +31,15 @@ async function* rolloutFiles(root: string): AsyncGenerator<string> {
 
 // 小条每 15 秒刷新一次；文件大小没变（日志只会追加）就沿用上次从这个文件读到的结果，不再读 4MB 尾巴。
 // 大小用打开后的文件句柄取：正在写的文件，按路径取的修改时间和大小会滞后。
-const tailCache = new Map<string, { size: number; latest: QuotaReading | null }>();
+// 同一路径被等长的新文件替换时，大小不变但文件身份（ino）和修改时间会变，一起比（审查第 1 轮第 13 条）。
+const tailCache = new Map<string, { key: string; latest: QuotaReading | null }>();
 
 async function latestInFile(path: string): Promise<QuotaReading | null> {
   await using file = await open(path, 'r');
-  const { size } = await file.stat();
+  const { size, ino, mtimeMs } = await file.stat();
+  const key = `${size}:${ino}:${mtimeMs}`;
   const cached = tailCache.get(path);
-  if (cached && cached.size === size) return cached.latest;
+  if (cached && cached.key === key) return cached.latest;
 
   let latest: QuotaReading | null = null;
   // 起点可能在半行中间。JSON 解析会跳过不完整的行。
@@ -45,7 +47,7 @@ async function latestInFile(path: string): Promise<QuotaReading | null> {
     const reading = parseReading(line);
     if (reading && (!latest || reading.seenAt > latest.seenAt)) latest = reading;
   }
-  tailCache.set(path, { size, latest });
+  tailCache.set(path, { key, latest });
   return latest;
 }
 

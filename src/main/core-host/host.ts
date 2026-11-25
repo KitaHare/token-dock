@@ -27,7 +27,8 @@ const MINUTE = 60 * SECOND;
 export const POLL_BUSY_MS = 3 * SECOND;
 export const POLL_IDLE_MS = 15 * SECOND;
 /** 额度多久查一次：本地文件便宜，15 秒；Antigravity 本机服务 60 秒；DeepSeek 按设置。 */
-export const QUOTA_EVERY_MS: Record<Exclude<ProviderId, 'deepseek'>, number> = { claude: 15 * SECOND, codex: 15 * SECOND, gemini: MINUTE };
+// 需求第 8 节：额度每 15–30 秒自动重读（审查第 1 轮第 14 条：Gemini 原来是 60 秒）
+export const QUOTA_EVERY_MS: Record<Exclude<ProviderId, 'deepseek'>, number> = { claude: 15 * SECOND, codex: 15 * SECOND, gemini: 20 * SECOND };
 export const TICK_MS = 3 * SECOND;
 
 function dayStart(now: number): number {
@@ -57,27 +58,33 @@ export class CoreHost {
     return this.deps.now?.() ?? Date.now();
   }
 
-  /** 开始：读额度和近两天日志并行，读完先出一次数，再补历史。 */
+  /**
+   * 开始：读额度和近两天日志并行，各自读完各自出数；近两天读完就开始补历史。
+   * 某一家额度查得慢（比如 DeepSeek 等超时）不拖累今日用量和补历史（审查第 1 轮第 11 条）。
+   */
   async start(): Promise<void> {
     this.emit();
     const t0 = this.now();
-    const quota = this.refreshQuota(this.shownProviders());
+    const quota = this.refreshQuota(this.shownProviders()).then(() => this.emit());
     const fast = this.deps.ingest.runFastPass().then(
       (stats) => {
-        this.fastDone = true;
-        this.computeMetrics();
         this.deps.log(`近两天日志导入完成，用时 ${this.now() - t0}ms ${JSON.stringify(stats)}`);
       },
       (err: unknown) => {
-        this.fastDone = true;
         this.deps.log(`近两天日志导入出错：${errorName(err)}`);
       },
-    );
+    ).then(() => {
+      this.fastDone = true;
+      this.computeMetrics();
+      this.emit();
+      this.timer ??= setInterval(() => void this.tick(), TICK_MS);
+      this.backfillDone = this.backfill();
+    });
     await Promise.all([quota, fast]);
-    this.emit();
-    this.timer = setInterval(() => void this.tick(), TICK_MS);
-    void this.backfill();
   }
+
+  /** 补历史跑完（测试用）。 */
+  backfillDone: Promise<void> = Promise.resolve();
 
   stop(): void {
     if (this.timer) clearInterval(this.timer);

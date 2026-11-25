@@ -415,7 +415,8 @@ export class WindowManager {
 
   /** 设置窗口开着、菜单开着、悬停卡固定着、键盘焦点在小条上时都不收（设计稿 draft-5、Gemini 审稿第 5、6 条）。 */
   private isBusy(): boolean {
-    const settingsOpen = this.settingsWin !== null && !this.settingsWin.isDestroyed() && this.settingsWin.isVisible();
+    // 设置窗口一开始创建就算「忙」，不等它显示出来（审查第 1 轮第 9 条：显示得慢时小条会先收回去）
+    const settingsOpen = this.settingsWin !== null && !this.settingsWin.isDestroyed();
     return this.menuOpen || settingsOpen || Boolean(this.hover?.pinned) || (this.keyboardFocus && this.dock.isFocused());
   }
 
@@ -556,6 +557,7 @@ export class WindowManager {
     const w = this.settingsWin;
     if (!w || w.isDestroyed() || this.settingsShown) return;
     this.settingsShown = true;
+    if (this.deps.store.get().layer === 'autohide' && this.collapsed) this.expand();
     w.show();
     w.focus();
   }

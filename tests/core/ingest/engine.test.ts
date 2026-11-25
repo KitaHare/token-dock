@@ -36,8 +36,8 @@ describe('IngestEngine', () => {
   let store: UsageStore;
   let engine: IngestEngine;
 
-  function createEngine(target: UsageStore): IngestEngine {
-    return new IngestEngine({ store: target, roots, now: () => now, recentSince: () => recentSince });
+  function createEngine(target: UsageStore, readNow = () => now): IngestEngine {
+    return new IngestEngine({ store: target, roots, now: readNow, recentSince: () => recentSince });
   }
 
   function claudeFile(id: string): string {
@@ -118,6 +118,51 @@ describe('IngestEngine', () => {
     expectPrivateValuesAbsent();
   });
 
+  it.each(['runFastPass', 'runBackfill', 'pollActive'] as const)('%s 导入 Claude 子代理用量并归到父会话', async (pass) => {
+    const parent = 'parent';
+    const shared = claudeReply(now - 180_000, parent, 'msg-shared');
+    const project = dirname(claudeFile(parent));
+    const recentMtime = new Date(recentSince + 60_000);
+    writeLog(claudeFile(parent), jsonl(shared), recentMtime);
+    writeLog(join(project, parent, 'subagents', 'agent-no-session-id.jsonl'), jsonl(
+      { ...shared, isSidechain: true },
+      { ...claudeReply(ts, parent, 'msg-fallback'), sessionId: undefined, isSidechain: true },
+    ), recentMtime);
+    writeLog(join(project, 'different-folder', 'subagents', 'agent-with-session-id.jsonl'), jsonl(
+      { ...claudeReply(ts + 1, parent, 'msg-explicit'), isSidechain: true },
+    ), recentMtime);
+
+    await engine[pass]();
+
+    expect(store.sumByTool(todayStart, now).claude).toMatchObject({ total: 105, events: 3 });
+    expect(getDockMetrics(store, { now, todayStart, monthStart }).activeSessions.byTool.claude).toBe(1);
+    expect(store.sessionsActiveSince(now - 120_000)).toEqual([
+      expect.objectContaining({ sessionId: parent, parentSessionId: null, lastTs: ts + 1 }),
+    ]);
+  });
+
+  it('Claude 标题去掉 Unicode 邮箱，纯隐私标题清空，中文标题按字符截断', async () => {
+    const email = '名字@例子.中国';
+    const plain = '修额度小条'.repeat(10);
+    const path = claudeFile('unicode-title');
+    writeLog(path, jsonl(
+      claudeReply(ts, 'unicode-title', 'msg-unicode'),
+      { type: 'custom-title', sessionId: 'unicode-title', customTitle: '本地测试 ' + email },
+    ));
+    writeLog(claudeFile('plain-title'), jsonl(
+      claudeReply(ts, 'plain-title', 'msg-plain'),
+      { type: 'custom-title', sessionId: 'plain-title', customTitle: plain },
+    ));
+    const titles = () => Object.fromEntries(store.sessionsActiveSince(ts).map((s) => [s.sessionId, s.title]));
+
+    await engine.pollActive();
+    expect(titles()).toEqual({ 'unicode-title': '本地测试 …', 'plain-title': plain.slice(0, 48) });
+
+    appendFileSync(path, jsonl({ type: 'custom-title', sessionId: 'unicode-title', customTitle: email }));
+    await engine.pollActive();
+    expect(titles()['unicode-title']).toBeNull();
+  });
+
   it('按 Codex 文件区分正式记录和累计事件，归档迁移与子代理归并保持总数', async () => {
     const modern = codexFile('modern');
     const legacy = codexFile('legacy');
@@ -181,18 +226,56 @@ describe('IngestEngine', () => {
     expectPrivateValuesAbsent();
   });
 
+  it('按线程去重 Codex 旧版累计事件，跳过子代理重放和归档副本', async () => {
+    const parent = codexFile('legacy-parent');
+    const child = codexFile('legacy-child');
+    const parentLog = jsonl(
+      codexMeta(ts - 500, 'legacy-parent'),
+      codexCount(ts, 1000, { input_tokens: 90, output_tokens: 10 }),
+    );
+    const childStart = jsonl(
+      codexMeta(ts - 500, 'legacy-child', 'legacy-parent'),
+      codexCount(ts - 5, 900, { input_tokens: 90, output_tokens: 10 }),
+    );
+    writeLog(parent, parentLog);
+    writeLog(child, childStart);
+
+    await engine.pollActive();
+    expect(store.sumByTool(todayStart, now).codex).toMatchObject({ total: 100, events: 1 });
+
+    store.close();
+    store = UsageStore.open(databaseFile);
+    engine = createEngine(store);
+    const childAppend = jsonl(
+      codexCount(ts + 1, 900, { input_tokens: 90, output_tokens: 10 }),
+      codexCount(ts + 2, 1000, { input_tokens: 70, output_tokens: 30 }),
+      codexCount(ts + 3, 900, { input_tokens: 90, output_tokens: 10 }),
+    );
+    appendFileSync(child, childAppend);
+    await engine.pollActive();
+    expect(store.sumByTool(todayStart, now).codex).toMatchObject({ total: 200, events: 2 });
+    expect(getDockMetrics(store, { now, todayStart, monthStart }).activeSessions.byTool.codex).toBe(1);
+
+    writeLog(join(archived, basename(parent)), parentLog);
+    writeLog(join(archived, basename(child)), childStart + childAppend);
+    await engine.pollActive();
+    expect(store.sumByTool(todayStart, now).codex).toMatchObject({ total: 200, events: 2 });
+  });
+
   it('续读跨块正式记录时撤回该文件的旧版计数，保留其他来源的历史', async () => {
     const upgrading = codexFile('upgrading');
     writeLog(upgrading, jsonl(
       codexMeta(ts - 500, 'upgrading', 'shared-root'),
+      codexCount(ts - 400, 975, { input_tokens: 10, output_tokens: 2 }),
       codexCount(ts + 100, 1000, { input_tokens: 18, cached_input_tokens: 5, output_tokens: 7 }),
-    ) + jsonl({ type: 'ignored' }).repeat(4998));
+    ) + jsonl({ type: 'ignored' }).repeat(4997));
     writeLog(codexFile('still-legacy'), jsonl(
       codexMeta(ts - 500, 'still-legacy', 'shared-root'),
+      codexCount(ts - 400, 988, { input_tokens: 10, output_tokens: 2 }),
       codexCount(ts - 5, 1000, { input_tokens: 10, cached_input_tokens: 8, output_tokens: 2 }),
     ));
     await engine.pollActive();
-    expect(store.sumByTool(0, now).codex).toMatchObject({ total: 28, events: 1 });
+    expect(store.sumByTool(0, now).codex).toMatchObject({ total: 37, events: 2 });
 
     store.close();
     store = UsageStore.open(databaseFile);
@@ -257,6 +340,67 @@ describe('IngestEngine', () => {
     const [poll, backfill] = await Promise.all([engine.pollActive(), engine.runBackfill()]);
     expect(poll.eventsInserted + backfill.eventsInserted).toBe(1);
     expect(store.sumByTool(0, now).claude).toMatchObject({ total: 35, events: 1 });
+  });
+
+  it('冷文件恢复写入后在 60 秒轮询时更新今日用量、活跃会话和每秒 token', async () => {
+    let clock = now;
+    engine = createEngine(store, () => clock);
+    const claude = claudeFile('idle-claude');
+    const codex = codexFile('idle-codex', yesterday);
+    const idleTs = now - 31 * 60_000;
+    writeLog(claude, jsonl(claudeReply(idleTs, 'idle-claude', 'msg-idle')), staleMtime);
+    writeLog(codex, jsonl(
+      codexMeta(recentSince, 'idle-codex'),
+      codexRecord(recentSince + 1000, 'idle-codex', 'resp-idle', { input_tokens: 70, output_tokens: 30 }),
+    ), staleMtime);
+    const metrics = () => getDockMetrics(store, { now: clock, todayStart, monthStart });
+
+    await engine.pollActive();
+    expect(metrics()).toMatchObject({ todayTokens: 35, activeSessions: { total: 0 }, tokensPerSecond: 0 });
+
+    clock += 10_000;
+    const resumedTs = clock;
+    appendFileSync(claude, jsonl(claudeReply(resumedTs, 'idle-claude', 'msg-resumed', {
+      usage: { input_tokens: 10, output_tokens: 60 },
+    })));
+    appendFileSync(codex, jsonl(
+      codexRecord(resumedTs, 'idle-codex', 'resp-resumed', { input_tokens: 20, output_tokens: 60 }),
+    ));
+    utimesSync(claude, staleMtime, staleMtime);
+    utimesSync(codex, staleMtime, staleMtime);
+
+    clock = now + 59_999;
+    await engine.pollActive();
+    expect(metrics()).toMatchObject({ todayTokens: 35, activeSessions: { total: 0 }, tokensPerSecond: 0 });
+
+    clock = now + 60_000;
+    await engine.pollActive();
+    expect(metrics()).toMatchObject({ todayTokens: 185, activeSessions: { total: 2 }, tokensPerSecond: 2 });
+    expect(store.sessionsActiveSince(now)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sessionId: 'idle-claude', lastTs: resumedTs }),
+      expect.objectContaining({ sessionId: 'idle-codex', lastTs: resumedTs }),
+    ]));
+  });
+
+  it.each(['变小', '变大'])('冷文件%s且开头被改写后，轮询能导入新回复', async (change) => {
+    let clock = now;
+    engine = createEngine(store, () => clock);
+    const path = claudeFile('idle-rewritten');
+    const padding = jsonl({ type: 'ignored', padding: 'x'.repeat(256) });
+    writeLog(path, jsonl(claudeReply(now - 31 * 60_000, 'idle-rewritten', 'msg-before'))
+      + (change === '变小' ? padding : ''), staleMtime);
+    await engine.pollActive();
+
+    const rewrittenTs = now + 10_000;
+    writeLog(path, jsonl(claudeReply(rewrittenTs, 'idle-rewritten', 'msg-after'))
+      + (change === '变大' ? padding : ''), staleMtime);
+    clock = now + 60_000;
+    await engine.pollActive();
+
+    expect(store.sumByTool(todayStart, clock).claude).toMatchObject({ total: 70, events: 2 });
+    expect(store.sessionsActiveSince(now)).toEqual([
+      expect.objectContaining({ sessionId: 'idle-rewritten', lastTs: rewrittenTs }),
+    ]);
   });
 
   it('快扫选近两天和热文件，回填其余历史后与全量导入一致', async () => {

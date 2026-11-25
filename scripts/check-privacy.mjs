@@ -7,7 +7,8 @@ import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 
 const appDir = resolve(import.meta.dirname, '..');
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/;
+// 任何字母表的邮箱都算（审查第 1 轮第 7 条）；顶级域名只认字母，版本号（react@19.3.1）不会误报
+const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}/u;
 // 这些字段名是各家日志里的账号信息，界面和主进程代码都不该去读（数据核心的导入器里按规矩丢弃，不算）
 const ACCOUNT_FIELDS = /\b(?:accountUuid|organizationUuid|emailAddress|session-owner|account_id|user_email)\b/;
 const problems = [];

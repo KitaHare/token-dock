@@ -229,6 +229,36 @@ async function run() {
   check('圆环颜色不随透明度变', diff(ringByT[40], ringByT[100]) < 40, ringByT);
   hook.wm.updateSettings({ glassTransparency: 80 });
 
+  // 2b) 真的去拖设置里的滑块：拖动时小条实时变、不写盘；松手才保存；关掉再开还是这个值（审查第 1 轮第 16 条）
+  {
+    hook.wm.openSettings();
+    const sw = await waitFor(() => viewWin('settings')?.isVisible() && viewWin('settings'), 5000);
+    const drag = (value, finish) => js(sw, `(() => {
+      const el = document.getElementById('glass');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '${value}');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      if (${finish}) el.dispatchEvent(new Event('change', { bubbles: true }));
+      return document.querySelector('output').textContent;
+    })()`);
+    const shown = await drag(45, false);
+    await sleep(300);
+    const tintDuring = Number(await js(dockWin(), 'getComputedStyle(document.documentElement).getPropertyValue("--tint")'));
+    const savedDuring = hook.store.get().glassTransparency;
+    check('拖滑块时小条实时变（叠色 0.55）、还没写进设置', shown === '45%' && Math.abs(tintDuring - 0.55) < 0.001 && savedDuring === 80, { 显示: shown, 叠色: tintDuring, 设置: savedDuring });
+    await drag(45, true);
+    await sleep(400);
+    check('松手后保存成 45%', hook.store.get().glassTransparency === 45, { 设置: hook.store.get().glassTransparency });
+    hook.wm.closeSettings();
+    await sleep(400);
+    hook.wm.openSettings();
+    const sw2 = await waitFor(() => viewWin('settings')?.isVisible() && viewWin('settings'), 5000);
+    const reopened = await js(sw2, 'document.getElementById("glass").value');
+    check('关掉设置再打开，滑块还是 45%', reopened === '45', { 滑块: reopened });
+    hook.wm.closeSettings();
+    hook.wm.updateSettings({ glassTransparency: 80 });
+    await sleep(300);
+  }
+
   // 3) 彩色壁纸：窗口带着背景的颜色（不是灰板、黑板）
   await showBackdrop('wall', rightRegion);
   hook.wm.hoverEnter('codex', await anchor('codex'));
@@ -368,5 +398,6 @@ function finish() {
   writeFileSync(join(OUT, 'verify-glass.json'), JSON.stringify({ ranAt: new Date().toISOString(), pass, total: results.length, results }, null, 2), 'utf8');
   console.log(`\n${pass}/${results.length} 通过`);
   backdrop?.destroy();
-  app.quit();
+  // 有一项没过就以非零退出码结束（审查第 1 轮第 16 条）
+  app.exit(pass === results.length && results.length > 0 ? 0 : 1);
 }

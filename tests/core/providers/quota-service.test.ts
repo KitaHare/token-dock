@@ -154,3 +154,38 @@ it('并行查询选中的家，同时刷新返回同一个 Promise 也不增加�
   expect(states[3]).toMatchObject({ reading: { amount: 9.25 }, status: { ok: true } });
   expect(raw).toHaveBeenCalledTimes(2);
 });
+
+it('读到的额度比库里存的还旧时不倒退，库里的最新读数不被覆盖（审查第 1 轮第 5 条）', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-service-'));
+  const store = memoryStore();
+  const newer: QuotaReading = {
+    provider: 'claude', plan: null, seenAt: now - 1_000,
+    fiveHour: { usedPercent: 73, resetsAt: Date.parse(resetTime) }, week: null,
+  };
+  store.saveQuota(newer);
+  // mod 文件里只剩一份更旧的读数
+  await writeFile(join(dir.path, 'claude-old.json'), JSON.stringify({
+    schema: 1,
+    windows: { five_hour: { percentUsed: 31, resetsAt: resetTime, seenAt: new Date(now - 60_000).toISOString() } },
+  }));
+  const service = new QuotaService(setupDeps(dir.path, store, vi.fn<RawRequest>()));
+  await service.refresh(['claude']);
+
+  const claude = service.states().find((s) => s.provider === 'claude');
+  expect(claude?.reading).toEqual(newer);
+  expect(store.latestQuota('claude')).toEqual(newer);
+});
+
+it('mod 文件没写 seenAt 时用整数毫秒的修改时间（库里是整数列，审查第 1 轮第 4 条）', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-service-'));
+  await writeFile(join(dir.path, 'claude-no-seen.json'), JSON.stringify({
+    schema: 1, windows: { five_hour: { percentUsed: 12, resetsAt: resetTime } },
+  }));
+  const { utimes } = await import('node:fs/promises');
+  await utimes(join(dir.path, 'claude-no-seen.json'), (now - 5_000.625) / 1000, (now - 5_000.625) / 1000);
+  const store = memoryStore();
+  const service = new QuotaService(setupDeps(dir.path, store, vi.fn<RawRequest>()));
+  await service.refresh(['claude']);
+  const seenAt = store.latestQuota('claude')?.seenAt;
+  expect(Number.isInteger(seenAt)).toBe(true);
+});

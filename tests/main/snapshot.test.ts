@@ -150,3 +150,34 @@ describe('数据核心调度', () => {
     expect(await host.refreshNow()).toBe(true);
   });
 });
+
+describe('审查第 1 轮跟进', () => {
+  it('美元余额不按人民币门槛标红（第 15 条）', () => {
+    const usd = { provider: 'deepseek' as const, amount: 4.9, currency: 'USD', granted: null, toppedUp: null, seenAt: now };
+    const snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ deepseek: { reading: usd } }), metrics, backfillPercent: null });
+    const d = card(snap, 'deepseek');
+    expect(d.balance?.isLow).toBe(false);
+    expect(srText(d, now, 60)).not.toContain('低于');
+  });
+
+  it('额度每 15–30 秒重读一次（需求第 8 节，第 14 条）', async () => {
+    const { QUOTA_EVERY_MS } = await import('../../src/main/core-host/host');
+    for (const ms of Object.values(QUOTA_EVERY_MS)) expect(ms).toBeLessThanOrEqual(30_000);
+  });
+
+  it('某一家额度查得慢时，今日用量照样先出、补历史照样开始（第 11 条）', async () => {
+    let release!: () => void;
+    const slow = new Promise<void>((r) => { release = r; });
+    const quotaSvc = { refresh: vi.fn(() => slow), states: vi.fn(() => states()) };
+    const ingest = { runFastPass: vi.fn(async () => ({})), runBackfill: vi.fn(async () => ({})), pollActive: vi.fn(async () => ({})) };
+    const store = { sumByTool: vi.fn(() => ({ claude: { total: 7 }, codex: { total: 0 }, antigravity: { total: 0 } })), sessionsActiveSince: vi.fn(() => []), outputBetween: vi.fn(() => 0) };
+    const emitted: Array<{ todayTokens: number | null }> = [];
+    const host = new CoreHost({ store: store as never, ingest, quota: quotaSvc as never, emit: (s) => emitted.push(s), log: () => {}, now: () => now }, DEFAULT_SETTINGS);
+    const started = host.start();
+    await vi.waitFor(() => expect(ingest.runBackfill).toHaveBeenCalledOnce());
+    expect(emitted.some((s) => s.todayTokens === 7)).toBe(true);
+    release();
+    await started;
+    host.stop();
+  });
+});
