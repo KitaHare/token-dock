@@ -1,0 +1,384 @@
+import { DatabaseSync } from 'node:sqlite';
+import type { BalanceReading, QuotaProvider, QuotaReading, QuotaStore, SessionInfo, Tool, UsageEvent } from '../types';
+
+export interface FileCursor {
+  path: string;
+  tool: Tool;
+  headHash: string;
+  offset: number;
+  size: number;
+  mtimeMs: number;
+  state: string | null;
+  lastEventTs: number | null;
+}
+
+export interface TokenSums {
+  uncachedInput: number;
+  cacheWrite5m: number;
+  cacheWrite1h: number;
+  cacheRead: number;
+  output: number;
+  reasoning: number;
+  total: number;
+  events: number;
+}
+
+const tools: Tool[] = ['claude', 'codex', 'antigravity'];
+const tokenColumns = ['uncachedInput', 'cacheWrite5m', 'cacheWrite1h', 'cacheRead', 'output', 'reasoning'] as const;
+const eventColumns = ['key', 'sessionId', 'ts', 'model', ...tokenColumns].join(', ');
+const tokenDefinitions = tokenColumns.map((column) => `${column} INTEGER NOT NULL`).join(', ');
+const maxTokens = tokenColumns.map((column) => `${column} = MAX(${column}, ?)`).join(', ');
+
+const schema = `
+  CREATE TABLE usage_events (
+    tool TEXT NOT NULL, key TEXT NOT NULL, sessionId TEXT NOT NULL, ts INTEGER NOT NULL,
+    model TEXT NOT NULL, ${tokenDefinitions}, PRIMARY KEY (tool, key)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX usage_events_ts ON usage_events(ts);
+
+  CREATE TABLE sessions (
+    tool TEXT NOT NULL, sessionId TEXT NOT NULL, parentSessionId TEXT, title TEXT,
+    firstTs INTEGER, lastTs INTEGER, lastModel TEXT, contextTokens INTEGER, contextLimit INTEGER,
+    PRIMARY KEY (tool, sessionId)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX sessions_last_ts ON sessions(lastTs);
+
+  CREATE TABLE file_cursors (
+    path TEXT PRIMARY KEY, tool TEXT NOT NULL, headHash TEXT NOT NULL, offset INTEGER NOT NULL,
+    size INTEGER NOT NULL, mtimeMs REAL NOT NULL, state TEXT, lastEventTs INTEGER
+  ) STRICT, WITHOUT ROWID;
+
+  CREATE TABLE quota_snapshots (
+    id INTEGER PRIMARY KEY, provider TEXT NOT NULL, fiveHourUsed REAL, fiveHourReset INTEGER,
+    weekUsed REAL, weekReset INTEGER, plan TEXT, seenAt INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX quota_latest ON quota_snapshots(provider, seenAt DESC, id DESC);
+
+  CREATE TABLE balances (
+    id INTEGER PRIMARY KEY, amount REAL NOT NULL, currency TEXT NOT NULL,
+    granted REAL, toppedUp REAL, seenAt INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX balance_latest ON balances(seenAt DESC, id DESC);
+
+  CREATE TABLE codex_sources (
+    source TEXT PRIMARY KEY, sessionId TEXT NOT NULL,
+    hasRecords INTEGER NOT NULL, lastEventTs INTEGER NOT NULL
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX codex_sources_session ON codex_sources(sessionId, lastEventTs);
+
+  CREATE TABLE codex_fallback_events (
+    source TEXT NOT NULL, key TEXT NOT NULL, sessionId TEXT NOT NULL, ts INTEGER NOT NULL,
+    model TEXT NOT NULL, ${tokenDefinitions}, PRIMARY KEY (source, key)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX codex_fallback_key ON codex_fallback_events(key);
+`;
+
+type SessionWrite = Omit<SessionInfo, 'firstTs' | 'lastTs'> & {
+  firstTs: number | null;
+  lastTs: number | null;
+};
+
+interface QuotaRow {
+  id: number;
+  provider: QuotaProvider;
+  fiveHourUsed: number | null;
+  fiveHourReset: number | null;
+  weekUsed: number | null;
+  weekReset: number | null;
+  plan: string | null;
+  seenAt: number;
+}
+
+type BalanceRow = Omit<BalanceReading, 'provider'> & { id: number };
+type CodexSource = { hasRecords: number; lastEventTs: number };
+
+const sessionMerge = ['title', 'lastModel', 'contextTokens', 'contextLimit'].map((column) => `
+  ${column} = CASE WHEN sessions.lastTs IS NULL OR excluded.lastTs >= sessions.lastTs
+    THEN COALESCE(excluded.${column}, sessions.${column})
+    ELSE COALESCE(sessions.${column}, excluded.${column}) END`).join(', ');
+
+export class UsageStore implements QuotaStore {
+  private readonly statements;
+  private transactionDepth = 0;
+
+  private constructor(private readonly db: DatabaseSync) {
+    this.statements = {
+      insertEvent: db.prepare(`
+        INSERT INTO usage_events (tool, ${eventColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (tool, key) DO NOTHING
+      `),
+      mergeEvent: db.prepare(`
+        UPDATE usage_events SET ts = MIN(ts, ?), ${maxTokens} WHERE tool = ? AND key = ?
+      `),
+      writeSession: db.prepare(`
+        INSERT INTO sessions
+          (tool, sessionId, parentSessionId, title, firstTs, lastTs, lastModel, contextTokens, contextLimit)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (tool, sessionId) DO UPDATE SET
+          firstTs = MIN(COALESCE(sessions.firstTs, excluded.firstTs), COALESCE(excluded.firstTs, sessions.firstTs)),
+          lastTs = MAX(COALESCE(sessions.lastTs, excluded.lastTs), COALESCE(excluded.lastTs, sessions.lastTs)),
+          parentSessionId = COALESCE(excluded.parentSessionId, sessions.parentSessionId),
+          ${sessionMerge}
+      `),
+      writeClaudeTitle: db.prepare(`
+        INSERT INTO sessions (tool, sessionId, title) VALUES ('claude', ?, ?)
+        ON CONFLICT (tool, sessionId) DO UPDATE SET title = excluded.title
+      `),
+      getCursor: db.prepare('SELECT * FROM file_cursors WHERE path = ?'),
+      setCursor: db.prepare(`
+        INSERT INTO file_cursors (path, tool, headHash, offset, size, mtimeMs, state, lastEventTs)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (path) DO UPDATE SET tool = excluded.tool, headHash = excluded.headHash,
+          offset = excluded.offset, size = excluded.size, mtimeMs = excluded.mtimeMs,
+          state = excluded.state, lastEventTs = excluded.lastEventTs
+      `),
+      sumByTool: db.prepare(`
+        SELECT tool, ${tokenColumns.map((column) => `SUM(${column}) AS ${column}`).join(', ')}, COUNT(*) AS events
+        FROM usage_events WHERE ts >= ? AND ts < ? GROUP BY tool
+      `),
+      outputBetween: db.prepare(`
+        SELECT COALESCE(SUM(output), 0) AS output FROM usage_events WHERE ts >= ? AND ts < ?
+      `),
+      activeSessions: db.prepare('SELECT * FROM sessions WHERE lastTs >= ?'),
+      latestQuota: db.prepare('SELECT * FROM quota_snapshots WHERE provider = ? ORDER BY seenAt DESC, id DESC LIMIT 1'),
+      latestBalance: db.prepare('SELECT * FROM balances ORDER BY seenAt DESC, id DESC LIMIT 1'),
+      codexSource: db.prepare('SELECT hasRecords, lastEventTs FROM codex_sources WHERE source = ?'),
+      writeCodexSource: db.prepare(`
+        INSERT INTO codex_sources (source, sessionId, hasRecords, lastEventTs) VALUES (?, ?, ?, ?)
+        ON CONFLICT (source) DO UPDATE SET hasRecords = excluded.hasRecords, lastEventTs = excluded.lastEventTs
+      `),
+      writeFallback: db.prepare(`
+        INSERT INTO codex_fallback_events (source, ${eventColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (source, key) DO UPDATE SET ts = MIN(ts, excluded.ts),
+          ${tokenColumns.map((column) => `${column} = MAX(${column}, excluded.${column})`).join(', ')}
+      `),
+    };
+  }
+
+  static open(file: string): UsageStore {
+    const db = new DatabaseSync(file);
+    try {
+      db.exec('PRAGMA busy_timeout = 250; PRAGMA journal_mode = WAL; BEGIN IMMEDIATE');
+      const version = db.prepare('PRAGMA user_version').get()?.user_version;
+      if (version === 0) db.exec(`${schema} PRAGMA user_version = 1;`);
+      else if (version !== 1) throw new Error(`Unsupported usage database version: ${version}`);
+      db.exec('COMMIT');
+      return new UsageStore(db);
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  transaction<T>(fn: () => T): T {
+    const nested = this.transactionDepth > 0;
+    const savepoint = `usage_${this.transactionDepth}`;
+    this.db.exec(nested ? `SAVEPOINT ${savepoint}` : 'BEGIN IMMEDIATE');
+    this.transactionDepth++;
+    try {
+      const result = fn();
+      this.db.exec(nested ? `RELEASE ${savepoint}` : 'COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec(nested ? `ROLLBACK TO ${savepoint}; RELEASE ${savepoint}` : 'ROLLBACK');
+      throw error;
+    } finally {
+      this.transactionDepth--;
+    }
+  }
+
+  upsertEvents(events: UsageEvent[]): number {
+    let inserted = 0;
+    for (const event of events) {
+      const counts = tokenColumns.map((column) => event[column]);
+      const { changes } = this.statements.insertEvent.run(
+        event.tool, event.key, event.sessionId, event.ts, event.model, ...counts,
+      );
+      if (changes === 0) {
+        this.statements.mergeEvent.run(event.ts, ...counts, event.tool, event.key);
+      } else {
+        inserted++;
+      }
+    }
+    return inserted;
+  }
+
+  upsertSession(session: SessionInfo): void {
+    this.writeSession(session);
+  }
+
+  private writeSession(session: SessionWrite): void {
+    this.statements.writeSession.run(
+      session.tool, session.sessionId, session.parentSessionId, session.title, session.firstTs,
+      session.lastTs, session.lastModel, session.contextTokens, session.contextLimit,
+    );
+  }
+
+  /** @internal A Claude title can arrive before any timestamped usage. */
+  writeClaudeTitle(sessionId: string, title: string): void {
+    this.statements.writeClaudeTitle.run(sessionId, title);
+  }
+
+  getCursor(path: string): FileCursor | null {
+    return (this.statements.getCursor.get(path) as unknown as FileCursor | undefined) ?? null;
+  }
+
+  setCursor(cursor: FileCursor): void {
+    this.statements.setCursor.run(
+      cursor.path, cursor.tool, cursor.headHash, cursor.offset, cursor.size, cursor.mtimeMs,
+      cursor.state, cursor.lastEventTs,
+    );
+  }
+
+  listCursors(tool?: Tool): FileCursor[] {
+    const rows = tool === undefined
+      ? this.db.prepare('SELECT * FROM file_cursors').all()
+      : this.db.prepare('SELECT * FROM file_cursors WHERE tool = ?').all(tool);
+    return rows as unknown as FileCursor[];
+  }
+
+  sumByTool(from: number, to: number): Record<Tool, TokenSums> {
+    const sums = {} as Record<Tool, TokenSums>;
+    for (const tool of tools) {
+      sums[tool] = {
+        uncachedInput: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0,
+        output: 0, reasoning: 0, total: 0, events: 0,
+      };
+    }
+    type SumRow = Omit<TokenSums, 'total'> & { tool: Tool };
+    for (const { tool, ...counts } of this.statements.sumByTool.all(from, to) as unknown as SumRow[]) {
+      const { uncachedInput, cacheWrite5m, cacheWrite1h, cacheRead, output } = counts;
+      sums[tool] = { ...counts, total: uncachedInput + cacheWrite5m + cacheWrite1h + cacheRead + output };
+    }
+    return sums;
+  }
+
+  outputBetween(from: number, to: number): number {
+    return this.statements.outputBetween.get(from, to)?.output as number;
+  }
+
+  sessionsActiveSince(since: number): SessionInfo[] {
+    return this.statements.activeSessions.all(since) as unknown as SessionInfo[];
+  }
+
+  saveQuota(reading: QuotaReading): void {
+    this.transaction(() => {
+      const latest = this.quotaRow(reading.provider);
+      if (latest && reading.seenAt < latest.seenAt) return;
+      const fiveHourUsed = reading.fiveHour?.usedPercent ?? null;
+      const fiveHourReset = reading.fiveHour?.resetsAt ?? null;
+      const weekUsed = reading.week?.usedPercent ?? null;
+      const weekReset = reading.week?.resetsAt ?? null;
+      if (latest && latest.fiveHourUsed === fiveHourUsed && latest.fiveHourReset === fiveHourReset
+        && latest.weekUsed === weekUsed && latest.weekReset === weekReset && latest.plan === reading.plan) {
+        this.db.prepare('UPDATE quota_snapshots SET seenAt = ? WHERE id = ?').run(reading.seenAt, latest.id);
+        return;
+      }
+      this.db.prepare(`
+        INSERT INTO quota_snapshots (provider, fiveHourUsed, fiveHourReset, weekUsed, weekReset, plan, seenAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(reading.provider, fiveHourUsed, fiveHourReset, weekUsed, weekReset, reading.plan, reading.seenAt);
+    });
+  }
+
+  latestQuota(provider: QuotaProvider): QuotaReading | null {
+    const row = this.quotaRow(provider);
+    if (!row) return null;
+    return {
+      provider: row.provider,
+      fiveHour: row.fiveHourUsed === null ? null : { usedPercent: row.fiveHourUsed, resetsAt: row.fiveHourReset },
+      week: row.weekUsed === null ? null : { usedPercent: row.weekUsed, resetsAt: row.weekReset },
+      plan: row.plan,
+      seenAt: row.seenAt,
+    };
+  }
+
+  private quotaRow(provider: QuotaProvider): QuotaRow | undefined {
+    return this.statements.latestQuota.get(provider) as unknown as QuotaRow | undefined;
+  }
+
+  saveBalance(reading: BalanceReading): void {
+    this.transaction(() => {
+      const latest = this.balanceRow();
+      if (latest && reading.seenAt < latest.seenAt) return;
+      const { amount, currency, granted, toppedUp, seenAt } = reading;
+      if (latest && latest.amount === amount && latest.currency === currency
+        && latest.granted === granted && latest.toppedUp === toppedUp) {
+        this.db.prepare('UPDATE balances SET seenAt = ? WHERE id = ?').run(seenAt, latest.id);
+        return;
+      }
+      this.db.prepare(`
+        INSERT INTO balances (amount, currency, granted, toppedUp, seenAt) VALUES (?, ?, ?, ?, ?)
+      `).run(amount, currency, granted, toppedUp, seenAt);
+    });
+  }
+
+  latestBalance(): BalanceReading | null {
+    const row = this.balanceRow();
+    if (!row) return null;
+    const { amount, currency, granted, toppedUp, seenAt } = row;
+    return { provider: 'deepseek', amount, currency, granted, toppedUp, seenAt };
+  }
+
+  private balanceRow(): BalanceRow | undefined {
+    return this.statements.latestBalance.get() as unknown as BalanceRow | undefined;
+  }
+
+  /** @internal The rollout keeps its identity when it is moved to the archive. */
+  codexSourceHasRecords(source: string): boolean {
+    return this.statements.codexSource.get(source)?.hasRecords === 1;
+  }
+
+  /** @internal Commit a rollout segment alongside its cursor in the caller's transaction. */
+  writeCodexBatch(source: string, session: SessionWrite, hasRecords: boolean, events: UsageEvent[]): number {
+    if (events.length > 0) {
+      const previous = this.statements.codexSource.get(source) as unknown as CodexSource | undefined;
+      const replacedFallbacks = previous?.hasRecords === 0 && hasRecords;
+      const lastEventTs = events.reduce((latest, event) => Math.max(latest, event.ts),
+        replacedFallbacks ? -Infinity : previous?.lastEventTs ?? -Infinity);
+
+      this.statements.writeCodexSource.run(source, session.sessionId, Number(hasRecords), lastEventTs);
+      if (replacedFallbacks) {
+        this.discardCodexFallbacks(source);
+        this.db.prepare(`
+          UPDATE sessions SET lastTs = (
+            SELECT MAX(lastEventTs) FROM codex_sources WHERE sessionId = ?
+          ) WHERE tool = 'codex' AND sessionId = ? AND lastTs = ?
+        `).run(session.sessionId, session.sessionId, previous.lastEventTs);
+      }
+      if (!hasRecords) {
+        for (const event of events) {
+          this.statements.writeFallback.run(
+            source, event.key, event.sessionId, event.ts, event.model,
+            ...tokenColumns.map((column) => event[column]),
+          );
+        }
+      }
+    }
+    this.writeSession(session);
+    return this.upsertEvents(events);
+  }
+
+  private discardCodexFallbacks(source: string): void {
+    // Several subagents may share a root and cumulative count. Rebuild affected keys
+    // from the remaining rollouts so one file changing format leaves their usage intact.
+    this.db.prepare(`
+      DELETE FROM usage_events WHERE tool = 'codex' AND key IN (
+        SELECT key FROM codex_fallback_events WHERE source = ?
+      )
+    `).run(source);
+    this.db.prepare(`
+      INSERT INTO usage_events (tool, ${eventColumns})
+      SELECT 'codex', key, MIN(sessionId), MIN(ts), MIN(model),
+        ${tokenColumns.map((column) => `MAX(${column})`).join(', ')}
+      FROM codex_fallback_events WHERE source <> ? AND key IN (
+        SELECT key FROM codex_fallback_events WHERE source = ?
+      ) GROUP BY key
+    `).run(source, source);
+    this.db.prepare('DELETE FROM codex_fallback_events WHERE source = ?').run(source);
+  }
+}
