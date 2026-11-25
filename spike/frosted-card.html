@@ -20,5 +20,6 @@
     const q = new URLSearchParams(location.search);
     document.getElementById('name').textContent = q.get('name') || '';
     document.body.style.background = `rgba(16, 20, 28, ${Number(q.get('overlay') || 0)})`;
+    if (q.get('radius')) { document.documentElement.style.borderRadius = document.body.style.borderRadius = q.get('radius') + 'px'; document.body.style.boxShadow = 'inset 0 0 0 1px rgba(255,255,255,0.18)'; }
   </script>
 </body></html>
