@@ -174,8 +174,8 @@ it('读到的额度比库里存的还旧时不倒退，库里的最新读数不�
   await service.refresh(['claude']);
 
   const claude = service.states().find((s) => s.provider === 'claude');
-  expect(claude?.reading).toEqual(newer);
-  expect(store.latestQuota('claude')).toEqual(newer);
+  expect(claude?.reading).toMatchObject({ fiveHour: { usedPercent: 73 }, seenAt: newer.seenAt });
+  expect(store.latestQuota('claude')).toMatchObject({ fiveHour: { usedPercent: 73 }, seenAt: newer.seenAt });
 });
 
 it('mod 文件没写 seenAt 时用整数毫秒的修改时间（库里是整数列，审查第 1 轮第 4 条）', async () => {
@@ -216,4 +216,38 @@ it('5 小时和一周分开比新旧：一个窗口这次只读到更旧的，�
   await service.refresh(['claude']);
   expect(service.states()[0]?.reading).toMatchObject({ fiveHour: { usedPercent: 73 }, week: { usedPercent: 50 } });
   expect(store.latestQuota('claude')).toMatchObject({ fiveHour: { usedPercent: 73 }, week: { usedPercent: 50 } });
+});
+
+it('逐窗比新旧：周额度比库里的周新、但比库里的 5 小时旧，照样更新；重启（重建服务）后 5 小时也不倒退（修 bug 分支第 1 轮第 3 条）', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-service-'));
+  const { UsageStore } = await import('../../../src/core/storage/usage-store');
+  const store = UsageStore.open(':memory:');
+  const file = (name: string, fiveUsed: number, fiveSeen: number, weekUsed: number, weekSeen: number) => writeFile(join(dir.path, name), JSON.stringify({
+    schema: 1,
+    windows: {
+      five_hour: { percentUsed: fiveUsed, resetsAt: resetTime, seenAt: new Date(fiveSeen).toISOString() },
+      seven_day: { percentUsed: weekUsed, resetsAt: resetTime, seenAt: new Date(weekSeen).toISOString() },
+    },
+  }));
+  const { rm } = await import('node:fs/promises');
+  await file('claude-a.json', 31, now - 60_000, 25, now - 50_000);
+  await file('claude-b.json', 73, now - 10_000, 25, now - 50_000);
+  await new QuotaService(setupDeps(dir.path, store, vi.fn<RawRequest>())).refresh(['claude']);
+  // 会话 b 的文件读不到了；会话 a 的周额度更新了，但时间仍早于 b 的 5 小时
+  await rm(join(dir.path, 'claude-b.json'));
+  await file('claude-a.json', 31, now - 60_000, 50, now - 20_000);
+  const service = new QuotaService(setupDeps(dir.path, store, vi.fn<RawRequest>()));
+  await service.refresh(['claude']);
+  expect(service.states()[0]?.reading).toMatchObject({ fiveHour: { usedPercent: 73 }, week: { usedPercent: 50 } });
+  expect(store.latestQuota('claude')).toMatchObject({ fiveHour: { usedPercent: 73, seenAt: now - 10_000 }, week: { usedPercent: 50, seenAt: now - 20_000 } });
+  store.close();
+});
+
+it('同一组家正在查时再调用，返回同一个 Promise（派活单 02 的约定，修 bug 分支第 1 轮第 10 条）', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-service-'));
+  const service = new QuotaService(setupDeps(dir.path, memoryStore(), vi.fn<RawRequest>()));
+  const a = service.refresh(['claude']);
+  expect(service.refresh(['claude'])).toBe(a);
+  await a;
+  expect(service.refresh(['claude'])).not.toBe(a);
 });

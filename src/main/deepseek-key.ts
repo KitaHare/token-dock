@@ -3,15 +3,19 @@ export type RegistryRead = { ok: true; value: string | null } | { ok: false };
 
 /**
  * 进程环境里的 Key 是不是另外注入的（命令行、开发时设的），而不是从注册表的环境变量继承来的。
- * 在数据核心进程一启动就判断一次（审查第 2 轮第 4 条：等到第一次查余额才判断，那时用户可能已经删了或换了变量）。
- * 判断不了时按「继承来的」处理，以注册表的当前值为准。
+ * 由主进程在 TokenDock 启动时判断一次（isEnvKeyInjected），随初始化消息交给数据核心（setDeepSeekKeyInjected）；
+ * 数据核心崩溃重启后沿用同一个判断（修 bug 分支审查第 1 轮第 1 条）。判断不了时按「继承来的」处理，以注册表为准。
  */
 let envInjected = false;
 
-export function noteDeepSeekKeyOrigin(read: () => RegistryRead, processEnv: string | undefined): void {
+export function isEnvKeyInjected(read: () => RegistryRead, processEnv: string | undefined): boolean {
   const env = processEnv?.trim() ? processEnv.trim() : null;
   const reg = read();
-  envInjected = env !== null && reg.ok && reg.value !== env;
+  return env !== null && reg.ok && reg.value !== env;
+}
+
+export function setDeepSeekKeyInjected(injected: boolean): void {
+  envInjected = injected;
 }
 
 /**

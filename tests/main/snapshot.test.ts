@@ -213,3 +213,55 @@ describe('审查第 2 轮跟进', () => {
     expect(st[0]?.lastAttemptAt).toBe(clock);
   });
 });
+
+describe('修 bug 分支审查第 1 轮跟进', () => {
+  it('冷文件检查到期就轮询：手动刷新刚把常规轮询推后，也不会拖过 60 秒（第 4 条）', async () => {
+    let clock = now;
+    const COLD = 45_000;
+    let coldDue = now + COLD;
+    const polls: number[] = [];
+    const ingest = {
+      runFastPass: vi.fn(async () => ({})),
+      runBackfill: vi.fn(async () => ({})),
+      pollActive: vi.fn(async () => {
+        polls.push(clock);
+        if (clock >= coldDue) coldDue = clock + COLD;
+        return {};
+      }),
+      nextColdCheckAt: () => coldDue,
+    };
+    const quotaSvc = { refresh: vi.fn(async () => {}), states: vi.fn(() => states()) };
+    const store = { sumByTool: vi.fn(() => ({ claude: { total: 0 }, codex: { total: 0 }, antigravity: { total: 0 } })), sessionsActiveSince: vi.fn(() => []), outputBetween: vi.fn(() => 0) };
+    const host = new CoreHost({ store: store as never, ingest, quota: quotaSvc as never, emit: () => {}, log: () => {}, now: () => clock }, DEFAULT_SETTINGS);
+    await host.start();
+    host.stop();
+    // 冷检查快到期时手动刷新（这次轮询还不到冷检查），常规轮询被推到 15 秒后
+    clock = now + COLD - 300;
+    await host.refreshNow();
+    // 3 秒节拍到了：冷检查已到期，应该马上轮询，不等常规轮询
+    clock = now + COLD + 2_700;
+    await host.tick();
+    expect(polls.at(-1)).toBe(clock);
+    expect(clock - now).toBeLessThan(60_000);
+  });
+
+  it('Gemini 卡着时，Claude 查完马上发出带新数字的快照，不用等下一轮（第 9 条）', async () => {
+    let clock = now;
+    const st = states();
+    const quotaSvc = {
+      refresh: vi.fn((ids: string[]) => {
+        if (ids[0] === 'gemini') return new Promise<void>(() => {});
+        if (ids[0] === 'claude') st[0] = { ...st[0]!, reading: quota('claude', clock, 50, 39), lastAttemptAt: clock };
+        return Promise.resolve();
+      }),
+      states: vi.fn(() => st),
+    };
+    const ingest = { runFastPass: () => new Promise<void>(() => {}), runBackfill: vi.fn(async () => ({})), pollActive: vi.fn(async () => ({})) };
+    const store = { sumByTool: vi.fn(() => ({ claude: { total: 0 }, codex: { total: 0 }, antigravity: { total: 0 } })), sessionsActiveSince: vi.fn(() => []), outputBetween: vi.fn(() => 0) };
+    const emitted: Array<{ providers: ProviderCard[] }> = [];
+    const host = new CoreHost({ store: store as never, ingest: ingest as never, quota: quotaSvc as never, emit: (s) => emitted.push(s), log: () => {}, now: () => clock }, DEFAULT_SETTINGS);
+    void host.start(); // 近两天日志一直没读完、Gemini 一直卡着
+    await vi.waitFor(() => expect(emitted.some((s) => s.providers.find((p) => p.id === 'claude')?.fiveHour?.remainingPercent === 50)).toBe(true));
+    host.stop();
+  });
+});

@@ -1,5 +1,7 @@
 import { beforeEach, expect, it } from 'vitest';
-import { noteDeepSeekKeyOrigin, pickDeepSeekKey, resetDeepSeekKeyOrigin, type RegistryRead } from '../../src/main/deepseek-key';
+import { isEnvKeyInjected, pickDeepSeekKey, resetDeepSeekKeyOrigin, setDeepSeekKeyInjected, type RegistryRead } from '../../src/main/deepseek-key';
+
+const noteDeepSeekKeyOrigin = (read: () => RegistryRead, env: string | undefined) => setDeepSeekKeyInjected(isEnvKeyInjected(read, env));
 
 beforeEach(() => resetDeepSeekKeyOrigin());
 
@@ -33,4 +35,15 @@ it('另外注入的 Key（注册表里没有）照用；没判断过来历时以
   expect(pickDeepSeekKey(() => ({ ok: true, value: null }), 'fake-unknown')).toBeNull();
   expect(pickDeepSeekKey(() => ({ ok: false }), 'fake-env')).toBe('fake-env');
   expect(pickDeepSeekKey(() => ({ ok: true, value: null }), undefined)).toBeNull();
+});
+
+it('数据核心重启后沿用 TokenDock 启动时的判断：继承来的 Key 删掉后不再用（修 bug 分支第 1 轮第 1 条）', () => {
+  let reg: RegistryRead = { ok: true, value: 'fake-inherited' };
+  const read = () => reg;
+  const injected = isEnvKeyInjected(read, 'fake-inherited'); // 主进程启动时判断
+  reg = { ok: true, value: null }; // 用户删了变量
+  // 数据核心重启：拿到的是主进程启动时的判断，而不是现在重新判断（现在判断会把旧值误认成注入的）
+  setDeepSeekKeyInjected(injected);
+  expect(pickDeepSeekKey(read, 'fake-inherited')).toBeNull();
+  expect(isEnvKeyInjected(read, 'fake-inherited')).toBe(true); // 说明重新判断确实会误判
 });

@@ -40,27 +40,29 @@ def num(v):
     return v if isinstance(v, int) and v >= 0 else 0
 
 
-def read_rows(path):
-    rows = []
+def read_rows(path, markers):
+    """逐行读：只解析含有关心字段的行，不把整份日志留在内存（修 bug 分支审查第 1 轮第 11 条）。"""
     with open(path, encoding='utf-8', errors='replace') as f:
         for line in f:
+            if not any(m in line for m in markers):
+                continue
             try:
                 o = json.loads(line)
             except ValueError:
                 continue
             if isinstance(o, dict):
-                rows.append(o)
-    return rows
+                yield o
 
 
 def claude_events(root):
-    """返回 [(时间, 根会话, 总数, 输出)]。"""
+    """返回 ([(时间, 根会话, 总数, 输出)], [(时间, 根会话)])。第二个是每一行用量的活动时间（重复写的行也算活动）。"""
     best = {}
+    activity = []
     main_files = [(p, None) for p in glob.glob(os.path.join(root, 'projects', '*', '*.jsonl'))]
     agent_files = [(p, os.path.basename(os.path.dirname(os.path.dirname(p))))
                    for p in glob.glob(os.path.join(root, 'projects', '*', '*', 'subagents', '*.jsonl'))]
     for path, folder_session in main_files + agent_files:
-        for o in read_rows(path):
+        for o in read_rows(path, ('"assistant"',)):
             if o.get('type') != 'assistant':
                 continue
             m = o.get('message') or {}
@@ -75,6 +77,7 @@ def claude_events(root):
             write = (num(cc.get('ephemeral_5m_input_tokens')) + num(cc.get('ephemeral_1h_input_tokens'))) if isinstance(cc, dict) else num(u.get('cache_creation_input_tokens'))
             parts = (num(u.get('input_tokens')), write, num(u.get('cache_read_input_tokens')), num(u.get('output_tokens')))
             key = (m['id'], o.get('requestId') or '')
+            activity.append((ts, session))
             prev = best.get(key)
             if prev is None:
                 best[key] = [ts, session, *parts]
@@ -82,65 +85,80 @@ def claude_events(root):
                 prev[0] = min(prev[0], ts)
                 for i, v in enumerate(parts):
                     prev[2 + i] = max(prev[2 + i], v)
-    return [(e[0], e[1], e[2] + e[3] + e[4] + e[5], e[5]) for e in best.values()]
+    return [(e[0], e[1], e[2] + e[3] + e[4] + e[5], e[5]) for e in best.values()], activity
 
 
 def codex_events(root):
     """返回 (有记录的 [(时间, 根会话, 总数, 输出)], 老格式的同样结构)。"""
     files = glob.glob(os.path.join(root, 'sessions', '*', '*', '*', 'rollout-*.jsonl')) + glob.glob(os.path.join(root, 'archived_sessions', 'rollout-*.jsonl'))
+    markers = ('"session_meta"', '"token_usage_record"', '"token_count"')
+
+    def has_records(path):
+        with open(path, encoding='utf-8', errors='replace') as f:
+            return any('"token_usage_record"' in line for line in f)
+
+    # 同一个 rollout 文件（活动目录和归档里各一份）只要有一份带记录，就全部只用记录（修 bug 分支审查第 1 轮第 5 条）
+    by_name = {}
+    for path in sorted(files):
+        by_name.setdefault(os.path.basename(path), []).append(path)
+    rollout_has_records = {name: any(has_records(p) for p in paths) for name, paths in by_name.items()}
+
     records = {}
     fallback = {}
-    for path in sorted(files):
-        rows = read_rows(path)
-        meta = next(((o.get('payload') or {}) for o in rows if o.get('type') == 'session_meta'), {})
-        thread = meta.get('id')
-        parent = meta.get('parent_thread_id')
-        root_session = parent or thread
-        if any(o.get('type') == 'token_usage_record' for o in rows):
-            for o in rows:
-                if o.get('type') != 'token_usage_record':
-                    continue
+    activity = []
+    for name, paths in by_name.items():
+        for path in paths:
+            thread = parent = None
+            baseline = None
+            last = None
+            first = True
+            for o in read_rows(path, markers):
+                kind = o.get('type')
                 p = o.get('payload') or {}
-                u = p.get('usage') or {}
-                rid = p.get('response_id')
-                ts = parse_ts(o.get('timestamp'))
-                session = root_session or p.get('thread_id') or p.get('session_id')
-                if not rid or ts is None or not session:
+                if kind == 'session_meta':
+                    thread = p.get('id')
+                    parent = p.get('parent_thread_id')
                     continue
-                total = num(u.get('input_tokens')) + num(u.get('cache_write_input_tokens')) + num(u.get('output_tokens'))
-                records.setdefault(rid, (ts, session, total, num(u.get('output_tokens'))))
-            continue
-        if not thread:
-            continue
-        seen_first = False
-        last = None
-        for o in rows:
-            p = o.get('payload') or {}
-            if o.get('type') != 'event_msg' or p.get('type') != 'token_count':
-                continue
-            info = p.get('info') or {}
-            tot = (info.get('total_token_usage') or {}).get('total_tokens')
-            if not isinstance(tot, int) or tot == last:
-                continue
-            if parent and not seen_first:
-                # 子代理文件的第一条累计数是照抄父线程的（重放），只当起点
-                seen_first = True
+                root_session = parent or thread
+                if rollout_has_records[name]:
+                    if kind != 'token_usage_record':
+                        continue
+                    u = p.get('usage') or {}
+                    rid = p.get('response_id')
+                    ts = parse_ts(o.get('timestamp'))
+                    session = root_session or p.get('thread_id') or p.get('session_id')
+                    if not rid or ts is None or not session:
+                        continue
+                    activity.append((ts, session))
+                    total = num(u.get('input_tokens')) + num(u.get('cache_write_input_tokens')) + num(u.get('output_tokens'))
+                    records.setdefault(rid, (ts, session, total, num(u.get('output_tokens'))))
+                    continue
+                if kind != 'event_msg' or p.get('type') != 'token_count' or not thread:
+                    continue
+                info = p.get('info') or {}
+                tot = (info.get('total_token_usage') or {}).get('total_tokens')
+                if not isinstance(tot, int) or tot == last or tot == baseline:
+                    continue
+                if parent and first:
+                    # 子代理文件的第一条累计数是照抄父线程的（重放），只当起点；之后再出现这个数也不算
+                    first = False
+                    baseline = tot
+                    continue
+                first = False
                 last = tot
-                continue
-            seen_first = True
-            last = tot
-            lu = info.get('last_token_usage') or {}
-            ts = parse_ts(o.get('timestamp'))
-            if ts is None or not lu:
-                continue
-            fallback.setdefault((thread, tot), (ts, root_session, num(lu.get('input_tokens')) + num(lu.get('cache_write_input_tokens')) + num(lu.get('output_tokens')), num(lu.get('output_tokens'))))
-    return list(records.values()), list(fallback.values())
+                lu = info.get('last_token_usage') or {}
+                ts = parse_ts(o.get('timestamp'))
+                if ts is None or not lu:
+                    continue
+                activity.append((ts, root_session))
+                fallback.setdefault((thread, tot), (ts, root_session, num(lu.get('input_tokens')) + num(lu.get('cache_write_input_tokens')) + num(lu.get('output_tokens')), num(lu.get('output_tokens'))))
+    return list(records.values()), list(fallback.values()), activity
 
 
-def summarize(events, start, end):
+def summarize(events, activity, start, end):
     today = sum(e[2] for e in events if start <= e[0] <= end)
-    # 和 sessions.lastTs >= 核对时刻 − 2 分钟 同一口径：之后又有用量的也算在跑
-    sessions = {e[1] for e in events if e[0] >= end - 120_000}
+    # 和 sessions.lastTs >= 核对时刻 − 2 分钟 同一口径：按每一行用量的活动时间算（重复写的行也算），之后又有用量的也算在跑
+    sessions = {s for ts, s in activity if ts >= end - 120_000}
     out60 = sum(e[3] for e in events if end - 60_000 <= e[0] <= end)
     return today, sessions, out60
 
@@ -181,9 +199,13 @@ def self_test():
         write(os.path.join(claude, 'projects', 'p', 'parent-1.jsonl'), [reply(0, 'm1', 100, 10, 'parent-1'), reply(1, 'm1', 100, 10, 'parent-1')])
         # 子代理行没有 sessionId，归到文件夹名；同一条回复两边都有只算一次
         write(os.path.join(claude, 'projects', 'p', 'parent-1', 'subagents', 'agent-a.jsonl'), [reply(2, 'm2', 100, 20), reply(0, 'm1', 100, 10)])
-        c_today, c_sessions, _ = summarize(claude_events(claude), start, end)
-        expect('Claude 今日（主文件 110 + 子代理 120，重复的那条不算）', c_today, 230)
-        expect('Claude 会话（子代理归到父会话）', sorted(c_sessions), ['parent-1'])
+        # 同一条回复：主文件里是 130 秒前写的，子代理文件里 110 秒前又写了一次 → 用量只算一次，但会话算最近 2 分钟有活动
+        write(os.path.join(claude, 'projects', 'q', 'parent-2.jsonl'), [reply(-70, 'm3', 50, 5, 'parent-2')])
+        write(os.path.join(claude, 'projects', 'q', 'parent-2', 'subagents', 'agent-b.jsonl'), [reply(-50, 'm3', 50, 5)])
+        c_events, c_activity = claude_events(claude)
+        c_today, c_sessions, _ = summarize(c_events, c_activity, start, end)
+        expect('Claude 今日（主文件 110 + 子代理 120 + 另一会话 55，重复的不算）', c_today, 285)
+        expect('Claude 会话（子代理归到父会话；重复写的那行也算活动）', sorted(c_sessions), ['parent-1', 'parent-2'])
 
         codex = os.path.join(tmp, 'codex')
         meta = lambda tid, parent=None: {'type': 'session_meta', 'timestamp': iso(0), 'payload': dict({'id': tid}, **({'parent_thread_id': parent} if parent else {}))}
@@ -193,20 +215,24 @@ def self_test():
         count = lambda s, total, inp, out: {'type': 'event_msg', 'timestamp': iso(s), 'payload': {'type': 'token_count', 'info': {
             'total_token_usage': {'total_tokens': total}, 'last_token_usage': {'input_tokens': inp, 'output_tokens': out}}}}
         old_parent = [meta('root-b'), count(3, 100, 90, 10)]
-        old_sub = [meta('sub-b', 'root-b'), count(4, 100, 90, 10), count(5, 130, 20, 10)]
+        # 子代理：开头重放 100（不算），130 算 30；后面又出现一次 100（重放的数，不算）
+        old_sub = [meta('sub-b', 'root-b'), count(4, 100, 90, 10), count(5, 130, 20, 10), count(6, 100, 90, 10)]
         write(os.path.join(codex, 'sessions', '2026', '11', '25', 'rollout-b.jsonl'), old_parent)
         write(os.path.join(codex, 'sessions', '2026', '11', '25', 'rollout-b-sub.jsonl'), old_sub)
         write(os.path.join(codex, 'archived_sessions', 'rollout-b-sub.jsonl'), old_sub)
-        recs, fb = codex_events(codex)
-        x_today, x_sessions, _ = summarize(recs + fb, start, end)
-        expect('Codex 今日（记录 100 + 100，老格式 100 + 30；重放和归档副本不算）', x_today, 330)
-        expect('Codex 会话（子线程归到根会话）', sorted(x_sessions), ['root-a', 'root-b'])
+        # 同一个 rollout：活动目录里的版本已有记录，归档里的旧副本只有 token_count → 只用记录
+        write(os.path.join(codex, 'sessions', '2026', '11', '25', 'rollout-c.jsonl'), [meta('root-c'), count(7, 100, 90, 10), rec(7, 'resp-3', 90, 10)])
+        write(os.path.join(codex, 'archived_sessions', 'rollout-c.jsonl'), [meta('root-c'), count(7, 100, 90, 10)])
+        recs, fb, x_activity = codex_events(codex)
+        x_today, x_sessions, _ = summarize(recs + fb, x_activity, start, end)
+        expect('Codex 今日（记录 100 + 100 + 100，老格式 100 + 30；重放、归档副本、有记录的那份的旧格式都不算）', x_today, 430)
+        expect('Codex 会话（子线程归到根会话）', sorted(x_sessions), ['root-a', 'root-b', 'root-c'])
 
     sys.stdout.reconfigure(encoding='utf-8')
     if failures:
         print('自测没通过：\n' + '\n'.join(failures))
         sys.exit(1)
-    print('自测通过：子代理归并、跨文件去重、老格式重放和归档副本、缺 sessionId 的子代理行')
+    print('自测通过：子代理归并、跨文件去重、老格式重放和归档副本、有记录的 rollout 只用记录、缺 sessionId 的子代理行、重复写的行算活动')
 
 
 def main():
@@ -222,14 +248,14 @@ def main():
     end = now - a.lag * 1000
     start = int(dt.datetime.combine(dt.date.today(), dt.time()).timestamp() * 1000)
 
-    claude = claude_events(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(HOME, '.claude'))
-    codex, fallback = codex_events(os.environ.get('CODEX_HOME') or os.path.join(HOME, '.codex'))
+    claude, claude_activity = claude_events(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(HOME, '.claude'))
+    codex, fallback, codex_activity = codex_events(os.environ.get('CODEX_HOME') or os.path.join(HOME, '.codex'))
     fb_today = sum(e[2] for e in fallback if start <= e[0] <= end)
     db = sqlite3.connect(f'file:{a.db}?mode=ro', uri=True)
     report = {'核对时刻': dt.datetime.fromtimestamp(end / 1000).strftime('%Y-%m-%d %H:%M:%S'), '家': {}}
     ok = True
-    for tool, events in (('claude', claude), ('codex', codex + fallback)):
-        mine = summarize(events, start, end)
+    for tool, events, activity in (('claude', claude, claude_activity), ('codex', codex + fallback, codex_activity)):
+        mine = summarize(events, activity, start, end)
         theirs = from_db(db, tool, start, end)
         same = mine[0] == theirs[0] and mine[2] == theirs[2] and mine[1] == theirs[1]
         ok &= same

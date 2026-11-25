@@ -94,7 +94,11 @@ function* violations(source) {
 // 所以 .tsx 再按原文扫一遍（不分字符串和注释）：界面代码里本来就不该出现这些写法，宁可多报。
 const rawForbidden = /\bfetch\s*\(|\bnet\s*\.\s*(?:fetch|request)\b|\bhttps?\s*\.\s*request\b|\bnew\s+WebSocket\b|\bXMLHttpRequest\b|\bEventSource\b|['"`](?:node:)?(?:https?|net)['"`]/g;
 function* rawViolations(source) {
-  for (const match of source.matchAll(rawForbidden)) yield match.index;
+  // 先把注释换成等长的空格（位置不变、行号对得上）：注释里提到 fetch( 不算违规，fetch /* 注释 */ ( 也照样查出来。
+  // 行注释只认行首或空白后面的 //，不会把字符串里的 https:// 当注释（修 bug 分支审查第 1 轮第 7 条）
+  const blank = (m) => m.replace(/[^\r\n]/g, ' ');
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, blank).replace(/(^|\s)\/\/[^\r\n]*/g, blank);
+  for (const match of code.matchAll(rawForbidden)) yield match.index;
 }
 
 let passed = true;

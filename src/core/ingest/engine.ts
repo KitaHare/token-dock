@@ -119,7 +119,7 @@ async function hashHead(file: FileHandle, size: number): Promise<string> {
 export class IngestEngine {
   private fastPassFiles = new Set<string>();
   private readonly inFlight = new Map<string, Promise<boolean>>();
-  private nextColdCheckAt = -Infinity;
+  private coldCheckDueAt = -Infinity;
 
   constructor(private readonly options: IngestOptions) {}
 
@@ -133,6 +133,11 @@ export class IngestEngine {
 
   pollActive(): Promise<IngestStats> {
     return this.run('poll');
+  }
+
+  /** 下一次冷文件检查什么时候到期（调度到点就轮询，不会被手动刷新推迟）。 */
+  nextColdCheckAt(): number {
+    return this.coldCheckDueAt;
   }
 
   private async run(pass: Pass, onProgress?: Progress): Promise<IngestStats> {
@@ -166,8 +171,8 @@ export class IngestEngine {
         const todayFolder = localDateFolder(today);
         const hotSince = now - (this.options.hotWindowMs ?? defaultHotWindowMs);
         const cursors = new Map(this.options.store.listCursors().map((cursor) => [cursor.path, cursor]));
-        const checkCold = pass === 'poll' && now >= this.nextColdCheckAt;
-        if (checkCold) this.nextColdCheckAt = now + COLD_CHECK_INTERVAL_MS;
+        const checkCold = pass === 'poll' && now >= this.coldCheckDueAt;
+        if (checkCold) this.coldCheckDueAt = now + COLD_CHECK_INTERVAL_MS;
 
         for (const file of files.values()) {
           const cursor = cursors.get(file.path);

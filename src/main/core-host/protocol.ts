@@ -11,7 +11,7 @@ export interface CorePaths {
 }
 
 export type ToCore =
-  | { type: 'init'; settings: Settings; paths: CorePaths }
+  | { type: 'init'; settings: Settings; paths: CorePaths; /** 主进程启动时判断的：环境里的 DeepSeek Key 是另外注入的。 */ deepseekKeyInjected: boolean }
   | { type: 'settings'; settings: Settings }
   | { type: 'refresh'; id: number }
   | { type: 'shutdown' };

@@ -5,6 +5,12 @@ import { UsageStore, type FileCursor } from '../../../src/core/storage/usage-sto
 import type { BalanceReading, QuotaReading, SessionInfo, UsageEvent } from '../../../src/core/types';
 import { makeTempDirectory, removeTempDirectory } from '../../fixtures/usage/fixtures';
 
+/** 第 3 版起库里存了每个窗口自己的读数时间；没单独给的就是整条的 seenAt。 */
+function withWindowTimes(q: QuotaReading): QuotaReading {
+  const w = (x: QuotaReading['fiveHour']) => (x ? { ...x, seenAt: x.seenAt ?? q.seenAt } : null);
+  return { ...q, fiveHour: w(q.fiveHour), week: w(q.week) };
+}
+
 const event: UsageEvent = {
   tool: 'claude', key: 'reply', sessionId: 'session', ts: 150, model: 'test-model',
   uncachedInput: 3, cacheWrite5m: 5, cacheWrite1h: 7, cacheRead: 11, output: 13, reasoning: 4,
@@ -103,11 +109,11 @@ describe('UsageStore', () => {
     expect(store.latestQuota('codex')).toBeNull();
     store.saveQuota(quota);
     store.saveQuota({ ...quota, seenAt: 99, week: null });
-    expect(store.latestQuota('codex')).toEqual(quota);
+    expect(store.latestQuota('codex')).toEqual(withWindowTimes(quota));
 
     const refreshed = { ...quota, seenAt: 200 };
     store.saveQuota(refreshed);
-    expect(store.latestQuota('codex')).toEqual(refreshed);
+    expect(store.latestQuota('codex')).toEqual(withWindowTimes(refreshed));
 
     const changed = { ...quota, fiveHour: { usedPercent: 2.5, resetsAt: 3000 }, seenAt: 300 };
     const changedPlan = { ...changed, plan: null, seenAt: 400 };
@@ -119,8 +125,8 @@ describe('UsageStore', () => {
     const file = resolve(directory, 'usage.db');
     store.close();
     store = UsageStore.open(file);
-    expect(store.latestQuota('codex')).toEqual(changedPlan);
-    expect(store.latestQuota('claude')).toEqual(claude);
+    expect(store.latestQuota('codex')).toEqual(withWindowTimes(changedPlan));
+    expect(store.latestQuota('claude')).toEqual(withWindowTimes(claude));
     expect(store.latestQuota('gemini')).toBeNull();
 
     const database = new DatabaseSync(file, { readOnly: true });

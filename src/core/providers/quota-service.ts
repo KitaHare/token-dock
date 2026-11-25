@@ -31,14 +31,22 @@ export class QuotaService {
   private readonly attempts = new Map<ProviderId, Omit<ProviderState, 'provider'>>();
   /** 每家各自的在途查询：同一家正在查时不重复发请求，不同家互不等待（审查第 2 轮第 5 条）。 */
   private readonly inFlight = new Map<ProviderId, Promise<void>>();
-  /** 本次运行里每家每个窗口最新的读数和读数时间（不倒退用，审查第 2 轮第 3 条）。 */
-  private readonly newestWindows = new Map<ProviderId, Partial<Record<WindowKey, { reading: QuotaWindowReading; seenAt: number }>>>();
+  /** 同一组家正在查时返回同一个 Promise（派活单 02 的约定）。 */
+  private readonly inFlightSets = new Map<string, Promise<void>>();
 
   constructor(private readonly deps: QuotaServiceDeps) {}
 
   refresh(providers?: ProviderId[]): Promise<void> {
     const selected = new Set(providers ?? PROVIDERS);
-    return Promise.all(PROVIDERS.filter((provider) => selected.has(provider)).map((provider) => this.refreshOne(provider))).then(() => undefined);
+    const ids = PROVIDERS.filter((provider) => selected.has(provider));
+    const key = ids.join(',');
+    const pending = this.inFlightSets.get(key);
+    if (pending) return pending;
+    const run = Promise.all(ids.map((provider) => this.refreshOne(provider)))
+      .then(() => undefined)
+      .finally(() => { this.inFlightSets.delete(key); });
+    this.inFlightSets.set(key, run);
+    return run;
   }
 
   private refreshOne(provider: ProviderId): Promise<void> {
@@ -89,15 +97,14 @@ export class QuotaService {
     try {
       result = await this.read(provider, now);
       const read = result.reading;
-      // 最新的日志一时读不到、只读到更旧的时，不能让界面倒退到旧数字（审查第 1 轮第 5 条）：以库里最新的为准
+      // 最新的日志一时读不到、只读到更旧的时，不能让界面倒退到旧数字（审查第 1 轮第 5 条）
       const stored = read ? this.latest(provider) : null;
-      if (read && stored && stored.seenAt > read.seenAt) {
-        result = { reading: stored, status: result.status };
-      } else if (read?.provider === 'deepseek') {
-        this.deps.store.saveBalance(read);
+      if (read?.provider === 'deepseek') {
+        if (stored && stored.seenAt > read.seenAt) result = { reading: stored, status: result.status };
+        else this.deps.store.saveBalance(read);
       } else if (read) {
-        // 两个窗口分开比：某个窗口这次只读到更旧的，沿用本次运行里见过的更新的那份（审查第 2 轮第 3 条）
-        const merged = this.keepNewestWindows(read);
+        // 额度：5 小时和一周逐个窗口和库里的比新旧，哪个新用哪个（库里存了每个窗口的读数时间，重启后也不倒退）
+        const merged = mergeNewestWindows(read, stored?.provider === 'deepseek' ? null : stored);
         result = { reading: merged, status: result.status };
         this.deps.store.saveQuota(merged);
       }
@@ -108,20 +115,6 @@ export class QuotaService {
     this.attempts.set(provider, { ...result, lastAttemptAt: now });
   }
 
-  private keepNewestWindows(reading: QuotaReading): QuotaReading {
-    const known = this.newestWindows.get(reading.provider) ?? {};
-    const out: QuotaReading = { ...reading };
-    for (const key of WINDOW_KEYS) {
-      const next = reading[key];
-      const seen = known[key];
-      const nextSeenAt = next?.seenAt ?? reading.seenAt;
-      if (next && (!seen || nextSeenAt >= seen.seenAt)) known[key] = { reading: next, seenAt: nextSeenAt };
-      else if (seen) out[key] = seen.reading;
-    }
-    this.newestWindows.set(reading.provider, known);
-    return out;
-  }
-
   private read(provider: ProviderId, now: number): Promise<SourceResult<QuotaReading | BalanceReading>> {
     switch (provider) {
       case 'claude': return readClaudeQuota(this.deps.claudeDir);
@@ -130,4 +123,25 @@ export class QuotaService {
       case 'deepseek': return readDeepSeekBalance(this.deps.deepseek, now);
     }
   }
+}
+
+function windowSeenAt(w: QuotaWindowReading, reading: QuotaReading): number {
+  return w.seenAt ?? reading.seenAt;
+}
+
+/** 逐个窗口取更新的那份；整条的 seenAt 是两个窗口里最新的。 */
+export function mergeNewestWindows(read: QuotaReading, stored: QuotaReading | null): QuotaReading {
+  if (!stored) return read;
+  const out: QuotaReading = { ...read, plan: read.plan ?? stored.plan };
+  for (const key of WINDOW_KEYS) {
+    const next = read[key];
+    const prev = stored[key];
+    const nextAt = next ? windowSeenAt(next, read) : -Infinity;
+    const prevAt = prev ? windowSeenAt(prev, stored) : -Infinity;
+    const pick = nextAt >= prevAt ? (next ? { ...next, seenAt: nextAt } : null) : (prev ? { ...prev, seenAt: prevAt } : null);
+    out[key] = pick;
+  }
+  const times = WINDOW_KEYS.flatMap((k) => (out[k] ? [out[k].seenAt ?? read.seenAt] : []));
+  out.seenAt = times.length > 0 ? Math.max(...times) : Math.max(read.seenAt, stored.seenAt);
+  return out;
 }

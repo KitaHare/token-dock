@@ -10,6 +10,8 @@ export interface Ingest {
   runFastPass(): Promise<unknown>;
   runBackfill(onProgress?: (p: { done: number; total: number }) => void): Promise<unknown>;
   pollActive(): Promise<unknown>;
+  /** 下一次冷文件检查到期的时间；到点就轮询（修 bug 分支审查第 1 轮第 4 条）。 */
+  nextColdCheckAt?(): number;
 }
 
 export interface HostDeps {
@@ -133,7 +135,8 @@ export class CoreHost {
     const due = this.shownProviders().filter((id) => now - (this.lastQuota.get(id) ?? 0) >= this.intervalOf(id));
     // 额度各自查完各自出数，这里不等它们
     if (due.length > 0) void this.refreshQuota(due);
-    if (now >= this.nextPoll) await this.poll();
+    const coldDue = this.deps.ingest.nextColdCheckAt?.() ?? Infinity;
+    if (now >= this.nextPoll || now >= coldDue) await this.poll();
     this.computeMetrics();
     this.emit();
   }
