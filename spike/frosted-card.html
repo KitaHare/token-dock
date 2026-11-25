@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>磨砂样式</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+  body { font: 13px "Segoe UI", "Microsoft YaHei UI", sans-serif; color: #fff; padding: 12px 14px; box-sizing: border-box; text-align: center;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); }
+  .name { font-size: 12px; font-weight: 600; text-align: left; line-height: 1.4; min-height: 34px; }
+  .label { font-size: 12px; opacity: 0.85; margin-top: 6px; }
+  .big { font-size: 15px; font-weight: 600; }
+  .ring { width: 48px; height: 48px; margin: 10px auto 4px; border-radius: 50%; box-sizing: border-box; border: 3.5px solid #d97757; position: relative; }
+  .ring::after { content: ""; position: absolute; inset: 4px; border-radius: 50%; border: 3.5px solid #d97757; opacity: 0.85; }
+  .v { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+</style></head>
+<body>
+  <div class="name" id="name"></div>
+  <div class="label">今日</div><div class="big">185.7M</div>
+  <div class="ring"></div><div class="v">88%/61%</div>
+  <div class="label">DeepSeek</div><div class="v">¥42.50</div>
+  <script>
+    const q = new URLSearchParams(location.search);
+    document.getElementById('name').textContent = q.get('name') || '';
+    document.body.style.background = `rgba(16, 20, 28, ${Number(q.get('overlay') || 0)})`;
+  </script>
+</body></html>
