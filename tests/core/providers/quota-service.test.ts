@@ -101,7 +101,7 @@ it('不为禁用的家发请求，显式选中时也报告 disabled', async () =
   expect(service.states()[3]?.status).toEqual({ ok: true });
 });
 
-it('并行查询选中的家，同时刷新返回同一个 Promise 也不增加请求', async () => {
+it('每家各自查：同一家在查时不重复发请求，别的家不用等它（审查第 2 轮第 5 条）', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-service-'));
   await writeFile(join(dir.path, 'hub_53711.json'), JSON.stringify({
     pid: 12345, httpPort: 53711, csrfToken: 'fake-service-csrf-token',
@@ -126,9 +126,12 @@ it('并行查询选中的家，同时刷新返回同一个 Promise 也不增加�
   });
 
   const refresh = service.refresh(['gemini', 'deepseek']);
-  expect(service.refresh(['claude'])).toBe(refresh);
   await Promise.all([geminiStarted.promise, deepseekStarted.promise]);
-  expect(service.refresh()).toBe(refresh);
+  // Gemini、DeepSeek 还在等的时候，Claude 照样能查完
+  await service.refresh(['claude']);
+  expect(service.states()[0]?.lastAttemptAt).toBe(now);
+  // 全部再刷一次：在途的两家不重复发请求
+  const again = service.refresh();
   expect(raw).toHaveBeenCalledTimes(2);
 
   deepseek.resolve({ status: 200, text: balanceText });
@@ -146,10 +149,9 @@ it('并行查询选中的家，同时刷新返回同一个 Promise 也不增加�
       },
     }),
   });
-  await refresh;
+  await Promise.all([refresh, again]);
 
   const states = service.states();
-  expect(states[0]?.lastAttemptAt).toBeNull();
   expect(states[2]).toMatchObject({ reading: { fiveHour: { usedPercent: 50 }, week: { usedPercent: 25 } }, status: { ok: true } });
   expect(states[3]).toMatchObject({ reading: { amount: 9.25 }, status: { ok: true } });
   expect(raw).toHaveBeenCalledTimes(2);
@@ -188,4 +190,30 @@ it('mod 文件没写 seenAt 时用整数毫秒的修改时间（库里是整数�
   await service.refresh(['claude']);
   const seenAt = store.latestQuota('claude')?.seenAt;
   expect(Number.isInteger(seenAt)).toBe(true);
+});
+
+it('5 小时和一周分开比新旧：一个窗口这次只读到更旧的，沿用更新的那份（审查第 2 轮第 3 条）', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-service-'));
+  const store = memoryStore();
+  const service = new QuotaService(setupDeps(dir.path, store, vi.fn<RawRequest>()));
+  const file = (name: string, fiveUsed: number, fiveSeen: number, weekUsed: number, weekSeen: number) => writeFile(join(dir.path, name), JSON.stringify({
+    schema: 1,
+    windows: {
+      five_hour: { percentUsed: fiveUsed, resetsAt: resetTime, seenAt: new Date(fiveSeen).toISOString() },
+      seven_day: { percentUsed: weekUsed, resetsAt: resetTime, seenAt: new Date(weekSeen).toISOString() },
+    },
+  }));
+  // 第一次：最新的 5 小时是 73%（会话 b），周是 25%
+  await file('claude-a.json', 31, now - 60_000, 25, now - 60_000);
+  await file('claude-b.json', 73, now - 10_000, 25, now - 60_000);
+  await service.refresh(['claude']);
+  expect(service.states()[0]?.reading).toMatchObject({ fiveHour: { usedPercent: 73 } });
+
+  // 第二次：会话 b 的文件一时读不到（删掉），会话 a 的周额度更新了
+  const { rm } = await import('node:fs/promises');
+  await rm(join(dir.path, 'claude-b.json'));
+  await file('claude-a.json', 31, now - 60_000, 50, now - 5_000);
+  await service.refresh(['claude']);
+  expect(service.states()[0]?.reading).toMatchObject({ fiveHour: { usedPercent: 73 }, week: { usedPercent: 50 } });
+  expect(store.latestQuota('claude')).toMatchObject({ fiveHour: { usedPercent: 73 }, week: { usedPercent: 50 } });
 });

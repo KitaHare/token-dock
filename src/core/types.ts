@@ -56,6 +56,8 @@ export interface QuotaWindowReading {
   usedPercent: number;
   /** 重置时间，UTC 毫秒；不知道就是 null。 */
   resetsAt: number | null;
+  /** 这个窗口自己的读数时间（Claude 的两个窗口可能来自不同会话的文件）；没有就看整条读数的 seenAt。 */
+  seenAt?: number;
 }
 
 /** 某一家额度的一次读数。 */

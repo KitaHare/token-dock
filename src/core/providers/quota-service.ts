@@ -1,5 +1,5 @@
 import type { ProviderId } from '../../shared/contracts';
-import type { BalanceReading, QuotaReading, QuotaStore, SourceStatus } from '../types';
+import type { BalanceReading, QuotaReading, QuotaStore, QuotaWindowReading, SourceStatus } from '../types';
 import { readGeminiQuota, type GeminiDeps } from './antigravity';
 import { readClaudeQuota } from './claude-quota';
 import { readCodexQuota } from './codex-quota';
@@ -24,22 +24,31 @@ export interface ProviderState {
 }
 
 const PROVIDERS: readonly ProviderId[] = ['claude', 'codex', 'gemini', 'deepseek'];
+type WindowKey = 'fiveHour' | 'week';
+const WINDOW_KEYS: readonly WindowKey[] = ['fiveHour', 'week'];
 
 export class QuotaService {
   private readonly attempts = new Map<ProviderId, Omit<ProviderState, 'provider'>>();
-  private inFlight: Promise<void> | null = null;
+  /** 每家各自的在途查询：同一家正在查时不重复发请求，不同家互不等待（审查第 2 轮第 5 条）。 */
+  private readonly inFlight = new Map<ProviderId, Promise<void>>();
+  /** 本次运行里每家每个窗口最新的读数和读数时间（不倒退用，审查第 2 轮第 3 条）。 */
+  private readonly newestWindows = new Map<ProviderId, Partial<Record<WindowKey, { reading: QuotaWindowReading; seenAt: number }>>>();
 
   constructor(private readonly deps: QuotaServiceDeps) {}
 
   refresh(providers?: ProviderId[]): Promise<void> {
-    if (this.inFlight) return this.inFlight;
-
     const selected = new Set(providers ?? PROVIDERS);
-    this.inFlight = Promise.resolve().then(async () => {
-      const now = this.deps.now?.() ?? Date.now();
-      await Promise.all(PROVIDERS.filter((provider) => selected.has(provider)).map((provider) => this.update(provider, now)));
-    }).finally(() => { this.inFlight = null; });
-    return this.inFlight;
+    return Promise.all(PROVIDERS.filter((provider) => selected.has(provider)).map((provider) => this.refreshOne(provider))).then(() => undefined);
+  }
+
+  private refreshOne(provider: ProviderId): Promise<void> {
+    const pending = this.inFlight.get(provider);
+    if (pending) return pending;
+    const run = Promise.resolve()
+      .then(() => this.update(provider, this.deps.now?.() ?? Date.now()))
+      .finally(() => { this.inFlight.delete(provider); });
+    this.inFlight.set(provider, run);
+    return run;
   }
 
   states(): ProviderState[] {
@@ -79,18 +88,38 @@ export class QuotaService {
     let result: SourceResult<QuotaReading | BalanceReading>;
     try {
       result = await this.read(provider, now);
-      const { reading } = result;
+      const read = result.reading;
       // 最新的日志一时读不到、只读到更旧的时，不能让界面倒退到旧数字（审查第 1 轮第 5 条）：以库里最新的为准
-      const stored = reading ? this.latest(provider) : null;
-      if (reading && stored && stored.seenAt > reading.seenAt) {
+      const stored = read ? this.latest(provider) : null;
+      if (read && stored && stored.seenAt > read.seenAt) {
         result = { reading: stored, status: result.status };
-      } else if (reading?.provider === 'deepseek') this.deps.store.saveBalance(reading);
-      else if (reading) this.deps.store.saveQuota(reading);
+      } else if (read?.provider === 'deepseek') {
+        this.deps.store.saveBalance(read);
+      } else if (read) {
+        // 两个窗口分开比：某个窗口这次只读到更旧的，沿用本次运行里见过的更新的那份（审查第 2 轮第 3 条）
+        const merged = this.keepNewestWindows(read);
+        result = { reading: merged, status: result.status };
+        this.deps.store.saveQuota(merged);
+      }
     } catch {
       result = failed('bad-format');
     }
 
     this.attempts.set(provider, { ...result, lastAttemptAt: now });
+  }
+
+  private keepNewestWindows(reading: QuotaReading): QuotaReading {
+    const known = this.newestWindows.get(reading.provider) ?? {};
+    const out: QuotaReading = { ...reading };
+    for (const key of WINDOW_KEYS) {
+      const next = reading[key];
+      const seen = known[key];
+      const nextSeenAt = next?.seenAt ?? reading.seenAt;
+      if (next && (!seen || nextSeenAt >= seen.seenAt)) known[key] = { reading: next, seenAt: nextSeenAt };
+      else if (seen) out[key] = seen.reading;
+    }
+    this.newestWindows.set(reading.provider, known);
+    return out;
   }
 
   private read(provider: ProviderId, now: number): Promise<SourceResult<QuotaReading | BalanceReading>> {

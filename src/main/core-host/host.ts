@@ -46,7 +46,6 @@ export class CoreHost {
   private fastDone = false;
   private nextPoll = 0;
   private polling: Promise<void> | null = null;
-  private quotaChain: Promise<void> = Promise.resolve();
   private readonly lastQuota = new Map<ProviderId, number>();
   private lastEmitted = '';
   private lastProgressEmit = 0;
@@ -132,7 +131,9 @@ export class CoreHost {
   async tick(): Promise<void> {
     const now = this.now();
     const due = this.shownProviders().filter((id) => now - (this.lastQuota.get(id) ?? 0) >= this.intervalOf(id));
-    await Promise.all([now >= this.nextPoll ? this.poll() : Promise.resolve(), due.length > 0 ? this.refreshQuota(due) : Promise.resolve()]);
+    // 额度各自查完各自出数，这里不等它们
+    if (due.length > 0) void this.refreshQuota(due);
+    if (now >= this.nextPoll) await this.poll();
     this.computeMetrics();
     this.emit();
   }
@@ -160,11 +161,17 @@ export class CoreHost {
   }
 
   /** 排队执行：QuotaService 正在查时再调用会直接拿到上一次的结果，所以串起来。 */
+  /**
+   * 每家各自查、各自查完就出数：Gemini 逐个端口等超时，也不拖累 Claude 的下一轮和显示（审查第 2 轮第 5 条）。
+   * 同一家正在查时 QuotaService 不会重复发请求。
+   */
   private refreshQuota(ids: ProviderId[]): Promise<void> {
     const now = this.now();
     for (const id of ids) this.lastQuota.set(id, now);
-    this.quotaChain = this.quotaChain.then(() => this.deps.quota.refresh(ids)).catch((err: unknown) => this.deps.log(`查额度出错：${errorName(err)}`));
-    return this.quotaChain;
+    return Promise.all(ids.map((id) => this.deps.quota.refresh([id]).then(
+      () => this.emit(),
+      (err: unknown) => this.deps.log(`查额度出错：${errorName(err)}`),
+    ))).then(() => undefined);
   }
 
   private computeMetrics(): void {

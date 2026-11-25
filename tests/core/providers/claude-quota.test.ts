@@ -30,8 +30,8 @@ it('按各窗口的时间选择读数，包括本周期下调的已用百分比'
   await expect(readClaudeQuota(dir.path)).resolves.toEqual({
     reading: {
       provider: 'claude',
-      fiveHour: { usedPercent: 2.5, resetsAt: Date.parse(fiveHourReset) },
-      week: { usedPercent: 23, resetsAt: Date.parse(weekReset) },
+      fiveHour: { usedPercent: 2.5, resetsAt: Date.parse(fiveHourReset), seenAt: Date.parse('2026-11-25T03:52:02.907Z') },
+      week: { usedPercent: 23, resetsAt: Date.parse(weekReset), seenAt: Date.parse('2026-11-25T03:59:00.000Z') },
       plan: null,
       seenAt: Date.parse('2026-11-25T03:59:00.000Z'),
     },
@@ -56,7 +56,7 @@ it('旧文件的窗口缺少 seenAt 时用文件修改时间', async () => {
   await expect(readClaudeQuota(dir.path)).resolves.toEqual({
     reading: {
       provider: 'claude',
-      fiveHour: { usedPercent: 12, resetsAt: Date.parse(fiveHourReset) },
+      fiveHour: { usedPercent: 12, resetsAt: Date.parse(fiveHourReset), seenAt: mtime.getTime() },
       week: null,
       plan: null,
       seenAt: mtime.getTime(),

@@ -39,7 +39,10 @@ interface LogFile {
 const chunkSize = 1024 * 1024;
 const linesPerTransaction = 5000;
 const defaultHotWindowMs = 30 * 60 * 1000;
-const coldCheckIntervalMs = 60_000;
+/**
+ * 冷文件多久查一次大小。轮询本身最慢 15 秒一次，45 + 15 ≤ 60，保证停过的会话接着写后 60 秒内导入（审查第 2 轮第 2 条）。
+ */
+export const COLD_CHECK_INTERVAL_MS = 45_000;
 
 async function readDirectory(path: string): Promise<Dirent[]> {
   try {
@@ -164,7 +167,7 @@ export class IngestEngine {
         const hotSince = now - (this.options.hotWindowMs ?? defaultHotWindowMs);
         const cursors = new Map(this.options.store.listCursors().map((cursor) => [cursor.path, cursor]));
         const checkCold = pass === 'poll' && now >= this.nextColdCheckAt;
-        if (checkCold) this.nextColdCheckAt = now + coldCheckIntervalMs;
+        if (checkCold) this.nextColdCheckAt = now + COLD_CHECK_INTERVAL_MS;
 
         for (const file of files.values()) {
           const cursor = cursors.get(file.path);
@@ -175,7 +178,7 @@ export class IngestEngine {
             if (!cursor || hot || todayFile || cursor.lastEventTs === null || cursor.offset < cursor.size) {
               await this.processFile(file, pass, stats);
             } else if (checkCold) {
-              await this.processFile(file, pass, stats, cursor.size);
+              await this.processFile(file, pass, stats, { size: cursor.size, mtimeMs: cursor.mtimeMs });
             }
           } else if (hot || todayFile || file.dateFolder === yesterdayFolder || await this.modifiedSince(file.path, recentSince)) {
             if (await this.processFile(file, pass, stats)) completed.add(file.path);
@@ -197,13 +200,13 @@ export class IngestEngine {
     }
   }
 
-  private async processFile(file: LogFile, pass: Pass, stats: IngestStats, coldSize?: number): Promise<boolean> {
+  private async processFile(file: LogFile, pass: Pass, stats: IngestStats, cold?: { size: number; mtimeMs: number }): Promise<boolean> {
     // A background backfill may overlap a poll. A cursor has one writer at a time.
     for (let pending = this.inFlight.get(file.path); pending; pending = this.inFlight.get(file.path)) {
       if (pass === 'poll') return false;
       await pending;
     }
-    const reading = this.readFile(file, stats, coldSize).then(
+    const reading = this.readFile(file, stats, cold).then(
       () => true,
       () => {
         stats.badLines++;
@@ -216,12 +219,13 @@ export class IngestEngine {
     return reading;
   }
 
-  private async readFile(log: LogFile, stats: IngestStats, coldSize?: number): Promise<void> {
+  private async readFile(log: LogFile, stats: IngestStats, cold?: { size: number; mtimeMs: number }): Promise<void> {
     const { path, tool, parentSessionId } = log;
     const file = await fs.open(path, 'r');
     try {
       const { size, mtimeMs } = await file.stat();
-      if (size === coldSize) return;
+      // 冷检查：大小和修改时间都没变才跳过；等长改写时修改时间会变，往下按开头哈希判断要不要从头读
+      if (cold && size === cold.size && mtimeMs === cold.mtimeMs) return;
 
       const headHash = await hashHead(file, size);
       const { store } = this.options;

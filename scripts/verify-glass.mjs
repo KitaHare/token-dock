@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appDir = resolve(here, '..');
-const OUT = resolve(appDir, '../evidence/build-1');
+const OUT = resolve(appDir, process.env.VERIFY_OUT || '../evidence/build-1');
 mkdirSync(OUT, { recursive: true });
 const tmp = mkdtempSync(join(tmpdir(), 'tokendock-verify-'));
 // 背景窗口有一部分被小条盖着时，Chromium 会误判它被挡住、停止往屏幕上画（实测只剩白底），核对时关掉这个判断
@@ -99,18 +99,37 @@ async function shoot(region) {
   return { shot, p: pixels(shot), ref: pixels(ref.resize({ width: shot.getSize().width, height: shot.getSize().height })), toPx: (x, y) => ({ x: (x - region.x) * sf, y: (y - region.y) * sf }), sf };
 }
 
-/** 保存前核对：背景窗口的四个角（小条和卡都不在那儿）必须和背景自己的渲染一样。 */
+/**
+ * 保存前核对：小条和卡以外的整片背景都要和背景自己的渲染一样（审查第 2 轮第 7 条：只看四个角时，
+ * 中间被别的置顶窗口挡住也会放过）。按 24 像素的小块比平均颜色（逐点比会被文字的亚像素颜色干扰），
+ * 每隔 48 像素取一块。小条和卡四周留 80 像素不比：Windows 给圆角窗口画了一圈柔和的阴影。
+ * 两个指标一起看：平均颜色差 ≥ 70，或者块内明暗起伏（标准差）差 ≥ 12。饱和的渐变在截屏和背景自己的渲染两条路上
+ * 本来就有五十几个色阶的系统色差，但起伏不变；被别的窗口挡住时会带进边缘和纹理，起伏会变。有一块对不上就不存。
+ */
 function backdropOnTop(s, avoid) {
   const { width, height } = s.p;
-  const pts = [[6, 6], [width - 6, 6], [6, height - 6], [width - 6, height - 6]];
-  const free = pts.filter(([x, y]) => !avoid.some((r) => x >= r.x - 4 && x <= r.x + r.w + 4 && y >= r.y - 4 && y <= r.y + r.h + 4));
-  const d = free.map(([x, y]) => ({ at: [x, y], diff: diff(s.p.at(x, y), s.ref.at(x, y)) }));
-  return { ok: free.length >= 2 && d.every((v) => v.diff < 30), d };
+  const B = 24;
+  const M = 80;
+  const near = (x, y) => avoid.some((r) => x + B >= r.x - M && x <= r.x + r.w + M && y + B >= r.y - M && y <= r.y + r.h + M);
+  let blocks = 0;
+  const bad = [];
+  for (let y = 4; y + B <= height - 4; y += 48) {
+    for (let x = 4; x + B <= width - 4; x += 48) {
+      if (near(x, y)) continue;
+      blocks++;
+      const a = stats(s.p, { x, y, w: B, h: B });
+      const b = stats(s.ref, { x, y, w: B, h: B });
+      const d = diff(a.rgb, b.rgb);
+      const sd = Math.abs(a.sd - b.sd);
+      if (d >= 70 || sd >= 12) bad.push({ at: [x, y], 色差: Math.round(d), 起伏差: Math.round(sd) });
+    }
+  }
+  return { ok: blocks >= 8 && bad.length === 0, d: { 比了几块: blocks, 对不上: bad.slice(0, 5) } };
 }
 function save(s, name, avoid) {
   const { ok, d } = backdropOnTop(s, avoid);
   if (ok) writeFileSync(join(OUT, name), s.shot.toPNG());
-  check(`截图 ${name} 背景在最前面（没截到别的窗口）`, ok, { 保存: ok, 角: d });
+  check(`截图 ${name} 背景在最前面（没截到别的窗口）`, ok, { 保存: ok, ...d });
 }
 
 // ---------- TokenDock 的窗口 ----------
@@ -229,32 +248,41 @@ async function run() {
   check('圆环颜色不随透明度变', diff(ringByT[40], ringByT[100]) < 40, ringByT);
   hook.wm.updateSettings({ glassTransparency: 80 });
 
-  // 2b) 真的去拖设置里的滑块：拖动时小条实时变、不写盘；松手才保存；关掉再开还是这个值（审查第 1 轮第 16 条）
+  // 2b) 真的用鼠标操作设置里的滑块（审查第 1 轮第 16 条、第 2 轮第 8 条）：
+  //     按下时小条和悬停卡的底色都实时变、设置还没写；松开才保存；从设置文件重新读出来也是这个值；关掉再开还是这个值
   {
+    hook.wm.hoverEnter('claude', await anchor('claude'));
+    await waitFor(() => cardWin()?.isVisible(), 3000);
     hook.wm.openSettings();
     const sw = await waitFor(() => viewWin('settings')?.isVisible() && viewWin('settings'), 5000);
-    const drag = (value, finish) => js(sw, `(() => {
-      const el = document.getElementById('glass');
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '${value}');
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      if (${finish}) el.dispatchEvent(new Event('change', { bubbles: true }));
-      return document.querySelector('output').textContent;
-    })()`);
-    const shown = await drag(45, false);
     await sleep(300);
-    const tintDuring = Number(await js(dockWin(), 'getComputedStyle(document.documentElement).getPropertyValue("--tint")'));
-    const savedDuring = hook.store.get().glassTransparency;
-    check('拖滑块时小条实时变（叠色 0.55）、还没写进设置', shown === '45%' && Math.abs(tintDuring - 0.55) < 0.001 && savedDuring === 80, { 显示: shown, 叠色: tintDuring, 设置: savedDuring });
-    await drag(45, true);
+    const geo = await js(sw, `(() => { const r = document.getElementById('glass').getBoundingClientRect(); return { x: r.left, y: r.top + r.height / 2, w: r.width }; })()`);
+    // 点在滑槽 45% 那个位置（两头各留 8 像素给滑块本身）
+    const x = Math.round(geo.x + 8 + ((45 - 40) / 60) * (geo.w - 16));
+    const y = Math.round(geo.y);
+    const tintOf = (w) => js(w, 'getComputedStyle(document.documentElement).getPropertyValue("--tint")').then(Number);
+    sw.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
     await sleep(400);
-    check('松手后保存成 45%', hook.store.get().glassTransparency === 45, { 设置: hook.store.get().glassTransparency });
+    const shown = await js(sw, 'document.querySelector("output").textContent');
+    const v = Number(shown.replace('%', ''));
+    const [dockTint, cardTint] = [await tintOf(dockWin()), await tintOf(cardWin())];
+    const want = (100 - v) / 100;
+    check('按住滑块时小条和悬停卡的底色都实时变、还没写进设置', v !== 80 && Math.abs(dockTint - want) < 0.001 && Math.abs(cardTint - want) < 0.001 && hook.store.get().glassTransparency === 80,
+      { 显示: shown, 小条叠色: dockTint, 悬停卡叠色: cardTint, 设置: hook.store.get().glassTransparency });
+    sw.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+    await sleep(400);
+    check(`松开后保存成 ${v}%`, hook.store.get().glassTransparency === v, { 设置: hook.store.get().glassTransparency });
     hook.wm.closeSettings();
-    await sleep(400);
+    await sleep(500);
+    const { readFileSync } = await import('node:fs');
+    const onDisk = JSON.parse(readFileSync(join(process.env.TOKENDOCK_DATA_DIR, 'settings.json'), 'utf8')).glassTransparency;
+    check(`关掉设置后设置文件里是 ${v}%`, onDisk === v, { 文件: onDisk });
     hook.wm.openSettings();
     const sw2 = await waitFor(() => viewWin('settings')?.isVisible() && viewWin('settings'), 5000);
     const reopened = await js(sw2, 'document.getElementById("glass").value');
-    check('关掉设置再打开，滑块还是 45%', reopened === '45', { 滑块: reopened });
+    check(`关掉设置再打开，滑块还是 ${v}%`, Number(reopened) === v, { 滑块: reopened });
     hook.wm.closeSettings();
+    hook.wm.unpin();
     hook.wm.updateSettings({ glassTransparency: 80 });
     await sleep(300);
   }
@@ -389,6 +417,24 @@ async function run() {
   await sleep(800);
   const restored = screen.getPrimaryDisplay();
   check('换回「一直在最上面」后工作区还给系统', restored.workArea.width === wa.width, { before: wa, after: restored.workArea });
+
+  // 防误截自检：故意在背景中间放一个别的窗口（带字的白底小窗、一块纯色小窗），核对必须判「不通过」（审查第 2 轮第 7 条）
+  for (const kind of ['doc', 'flat']) {
+    await showBackdrop('wall', rightRegion);
+    const occ = new BrowserWindow({ x: rightRegion.x + 30, y: rightRegion.y + 260, width: 180, height: 130, show: false, frame: false, skipTaskbar: true, focusable: false, alwaysOnTop: true, backgroundColor: '#2d6a4f' });
+    if (kind === 'doc') await occ.loadFile(join(tmp, 'backdrop-doc.html'));
+    occ.showInactive();
+    await sleep(300);
+    backdrop.moveTop();
+    occ.moveTop();
+    await sleep(400);
+    const shot = await captureScreen(rightRegion);
+    const ref = await backdrop.webContents.capturePage({ x: rightRegion.x - backdropBounds.x, y: rightRegion.y - backdropBounds.y, width: rightRegion.width, height: rightRegion.height });
+    const s2 = { shot, p: pixels(shot), ref: pixels(ref.resize({ width: shot.getSize().width, height: shot.getSize().height })), toPx: (x, y) => ({ x: (x - rightRegion.x) * screen.getPrimaryDisplay().scaleFactor, y: (y - rightRegion.y) * screen.getPrimaryDisplay().scaleFactor }), sf: screen.getPrimaryDisplay().scaleFactor };
+    const { ok } = backdropOnTop(s2, [pxRect(s2, dockWin().getBounds())]);
+    check(`防误截能发现背景中间被挡住（${kind === 'doc' ? '带字的白底小窗' : '纯色小窗'}）`, !ok, { 判为: ok ? '没挡住（错）' : '被挡住（对）' });
+    occ.destroy();
+  }
 
   finish();
 }

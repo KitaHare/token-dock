@@ -133,7 +133,8 @@ describe('数据核心调度', () => {
     await host.start();
     host.stop();
     expect(ingest.runFastPass).toHaveBeenCalledOnce();
-    expect(quotaSvc.refresh).toHaveBeenCalledWith(['claude', 'codex', 'gemini', 'deepseek']);
+    // 每家各自查（审查第 2 轮第 5 条）
+    for (const id of ['claude', 'codex', 'gemini', 'deepseek']) expect(quotaSvc.refresh).toHaveBeenCalledWith([id]);
     await vi.waitFor(() => expect(ingest.runBackfill).toHaveBeenCalledOnce());
     const keys = new Set(emitted.map((s) => JSON.stringify({ ...(s as object), generatedAt: '' })));
     expect(keys.size).toBe(emitted.length);
@@ -179,5 +180,36 @@ describe('审查第 1 轮跟进', () => {
     release();
     await started;
     host.stop();
+  });
+});
+
+describe('审查第 2 轮跟进', () => {
+  it('Gemini 一直卡着时，Claude 照样查完出数，下一轮也照样查（第 5 条）', async () => {
+    let clock = now;
+    const st = states();
+    const pendingGemini = new Promise<void>(() => {});
+    const quotaSvc = {
+      refresh: vi.fn((ids: string[]) => {
+        if (ids[0] === 'gemini') return pendingGemini;
+        const i = st.findIndex((x) => x.provider === ids[0]);
+        st[i] = { ...st[i]!, lastAttemptAt: clock };
+        return Promise.resolve();
+      }),
+      states: vi.fn(() => st),
+    };
+    const ingest = { runFastPass: vi.fn(async () => ({})), runBackfill: vi.fn(async () => ({})), pollActive: vi.fn(async () => ({})) };
+    const store = { sumByTool: vi.fn(() => ({ claude: { total: 1 }, codex: { total: 0 }, antigravity: { total: 0 } })), sessionsActiveSince: vi.fn(() => []), outputBetween: vi.fn(() => 0) };
+    const emitted: Array<{ generatedAt: string }> = [];
+    const host = new CoreHost({ store: store as never, ingest, quota: quotaSvc as never, emit: (s) => emitted.push(s), log: () => {}, now: () => clock }, DEFAULT_SETTINGS);
+    void host.start();
+    await vi.waitFor(() => expect(ingest.runBackfill).toHaveBeenCalled());
+    host.stop();
+    const claudeCalls = () => quotaSvc.refresh.mock.calls.filter(([ids]) => ids[0] === 'claude').length;
+    expect(claudeCalls()).toBe(1);
+
+    clock += 16_000;
+    await host.tick();
+    expect(claudeCalls()).toBe(2);
+    expect(st[0]?.lastAttemptAt).toBe(clock);
   });
 });

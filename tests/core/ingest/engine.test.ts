@@ -1,9 +1,9 @@
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getDockMetrics } from '../../../src/core/analytics/dock-metrics';
-import { IngestEngine, type IngestRoots } from '../../../src/core/ingest/engine';
+import { COLD_CHECK_INTERVAL_MS, IngestEngine, type IngestRoots } from '../../../src/core/ingest/engine';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import {
   claudeReply, codexCount, codexMeta, codexRecord, codexTurn, jsonl, makeTempDirectory, privateValues,
@@ -369,11 +369,11 @@ describe('IngestEngine', () => {
     utimesSync(claude, staleMtime, staleMtime);
     utimesSync(codex, staleMtime, staleMtime);
 
-    clock = now + 59_999;
+    clock = now + COLD_CHECK_INTERVAL_MS - 1;
     await engine.pollActive();
     expect(metrics()).toMatchObject({ todayTokens: 35, activeSessions: { total: 0 }, tokensPerSecond: 0 });
 
-    clock = now + 60_000;
+    clock = now + COLD_CHECK_INTERVAL_MS;
     await engine.pollActive();
     expect(metrics()).toMatchObject({ todayTokens: 185, activeSessions: { total: 2 }, tokensPerSecond: 2 });
     expect(store.sessionsActiveSince(now)).toEqual(expect.arrayContaining([
@@ -401,6 +401,28 @@ describe('IngestEngine', () => {
     expect(store.sessionsActiveSince(now)).toEqual([
       expect.objectContaining({ sessionId: 'idle-rewritten', lastTs: rewrittenTs }),
     ]);
+  });
+
+  it('冷文件被等长的新内容改写（修改时间变了）时，冷检查也能导入（审查第 2 轮第 2 条）', async () => {
+    let clock = now;
+    engine = createEngine(store, () => clock);
+    const path = claudeFile('idle-same-size');
+    writeLog(path, jsonl(claudeReply(now - 31 * 60_000, 'idle-same-size', 'msg-before')), staleMtime);
+    await engine.pollActive();
+    const before = statSync(path).size;
+
+    const rewrittenTs = now - 31 * 60_000 + 1000;
+    writeLog(path, jsonl(claudeReply(rewrittenTs, 'idle-same-size', 'msg-after1')), new Date(+staleMtime + 5_000));
+    expect(statSync(path).size).toBe(before);
+    clock = now + COLD_CHECK_INTERVAL_MS;
+    await engine.pollActive();
+
+    expect(store.sumByTool(0, clock).claude).toMatchObject({ events: 2 });
+  });
+
+  it('冷检查间隔加上最慢的轮询节拍不超过 60 秒', async () => {
+    const { POLL_IDLE_MS } = await import('../../../src/main/core-host/host');
+    expect(COLD_CHECK_INTERVAL_MS + POLL_IDLE_MS).toBeLessThanOrEqual(60_000);
   });
 
   it('快扫选近两天和热文件，回填其余历史后与全量导入一致', async () => {

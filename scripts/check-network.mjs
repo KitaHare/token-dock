@@ -90,10 +90,19 @@ function* violations(source) {
   }
 }
 
+// .tsx 里的 JSX 文案可能有英文撇号（Don't），上面的分词会把它当成字符串开头、吞掉后面的代码（审查第 2 轮第 9 条）。
+// 所以 .tsx 再按原文扫一遍（不分字符串和注释）：界面代码里本来就不该出现这些写法，宁可多报。
+const rawForbidden = /\bfetch\s*\(|\bnet\s*\.\s*(?:fetch|request)\b|\bhttps?\s*\.\s*request\b|\bnew\s+WebSocket\b|\bXMLHttpRequest\b|\bEventSource\b|['"`](?:node:)?(?:https?|net)['"`]/g;
+function* rawViolations(source) {
+  for (const match of source.matchAll(rawForbidden)) yield match.index;
+}
+
 let passed = true;
 for (const file of sourceFiles(sourceRoot)) {
   const source = readFileSync(file, 'utf8');
-  for (const index of violations(source)) {
+  const found = new Set(violations(source));
+  if (file.endsWith('.tsx')) for (const index of rawViolations(source)) found.add(index);
+  for (const index of [...found].sort((a, b) => a - b)) {
     const line = source.slice(0, index).split(/\r\n|[\r\n\u2028\u2029]/).length;
     console.error(relative(process.cwd(), file).split(sep).join('/') + ':' + line + ' 发现白名单入口外的联网代码');
     passed = false;

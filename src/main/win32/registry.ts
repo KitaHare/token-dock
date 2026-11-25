@@ -1,6 +1,6 @@
 // 读注册表（只读）：系统透明效果开关、环境变量里的 DEEPSEEK_API_KEY。
 // Key 只在内存里用一下，不缓存、不写日志、不落盘（C-002）。
-import { pickDeepSeekKey, type RegistryRead } from '../deepseek-key';
+import { noteDeepSeekKeyOrigin, pickDeepSeekKey, type RegistryRead } from '../deepseek-key';
 import { win32 } from './ffi';
 
 // HKEY 是句柄，(LONG)0x80000001 在 64 位上符号扩展成负数
@@ -52,6 +52,11 @@ export function isTransparencyEnabled(): boolean {
  */
 export function readDeepSeekKey(): string | null {
   return pickDeepSeekKey(readRegistryKey, process.env['DEEPSEEK_API_KEY']);
+}
+
+/** 数据核心进程启动时调一次：记下进程环境里的 Key 是不是另外注入的（不保存 Key 本身）。 */
+export function primeDeepSeekKeyOrigin(): void {
+  noteDeepSeekKeyOrigin(readRegistryKey, process.env['DEEPSEEK_API_KEY']);
 }
 
 function readRegistryKey(): RegistryRead {
