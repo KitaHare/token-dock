@@ -2,8 +2,8 @@
 // 纯函数：不碰文件、不碰 Electron，方便测试。
 import type { DockMetrics } from '../../core/analytics/dock-metrics';
 import type { ProviderState } from '../../core/providers/quota-service';
-import type { BalanceReading, QuotaReading, QuotaWindowReading } from '../../core/types';
-import type { CardStatus, DockSnapshot, ProviderCard, ProviderId, ProviderIssue, QuotaWindow, Settings } from '../../shared/contracts';
+import type { BalanceReading, QuotaProvider, QuotaReading, QuotaWindowReading, ResetCreditsReading } from '../../core/types';
+import type { ActiveSession, CardStatus, DockSnapshot, ProviderCard, ProviderId, ProviderIssue, QuotaWindow, ResetCredits, Settings } from '../../shared/contracts';
 
 /** 超过 30 分钟没更新就算旧数据（Claude Code / Codex 最近没在用）。 */
 export const STALE_MS = 30 * 60_000;
@@ -35,6 +35,17 @@ export interface SnapshotInput {
   /** 近两天的日志还没读完时为 null。 */
   metrics: DockMetrics | null;
   backfillPercent: number | null;
+  /** 第二期：运行中的会话（R-012），只有 claude、codex。 */
+  sessions?: Partial<Record<'claude' | 'codex', { total: number; list: ActiveSession[] }>>;
+  /** 第二期：重置卡（R-021），没有来源或从没读到过的家是 null。 */
+  resets?: Partial<Record<QuotaProvider, ResetCreditsReading | null>>;
+  /** 第二期：Gemini 的 token 算没算进统计（Q-001 退路时 false）。 */
+  geminiIncluded?: boolean;
+}
+
+function resetCredits(r: ResetCreditsReading | null | undefined): ResetCredits | null {
+  if (!r) return null;
+  return { count: r.count, expiresAt: r.expiresAt.map((ms) => new Date(ms).toISOString()), seenAt: new Date(r.seenAt).toISOString() };
 }
 
 const iso = (ms: number | null | undefined): string | null => (ms === null || ms === undefined ? null : new Date(ms).toISOString());
@@ -125,15 +136,17 @@ function deepseekVerdict(state: ProviderState | undefined, reading: BalanceReadi
 export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {
   const { now, metrics } = input;
   const state = input.states.find((s) => s.provider === id);
-  const tool = id === 'claude' || id === 'codex' ? id : null;
+  // 第二期：Gemini 的 token 从 Antigravity 导入（R-020）；Q-001 退路时不算
+  const tool = id === 'claude' || id === 'codex' ? id : id === 'gemini' && input.geminiIncluded !== false ? 'antigravity' : null;
+  const sess = id === 'claude' || id === 'codex' ? input.sessions?.[id] : undefined;
   const base = {
     id,
     displayName: DISPLAY_NAMES[id],
-    today: { tokens: tool && metrics ? metrics.todayByTool[tool] : null, costUsd: null },
-    month: { tokens: tool && metrics ? metrics.monthByTool[tool] : null, costUsd: null },
-    activeSessions: tool && metrics ? metrics.activeSessions.byTool[tool] : 0,
-    sessions: [],
-    resets: null,
+    today: { tokens: tool && metrics ? metrics.todayByTool[tool] : null, costUsd: tool && metrics ? metrics.todayCostByTool[tool] : null },
+    month: { tokens: tool && metrics ? metrics.monthByTool[tool] : null, costUsd: tool && metrics ? metrics.monthCostByTool[tool] : null },
+    activeSessions: sess ? sess.total : tool && metrics ? metrics.activeSessions.byTool[tool] : 0,
+    sessions: sess ? sess.list : [],
+    resets: id === 'deepseek' ? null : resetCredits(input.resets?.[id]),
   };
 
   if (id === 'deepseek') {
@@ -167,7 +180,8 @@ export function buildSnapshot(input: SnapshotInput): DockSnapshot {
   return {
     generatedAt: new Date(input.now).toISOString(),
     todayTokens: metrics ? metrics.todayTokens : null,
-    todayCostUsd: null,
+    todayCostUsd: metrics ? metrics.todayCost.usd : null,
+    geminiIncluded: input.geminiIncluded !== false,
     runningSessions: metrics ? metrics.activeSessions.total : null,
     tokensPerSecond: metrics ? metrics.tokensPerSecond : null,
     backfill: input.backfillPercent === null ? null : { percent: Math.max(0, Math.min(100, Math.round(input.backfillPercent))) },

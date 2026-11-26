@@ -5,13 +5,17 @@ export type RawRequest = (req: {
   headers: Record<string, string>;
   body?: string;
   timeoutMs: number;
+  /** 响应体字节上限，传输层默认 1 MiB。 */
+  maxBytes?: number;
 }) => Promise<{ status: number; text: string }>;
 
 export interface GuardedHttp {
   request(req: Parameters<RawRequest>[0], expectedHost: string): Promise<{ status: number; text: string }>;
 }
 
-export const ALLOWED_HOSTS: readonly string[] = Object.freeze(['api.deepseek.com', '127.0.0.1']);
+const LITELLM_HOST = 'raw.githubusercontent.com';
+export const LITELLM_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
+export const ALLOWED_HOSTS: readonly string[] = Object.freeze(['api.deepseek.com', '127.0.0.1', LITELLM_HOST]);
 
 export class NetError extends Error {
   constructor(readonly code: 'network' | 'http-error' | 'blocked', message: string) {
@@ -20,8 +24,9 @@ export class NetError extends Error {
   }
 }
 
-function isAllowedUrl(url: string, expectedHost: string): boolean {
+function isAllowedRequest({ url, method }: Parameters<RawRequest>[0], expectedHost: string): boolean {
   if (!ALLOWED_HOSTS.includes(expectedHost)) return false;
+  if (expectedHost === LITELLM_HOST) return method === 'GET' && url === LITELLM_URL;
 
   const loopback = expectedHost === '127.0.0.1';
   const scheme = loopback ? 'http' : 'https';
@@ -41,7 +46,7 @@ function isAllowedUrl(url: string, expectedHost: string): boolean {
 export function createGuardedHttp(raw: RawRequest): GuardedHttp {
   return {
     async request(req, expectedHost) {
-      if (!isAllowedUrl(req.url, expectedHost)) {
+      if (!isAllowedRequest(req, expectedHost)) {
         throw new NetError('blocked', '请求地址不在联网白名单内');
       }
 

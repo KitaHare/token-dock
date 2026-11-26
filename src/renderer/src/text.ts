@@ -1,7 +1,7 @@
 // 界面上的文字（设计稿 draft-5 的写法）。纯函数，单元测试覆盖。
-import type { DeepSeekInterval, GlassFallbackReason, ProviderCard, ProviderId, QuotaWindow } from '@shared/contracts';
-import { formatMoney, formatPercent, formatTokens } from '@shared/format';
-import { resetText, updatedText } from '@shared/time-text';
+import type { ActiveSession, DeepSeekInterval, GlassFallbackReason, ProviderCard, ProviderId, QuotaWindow } from '@shared/contracts';
+import { formatMoney, formatPercent, formatRemaining, formatTokens, formatUsd } from '@shared/format';
+import { agoText, resetText, updatedText } from '@shared/time-text';
 
 export const NAMES: Record<ProviderId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek' };
 export const SETTING_NAMES: Record<ProviderId, string> = {
@@ -78,6 +78,25 @@ export function srText(card: ProviderCard, now: number, interval: DeepSeekInterv
   const plan = card.plan ? `${card.plan} 套餐；` : '';
   const five = `5 小时剩 ${pct(card.fiveHour)}${card.fiveHour?.isReset ? '（已重置）' : ''}，${resetLine(card, 'fiveHour', now)}`;
   const week = `一周剩 ${pct(card.week)}${card.week?.isReset ? '（已重置）' : ''}，${resetLine(card, 'week', now)}`;
-  const totals = card.today.tokens === null ? '' : `今日 ${formatTokens(card.today.tokens)} token，本月 ${formatTokens(card.month.tokens ?? 0)} token；`;
-  return `${plan}${five}；${week}；${totals}${updated}。${notice}`;
+  const cost = (v: number | null) => (v === null ? '' : `（约 ${formatUsd(v)}）`);
+  const totals = card.today.tokens === null ? '' : `今日 ${formatTokens(card.today.tokens)} token${cost(card.today.costUsd)}，本月 ${formatTokens(card.month.tokens ?? 0)} token${cost(card.month.costUsd)}；`;
+  const r = card.resets;
+  const left = r ? r.expiresAt.map((e) => Date.parse(e) - now).filter((ms) => ms > 0) : [];
+  const resets = r ? `reset ${r.count}${left.length ? `（分别还有 ${left.map(formatRemaining).join('、')} 过期）` : ''}；` : '';
+  const sess = card.sessions.length ? `运行中的会话 ${card.activeSessions} 个；` : '';
+  return `${plan}${five}；${week}；${totals}${resets}${sess}${updated}。${notice}`;
+}
+
+/** 会话标题；没有标题写「未命名会话（19:42 开始）」（设计稿 7 审稿第 10 条）。 */
+export function sessionTitle(s: ActiveSession): string {
+  if (s.title) return s.title;
+  const d = new Date(s.startedAt);
+  return `未命名会话（${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} 开始）`;
+}
+
+/** 会话第二行：最后活动、子代理在前，模型名放最后（太长只截模型名）：「刚刚 · 3 子代理 · gpt-6.2-sol +1 模型」。 */
+export function sessionMeta(s: ActiveSession, now: number): string {
+  const sub = s.subagents ? ` · ${s.subagents} 子代理` : '';
+  const models = s.modelsCount > 1 ? `${s.primaryModel} +${s.modelsCount - 1} 模型` : s.primaryModel;
+  return `${agoText(Date.parse(s.lastActiveAt), now)}${sub} · ${models}`;
 }

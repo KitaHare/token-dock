@@ -1,9 +1,13 @@
 // 数据核心进程里的调度：先导近两天的日志和读额度（小条马上出数），再在后台补历史；之后定时轮询。
+// 第二期：价格表（启动读缓存、到点下载）、Antigravity 导入（30 秒）、Codex 标题、重置卡（每小时）、仪表盘和价格页的查询。
 // 不 import electron，依赖全部注入，方便测试。
 import { getDockMetrics, type DockMetrics } from '../../core/analytics/dock-metrics';
 import type { QuotaService } from '../../core/providers/quota-service';
+import type { ResetCreditService } from '../../core/providers/reset-credits';
 import type { UsageStore } from '../../core/storage/usage-store';
-import type { DockSnapshot, ProviderId, Settings } from '../../shared/contracts';
+import type { PriceRates, PricingLookup, QuotaProvider, ResetCreditsReading, Tool } from '../../core/types';
+import type { ActiveSession, DockSnapshot, ModelPriceRow, OverviewData, PricingState, ProviderId, Settings, TrendsData, TrendsQuery } from '../../shared/contracts';
+import type { CoreQuery, CoreQueryResult } from './protocol';
 import { buildSnapshot } from './snapshot';
 
 export interface Ingest {
@@ -14,6 +18,22 @@ export interface Ingest {
   nextColdCheckAt?(): number;
 }
 
+/** 第二期的价格服务（派活单 04 的 PricingService）。 */
+export interface Pricing extends PricingLookup {
+  load(): Promise<void>;
+  syncIfDue(force?: boolean): Promise<{ changed: boolean }>;
+  setOverride(model: string, rates: PriceRates | null): void;
+  state(used: { tool: Tool; model: string; tokens: number }[]): PricingState;
+}
+
+/** 第二期的统计（派活单 06），已经绑好用量库和价格。 */
+export interface Analytics {
+  overview(): OverviewData;
+  trends(query: TrendsQuery): TrendsData;
+  usedModels(): { tool: Tool; model: string; tokens: number }[];
+  sessions(tool: 'claude' | 'codex', now: number): { total: number; list: ActiveSession[] };
+}
+
 export interface HostDeps {
   store: Pick<UsageStore, 'sumByTool' | 'sessionsActiveSince' | 'outputBetween'>;
   ingest: Ingest;
@@ -21,7 +41,20 @@ export interface HostDeps {
   emit: (s: DockSnapshot) => void;
   log: (line: string) => void;
   now?: () => number;
+  // ---- 第二期，都可以不给（一期的测试照旧） ----
+  pricing?: Pricing;
+  analytics?: Analytics;
+  antigravity?: { poll(): Promise<unknown> };
+  codexTitles?: { sync(): Promise<number> };
+  resets?: Pick<ResetCreditService, 'tick' | 'latest'>;
+  /** 价格表或手填单价变了（主进程转告仪表盘、设置重查）。 */
+  pricingChanged?: () => void;
+  /** Q-001 退路的开关；实测 A 通过，默认计入。 */
+  geminiIncluded?: boolean;
 }
+
+/** Antigravity 导入、Codex 标题多久读一次。 */
+export const ANTIGRAVITY_EVERY_MS = 30_000;
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -52,6 +85,9 @@ export class CoreHost {
   private lastEmitted = '';
   private lastProgressEmit = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private lastAntigravity = 0;
+  private sideReads: Promise<void> | null = null;
+  private sessions: Partial<Record<'claude' | 'codex', { total: number; list: ActiveSession[] }>> = {};
 
   constructor(private readonly deps: HostDeps, private settings: Settings) {}
 
@@ -65,6 +101,15 @@ export class CoreHost {
    */
   async start(): Promise<void> {
     this.emit();
+    // 价格表先读缓存（或内置兜底），小条一出数就带费用；下载在后台，到点才下
+    if (this.deps.pricing) {
+      try {
+        await this.deps.pricing.load();
+      } catch (err) {
+        this.deps.log(`读价格表出错：${errorName(err)}`);
+      }
+      void this.syncPricing(false);
+    }
     const t0 = this.now();
     const quota = this.refreshQuota(this.shownProviders()).then(() => this.emit());
     void this.refreshPlans();
@@ -79,6 +124,7 @@ export class CoreHost {
       this.fastDone = true;
       this.computeMetrics();
       this.emit();
+      void this.readSideSources();
       this.timer ??= setInterval(() => void this.tick(), TICK_MS);
       this.backfillDone = this.backfill();
     });
@@ -124,7 +170,8 @@ export class CoreHost {
 
   /** 立即刷新：读新日志 + 查所有显示的家（含 DeepSeek）。ok=false 表示有的这次没读到。 */
   async refreshNow(): Promise<boolean> {
-    await Promise.all([this.poll(), this.refreshQuota(this.shownProviders())]);
+    await Promise.all([this.poll(), this.refreshQuota(this.shownProviders()), this.readSideSources(), this.deps.resets?.tick(true)]);
+    this.computeMetrics();
     this.emit();
     const shown = new Set(this.shownProviders());
     return this.deps.quota.states().filter((s) => shown.has(s.provider)).every((s) => s.status.ok);
@@ -138,9 +185,65 @@ export class CoreHost {
     if (due.length > 0) void this.refreshQuota(due);
     void this.refreshPlans();
     const coldDue = this.deps.ingest.nextColdCheckAt?.() ?? Infinity;
+    if (now - this.lastAntigravity >= ANTIGRAVITY_EVERY_MS) void this.readSideSources().then(() => { this.computeMetrics(); this.emit(); });
+    void this.syncPricing(false);
+    if (this.deps.resets) void this.deps.resets.tick().then((changed) => { if (changed) this.emit(); });
     if (now >= this.nextPoll || now >= coldDue) await this.poll();
     this.computeMetrics();
     this.emit();
+  }
+
+  /** Antigravity 的 Gemini token（R-020）和 Codex 的会话标题：30 秒一次，点刷新也读；同一时间只跑一份。 */
+  private readSideSources(): Promise<void> {
+    if (!this.fastDone) return Promise.resolve();
+    if (!this.deps.antigravity && !this.deps.codexTitles) return Promise.resolve();
+    this.lastAntigravity = this.now();
+    this.sideReads ??= Promise.all([
+      this.deps.antigravity?.poll().catch((err: unknown) => this.deps.log(`读 Antigravity 用量出错：${errorName(err)}`)),
+      this.deps.codexTitles?.sync().catch((err: unknown) => this.deps.log(`读 Codex 标题出错：${errorName(err)}`)),
+    ]).then(() => undefined).finally(() => { this.sideReads = null; });
+    return this.sideReads;
+  }
+
+  /** 价格表到点就下载（R-011）；换了新表：重算费用、出数、通知仪表盘和设置。 */
+  private async syncPricing(force: boolean): Promise<void> {
+    const pricing = this.deps.pricing;
+    if (!pricing) return;
+    try {
+      const { changed } = await pricing.syncIfDue(force);
+      if (changed) {
+        this.deps.log('价格表已更新');
+        this.computeMetrics();
+        this.emit();
+        this.deps.pricingChanged?.();
+      }
+    } catch (err) {
+      this.deps.log(`更新价格表出错：${errorName(err)}`);
+    }
+  }
+
+  /** 仪表盘、价格页的查询（第二期）。没有对应的服务就报错，主进程那边会显示「暂时读不到统计数据」。 */
+  async query(q: CoreQuery): Promise<CoreQueryResult> {
+    const { analytics, pricing } = this.deps;
+    if (!analytics || !pricing) throw new Error('统计服务没准备好');
+    switch (q.kind) {
+      case 'overview':
+        return analytics.overview();
+      case 'trends':
+        return analytics.trends(q.query);
+      case 'pricing':
+        return pricing.state(analytics.usedModels());
+      case 'syncPricing':
+        await this.syncPricing(true);
+        return pricing.state(analytics.usedModels());
+      case 'setOverride': {
+        pricing.setOverride(q.model, perToken(q.per1M));
+        this.computeMetrics();
+        this.emit();
+        this.deps.pricingChanged?.();
+        return pricing.state(analytics.usedModels());
+      }
+    }
   }
 
   private intervalOf(id: ProviderId): number {
@@ -197,7 +300,12 @@ export class CoreHost {
     if (!this.fastDone) return;
     const now = this.now();
     try {
-      this.metrics = getDockMetrics(this.deps.store as UsageStore, { now, todayStart: dayStart(now), monthStart: monthStart(now) });
+      this.metrics = getDockMetrics(this.deps.store as UsageStore, { now, todayStart: dayStart(now), monthStart: monthStart(now) }, {
+        pricing: this.deps.pricing ?? null,
+        geminiIncluded: this.deps.geminiIncluded !== false,
+      });
+      const { analytics } = this.deps;
+      if (analytics) this.sessions = { claude: analytics.sessions('claude', now), codex: analytics.sessions('codex', now) };
     } catch (err) {
       this.deps.log(`统计出错：${errorName(err)}`);
     }
@@ -210,7 +318,16 @@ export class CoreHost {
       states: this.deps.quota.states(),
       metrics: this.metrics,
       backfillPercent: this.backfillPercent,
+      sessions: this.sessions,
+      resets: this.resetReadings(),
+      geminiIncluded: this.deps.geminiIncluded !== false,
     });
+  }
+
+  private resetReadings(): Partial<Record<QuotaProvider, ResetCreditsReading | null>> {
+    const r = this.deps.resets;
+    if (!r) return {};
+    return { claude: r.latest('claude'), codex: r.latest('codex'), gemini: r.latest('gemini') };
   }
 
   private emit(): void {
@@ -220,6 +337,13 @@ export class CoreHost {
     this.lastEmitted = key;
     this.deps.emit(s);
   }
+}
+
+/** 界面上的单价是「美元 / 百万 token」，库里存「美元 / token」。 */
+function perToken(per1M: ModelPriceRow['per1M']): PriceRates | null {
+  if (!per1M) return null;
+  const t = (v: number | null) => (v === null ? null : v / 1_000_000);
+  return { input: per1M.input / 1_000_000, output: per1M.output / 1_000_000, cacheRead: t(per1M.cacheRead), cacheWrite: t(per1M.cacheWrite), cacheWrite1h: t(per1M.cacheWrite1h) };
 }
 
 /** 日志里只记错误的类型，不记内容（内容可能带路径、令牌）。 */

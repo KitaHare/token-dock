@@ -1,5 +1,5 @@
 // 主进程和数据核心进程（utilityProcess）之间的消息。
-import type { DockSnapshot, Settings } from '../../shared/contracts';
+import type { DockSnapshot, ModelPriceRow, OverviewData, PricingState, Settings, TrendsData, TrendsQuery } from '../../shared/contracts';
 
 export interface CorePaths {
   db: string;
@@ -10,15 +10,35 @@ export interface CorePaths {
   /** `~/.claude.json`，只从里面取套餐（第 03 轮 C-008）。 */
   claudeConfigFile: string;
   antigravityHubDir: string;
+  /** 第二期：Antigravity 的对话库目录（~/.gemini/antigravity/conversations）。 */
+  antigravityConversations: string;
+  /** 第二期：价格表缓存（~/.token-dock/pricing-cache.json）。 */
+  pricingCache: string;
+  /** 第二期：Codex 的会话标题（~/.codex/session_index.jsonl）。 */
+  codexSessionIndex: string;
 }
+
+/** 仪表盘和价格页的查询（第二期）：主进程带序号发过去，数据核心算好回 queryDone。 */
+export type CoreQuery =
+  | { kind: 'overview' }
+  | { kind: 'trends'; query: TrendsQuery }
+  | { kind: 'pricing' }
+  | { kind: 'syncPricing' }
+  | { kind: 'setOverride'; model: string; per1M: ModelPriceRow['per1M'] };
+
+export type CoreQueryResult = OverviewData | TrendsData | PricingState;
 
 export type ToCore =
   | { type: 'init'; settings: Settings; paths: CorePaths; /** 主进程启动时判断的：环境里的 DeepSeek Key 是另外注入的。 */ deepseekKeyInjected: boolean }
   | { type: 'settings'; settings: Settings }
   | { type: 'refresh'; id: number }
+  | { type: 'query'; id: number; query: CoreQuery }
   | { type: 'shutdown' };
 
 export type FromCore =
   | { type: 'snapshot'; snapshot: DockSnapshot }
   | { type: 'refreshDone'; id: number; ok: boolean }
+  | { type: 'queryDone'; id: number; ok: boolean; result?: CoreQueryResult }
+  /** 价格表更新了、或手填单价变了（仪表盘、设置要重查）。 */
+  | { type: 'pricingChanged' }
   | { type: 'log'; line: string };

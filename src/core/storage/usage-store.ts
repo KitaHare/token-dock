@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { sanitizeTitle } from '../ingest/title';
-import type { BalanceReading, PriceOverride, PriceRates, QuotaProvider, QuotaReading, QuotaStore, ResetCreditsReading, SessionInfo, Tool, UsageEvent } from '../types';
+import type { BalanceReading, PriceOverride, PriceRates, QuotaProvider, QuotaReading, QuotaStore, ResetCreditsReading, SessionInfo, TokenCounts, Tool, UsageEvent } from '../types';
 
 export interface FileCursor {
   path: string;
@@ -24,8 +24,34 @@ export interface TokenSums {
   events: number;
 }
 
+type UsageModel = { tool: Tool; model: string };
+
+interface UsageScope {
+  from: number;
+  to: number;
+  geminiIncluded: boolean;
+  fullHistory?: boolean;
+}
+
+interface UsageBucket extends UsageModel, TokenCounts {
+  bucket: number;
+  longContext: 0 | 1;
+  events: number;
+}
+
+const inputTokens = '(uncachedInput + cacheWrite5m + cacheWrite1h + cacheRead)';
+
+function usageRange(geminiIncluded: boolean, fullHistory = false): string {
+  // 扫历史时直接按表的主键读，避免从时间索引逐条查回用量和模型。
+  const scan = fullHistory ? ' INDEXED BY sqlite_autoindex_usage_events_1' : '';
+  const filter = geminiIncluded ? '' : " AND tool != 'antigravity'";
+  return `FROM usage_events${scan} WHERE ts >= :from AND ts < :to${filter}`;
+}
+
 const tools: Tool[] = ['claude', 'codex', 'antigravity'];
 const tokenColumns = ['uncachedInput', 'cacheWrite5m', 'cacheWrite1h', 'cacheRead', 'output', 'reasoning'] as const;
+const billableTokenSums = tokenColumns.filter((column) => column !== 'reasoning')
+  .map((column) => `SUM(${column}) AS ${column}`).join(', ');
 const eventColumns = ['key', 'sessionId', 'ts', 'model', ...tokenColumns].join(', ');
 const tokenDefinitions = tokenColumns.map((column) => `${column} INTEGER NOT NULL`).join(', ');
 const maxTokens = tokenColumns.map((column) => `${column} = MAX(${column}, ?)`).join(', ');
@@ -306,6 +332,13 @@ export class UsageStore implements QuotaStore {
     this.statements.writeClaudeTitle.run(sessionId, null);
   }
 
+  writeSessionTitle(tool: Tool, sessionId: string, title: string | null): void {
+    this.db.prepare(`
+      INSERT INTO sessions (tool, sessionId, title) VALUES (?, ?, ?)
+      ON CONFLICT (tool, sessionId) DO UPDATE SET title = excluded.title
+    `).run(tool, sessionId, title);
+  }
+
   getCursor(path: string): FileCursor | null {
     return (this.statements.getCursor.get(path) as unknown as FileCursor | undefined) ?? null;
   }
@@ -346,6 +379,120 @@ export class UsageStore implements QuotaStore {
 
   sessionsActiveSince(since: number): SessionInfo[] {
     return this.statements.activeSessions.all(since) as unknown as SessionInfo[];
+  }
+
+  firstUsageTs(geminiIncluded: boolean): number | null {
+    const filter = geminiIncluded ? '' : "WHERE tool != 'antigravity'";
+    const row = this.db.prepare(`SELECT ts FROM usage_events ${filter} ORDER BY ts LIMIT 1`).get();
+    return (row?.ts as number | undefined) ?? null;
+  }
+
+  usageModels({ from, to, geminiIncluded, fullHistory }: UsageScope): UsageModel[] {
+    return this.db.prepare(`SELECT DISTINCT tool, model ${usageRange(geminiIncluded, fullHistory)}`)
+      .all({ from, to }) as unknown as UsageModel[];
+  }
+
+  modelTokenTotals(): (UsageModel & { tokens: number })[] {
+    return this.db.prepare(`
+      SELECT tool, model, SUM(${inputTokens} + output) AS tokens
+      FROM usage_events GROUP BY tool, model ORDER BY tokens DESC, tool, model
+    `).all() as unknown as (UsageModel & { tokens: number })[];
+  }
+
+  /** 调用方按本地日历给出边界，SQLite 按相邻边界和单次请求的长上下文档位求和。 */
+  usageByBucket(
+    { from, to, geminiIncluded, fullHistory }: UsageScope,
+    boundaries: readonly number[],
+    thresholds: readonly (UsageModel & { threshold: number })[],
+  ): UsageBucket[] {
+    const segments: { start: number; end: number; size: number; index: number }[] = [];
+    for (let index = 0; index < boundaries.length - 1; index++) {
+      const start = boundaries[index]!;
+      const end = boundaries[index + 1]!;
+      const size = end - start;
+      if (size <= 0) continue;
+      const previous = segments.at(-1);
+      if (previous?.size === size && previous.end === start && previous.index + (start - previous.start) / size === index) {
+        previous.end = end;
+      } else {
+        segments.push({ start, end, size, index });
+      }
+    }
+    if (segments.length === 0) return [];
+
+    // 合并等长的桶，只在夏令时等边界切换公式。整数除法取桶编号。
+    const params: Record<string, number | bigint | string> = { from, to };
+    const bucketFormulas = segments.map(({ start, size, index }, i) => {
+      params[`start${i}`] = BigInt(start);
+      params[`size${i}`] = BigInt(size);
+      return `(${index} + (ts - :start${i}) / :size${i})`;
+    });
+    const bucketCases = segments.slice(0, -1).map(({ end }, i) => {
+      params[`end${i}`] = end;
+      return `WHEN ts < :end${i} THEN ${bucketFormulas[i]}`;
+    });
+    const lastFormula = bucketFormulas.at(-1)!;
+    const bucket = bucketCases.length === 0 ? lastFormula : `CASE ${bucketCases.join(' ')} ELSE ${lastFormula} END`;
+
+    const tiers = thresholds.map(({ tool, model, threshold }, i) => {
+      params[`tool${i}`] = tool;
+      params[`model${i}`] = model;
+      params[`threshold${i}`] = threshold;
+      return `WHEN tool = :tool${i} AND model = :model${i} THEN ${inputTokens} > :threshold${i}`;
+    });
+    const tier = tiers.length === 0 ? '0' : `CASE ${tiers.join(' ')} ELSE 0 END`;
+
+    return this.db.prepare(`
+      SELECT ${bucket} AS bucket, tool, model, ${tier} AS longContext, ${billableTokenSums}, COUNT(*) AS events
+      ${usageRange(geminiIncluded, fullHistory)} GROUP BY bucket, tool, model, longContext
+    `).all(params) as unknown as UsageBucket[];
+  }
+
+  activeUsageDuration({ from, to, geminiIncluded }: UsageScope): number {
+    // 时间索引已排序。把时间戳一次读出，避免逐条创建 SQLite 结果对象。
+    const row = this.db.prepare(`
+      SELECT json_group_array(ts) AS timestamps FROM (
+        SELECT ts ${usageRange(geminiIncluded)} ORDER BY ts
+      )
+    `).get({ from, to });
+    if (typeof row?.timestamps !== 'string') return 0;
+    const timestamps = JSON.parse(row.timestamps) as number[];
+    let elapsed = 0;
+    for (let i = 1; i < timestamps.length; i++) {
+      const gap = timestamps[i]! - timestamps[i - 1]!;
+      if (gap <= 300_000) elapsed += gap;
+    }
+    return elapsed;
+  }
+
+  activeSessionRoots(tool: Tool, since: number): { sessionId: string; lastActiveAt: number }[] {
+    return this.db.prepare(`
+      SELECT COALESCE(parentSessionId, sessionId) AS rootId, MAX(lastTs) AS lastActiveAt
+      FROM sessions INDEXED BY sessions_last_ts
+      WHERE lastTs >= ? AND tool = ? GROUP BY rootId ORDER BY lastActiveAt DESC, rootId
+    `).all(since, tool).map(({ rootId, lastActiveAt }) => ({
+      sessionId: rootId as string, lastActiveAt: lastActiveAt as number,
+    }));
+  }
+
+  rootSessionDetails(tool: Tool, sessionId: string):
+    Pick<SessionWrite, 'title' | 'firstTs' | 'lastModel' | 'contextTokens' | 'contextLimit'> & { subagents: number } {
+    return this.db.prepare(`
+      SELECT root.title, COALESCE(root.firstTs, children.firstTs) AS firstTs,
+        root.lastModel, root.contextTokens, root.contextLimit, children.subagents
+      FROM (
+        SELECT COUNT(*) AS subagents, MIN(firstTs) AS firstTs
+        FROM sessions WHERE tool = :tool AND parentSessionId = :sessionId
+      ) AS children LEFT JOIN sessions AS root
+        ON root.tool = :tool AND root.sessionId = :sessionId AND root.parentSessionId IS NULL
+    `).get({ tool, sessionId }) as unknown as ReturnType<UsageStore['rootSessionDetails']>;
+  }
+
+  sessionModelTotals(tool: Tool, sessionId: string): { model: string; tokens: number }[] {
+    return this.db.prepare(`
+      SELECT model, SUM(${inputTokens} + output) AS tokens
+      FROM usage_events WHERE tool = ? AND sessionId = ? GROUP BY model ORDER BY tokens DESC, model
+    `).all(tool, sessionId) as { model: string; tokens: number }[];
   }
 
   saveQuota(reading: QuotaReading): void {

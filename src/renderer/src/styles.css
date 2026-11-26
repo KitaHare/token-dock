@@ -210,3 +210,64 @@ select option { background: var(--surface); }
 .settings footer { display: flex; align-items: center; justify-content: space-between; padding: 10px 20px 14px; }
 .btn { border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.08); border-radius: 6px; padding: 5px 18px; font-size: var(--fs-m); cursor: pointer; }
 .btn:hover { background: rgba(255, 255, 255, 0.14); }
+
+/* ================= 第二期（第 04、05 轮；设计稿 design/draft-8/styles.css） ================= */
+/* 费用：12 号、「更次要」那一档的白，比同一处的 token 小（DESIGN.md 第 2 节 2026-11-25 20:11） */
+.stat .cost { font-size: var(--fs-s); color: var(--text-3); }
+.orient-top .stat .cost { margin-left: 2px; }
+.card .totals .cost { font-size: var(--fs-s); color: var(--text-3); margin-top: 1px; }
+
+/* reset（R-021）：在今日 / 本月和运行中的会话之间 */
+.card .reset-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-top: 12px; font-size: var(--fs-m); }
+.card .reset-row .rl { color: var(--text-2); }
+.card .reset-row .rl b { color: var(--text); font-weight: 600; margin-left: 6px; }
+.card .reset-row .rx { font-size: var(--fs-s); color: var(--text-2); }
+
+/* 运行中的会话（R-012） */
+.card .sess { margin-top: 14px; }
+.card .sess h4 { margin: 0 0 4px; font-size: var(--fs-s); font-weight: 400; color: var(--text-2); display: flex; justify-content: space-between; }
+.card .srow2 { padding: 5px 0; }
+.card .srow2 + .srow2 { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); }
+.card .srow2 .r1, .card .srow2 .r2 { display: flex; justify-content: space-between; gap: 10px; }
+.card .srow2 .t { font-size: var(--fs-m); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card .srow2 .t.untitled { color: var(--text-2); }
+.card .srow2 .tok { font-size: var(--fs-m); flex: none; }
+.card .srow2 .r2 { font-size: var(--fs-s); color: var(--text-2); margin-top: 1px; }
+.card .srow2 .r2 .m { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card .srow2 .r2 .ctx { flex: none; }
+.card .sess .more { font-size: var(--fs-s); color: var(--text-3); padding-top: 4px; }
+
+/* 设置：常规 / 模型价格 两页（R-010、R-011；设计稿 draft-8） */
+.stabs { display: flex; gap: 4px; padding: 0 20px 4px; }
+.stabs button { border: 0; background: none; padding: 5px 12px; border-radius: 6px; font-size: var(--fs-m); color: var(--text-2); cursor: pointer; }
+.stabs button:hover { color: var(--text); }
+.stabs button.on { background: rgba(255, 255, 255, 0.1); color: var(--text); }
+.stabs button:focus-visible { outline: 2px solid #8fb3ff; outline-offset: 2px; }
+.pricing .grow { flex: 1; min-width: 0; padding-right: 12px; }
+.pricing .ptitle { font-weight: 600; display: block; }
+.pricing .pnote { margin-top: 8px; line-height: 1.6; }
+.btn.small { padding: 3px 12px; font-size: var(--fs-s); white-space: nowrap; flex: none; }
+.btn:disabled { opacity: 0.5; cursor: default; }
+.btn.primary { background: #4f7fe0; border-color: #4f7fe0; color: #fff; }
+.btn.primary:hover { background: #5d8af0; }
+.mlist { list-style: none; margin: 0; padding: 0; }
+.mlist li { padding: 8px 0; }
+.mlist li + li { border-top: 1px solid rgba(255, 255, 255, 0.06); }
+.mlist .mempty { color: var(--text-2); font-size: var(--fs-s); line-height: 1.6; padding: 12px 0; }
+.mlist .r1 { display: flex; align-items: center; gap: 8px; font-size: var(--fs-m); }
+.mlist .r1 .tool, .mlist .r1 .src { font-size: var(--fs-s); color: var(--text-3); }
+.mlist .r1 .used { margin-left: auto; font-size: var(--fs-s); color: var(--text-2); }
+.mlist .r2 { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-size: var(--fs-s); color: var(--text-2); }
+.mlist .r2 .pl { flex: 1; min-width: 0; }
+.mlist .r2 .warn { color: #ffb25a; display: inline-flex; gap: 4px; align-items: center; flex: 1; }
+.mlist .r2 .warn .icon { width: 12px; height: 12px; }
+.mlist .edit { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; padding: 10px; border-radius: 6px; background: rgba(255, 255, 255, 0.05); }
+.mlist .edit label { display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-s); color: var(--text-2); }
+.mlist .edit input { width: 100%; font: inherit; font-size: var(--fs-m); color: var(--text); background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 4px; padding: 3px 6px; font-variant-numeric: tabular-nums; }
+.mlist .edit input:focus-visible { outline: 2px solid #8fb3ff; outline-offset: 1px; }
+.mlist .edit input[aria-invalid=true] { border-color: var(--low); }
+.mlist .edit .acts { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
+.mlist .edit .acts .grow { flex: 1; }
+.mlist .edit .err { color: var(--low); }
+.settings .body::-webkit-scrollbar { width: 8px; }
+.settings .body::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.28); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }

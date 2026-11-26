@@ -1,14 +1,21 @@
 // 数据核心进程（Electron utilityProcess）的入口：建库、建导入器和额度服务，把小条数据发回主进程。
 // 首次导入几个 GB 的日志也不会卡住界面（第 01 轮 PLAN.md 2.7）。
+import { getOverview, getTrends, usedModels } from '../../core/analytics/dashboard';
+import { getActiveSessions } from '../../core/analytics/sessions';
+import { AntigravityIngest } from '../../core/ingest/antigravity';
+import { CodexTitles } from '../../core/ingest/codex-titles';
 import { IngestEngine } from '../../core/ingest/engine';
 import { createGuardedHttp } from '../../core/net/guarded-fetch';
+import { PricingService } from '../../core/pricing';
 import { QuotaService } from '../../core/providers/quota-service';
+import { ResetCreditService, parseCodexResetCredits } from '../../core/providers/reset-credits';
 import { UsageStore } from '../../core/storage/usage-store';
 import type { Settings } from '../../shared/contracts';
 import { rawRequest } from '../net/raw-request';
 import { listAntigravityServers } from '../win32/processes';
 import { setDeepSeekKeyInjected } from '../deepseek-key';
 import { readDeepSeekKey } from '../win32/registry';
+import { readCodexRateLimits } from './codex-appserver';
 import { CoreHost } from './host';
 import type { FromCore, ToCore } from './protocol';
 
@@ -39,13 +46,44 @@ port.on('message', (e: { data: ToCore }) => {
       deepseek: { http, getApiKey: readDeepSeekKey },
       isEnabled: (id) => current.shown[id],
     });
+    // ---- 第二期 ----
+    const log = (line: string) => send({ type: 'log', line });
+    const s = store;
+    const pricing = new PricingService({ http, cacheFile: paths.pricingCache, store: s, now: Date.now, log });
+    // Q-001：实测 A 通过（evidence/round-04/spike-a-antigravity.md），Gemini 计入；核实不了时把这里改成 false 走退路
+    const gemini = { included: true, reason: null };
     host = new CoreHost(
       {
         store,
         ingest: engine,
         quota,
         emit: (snapshot) => send({ type: 'snapshot', snapshot }),
-        log: (line) => send({ type: 'log', line }),
+        log,
+        pricing,
+        analytics: {
+          overview: () => getOverview({ store: s, pricing, now: Date.now, gemini }),
+          trends: (query) => getTrends({ store: s, pricing, now: Date.now, gemini }, query),
+          usedModels: () => usedModels(s),
+          sessions: (tool, now) => getActiveSessions(s, pricing, tool, now),
+        },
+        antigravity: new AntigravityIngest({ store: s, dir: paths.antigravityConversations, log }),
+        codexTitles: new CodexTitles({ store: s, file: paths.codexSessionIndex, log }),
+        // 重置卡（R-021）：这次只接 GPT（本机 Codex 的 app-server）；Claude、Gemini 先留入口
+        resets: new ResetCreditService({
+          store: s,
+          now: Date.now,
+          log,
+          sources: {
+            codex: async () => {
+              const result = await readCodexRateLimits();
+              return result === null ? null : parseCodexResetCredits(result, Date.now());
+            },
+            claude: null,
+            gemini: null,
+          },
+        }),
+        pricingChanged: () => send({ type: 'pricingChanged' }),
+        geminiIncluded: gemini.included,
       },
       settings,
     );
@@ -59,6 +97,13 @@ port.on('message', (e: { data: ToCore }) => {
     return;
   }
   if (msg.type === 'settings') settingsSink?.(msg.settings);
+  if (msg.type === 'query' && host) {
+    const id = msg.id;
+    host.query(msg.query).then(
+      (result) => send({ type: 'queryDone', id, ok: true, result }),
+      () => send({ type: 'queryDone', id, ok: false }),
+    );
+  }
   if (msg.type === 'refresh' && host) {
     const id = msg.id;
     host.refreshNow().then(

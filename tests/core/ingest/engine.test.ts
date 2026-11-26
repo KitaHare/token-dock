@@ -135,10 +135,15 @@ describe('IngestEngine', () => {
     await engine[pass]();
 
     expect(store.sumByTool(todayStart, now).claude).toMatchObject({ total: 105, events: 3 });
-    expect(getDockMetrics(store, { now, todayStart, monthStart }).activeSessions.byTool.claude).toBe(1);
-    expect(store.sessionsActiveSince(now - 120_000)).toEqual([
-      expect.objectContaining({ sessionId: parent, parentSessionId: null, lastTs: ts + 1 }),
-    ]);
+    expect(getDockMetrics(store, { now, todayStart, monthStart }, { pricing: null, geminiIncluded: true }).activeSessions.byTool.claude).toBe(1);
+    // 第二期（派活单 06 规则 7）：子代理单独一行、指向根会话；根会话那一行不被子代理改写
+    const recent = store.sessionsActiveSince(now - 120_000);
+    expect(recent).toHaveLength(2);
+    expect(recent).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sessionId: 'agent-no-session-id', parentSessionId: parent, lastTs: ts }),
+      expect.objectContaining({ sessionId: 'agent-with-session-id', parentSessionId: parent, lastTs: ts + 1 }),
+    ]));
+    expect(store.sessionsActiveSince(0).find((x) => x.sessionId === parent)).toMatchObject({ parentSessionId: null, lastTs: now - 180_000 });
   });
 
   it('Claude 标题去掉 Unicode 邮箱，纯隐私标题清空，中文标题按字符截断', async () => {
@@ -214,7 +219,7 @@ describe('IngestEngine', () => {
 
     expect((await engine.pollActive()).eventsInserted).toBe(0);
     expect(store.sumByTool(0, now)).toEqual(sums);
-    expect(getDockMetrics(store, { now, todayStart, monthStart }).activeSessions.byTool.codex).toBe(2);
+    expect(getDockMetrics(store, { now, todayStart, monthStart }, { pricing: null, geminiIncluded: true }).activeSessions.byTool.codex).toBe(2);
 
     const database = new DatabaseSync(databaseFile, { readOnly: true });
     try {
@@ -254,7 +259,7 @@ describe('IngestEngine', () => {
     appendFileSync(child, childAppend);
     await engine.pollActive();
     expect(store.sumByTool(todayStart, now).codex).toMatchObject({ total: 200, events: 2 });
-    expect(getDockMetrics(store, { now, todayStart, monthStart }).activeSessions.byTool.codex).toBe(1);
+    expect(getDockMetrics(store, { now, todayStart, monthStart }, { pricing: null, geminiIncluded: true }).activeSessions.byTool.codex).toBe(1);
 
     writeLog(join(archived, basename(parent)), parentLog);
     writeLog(join(archived, basename(child)), childStart + childAppend);
@@ -353,7 +358,7 @@ describe('IngestEngine', () => {
       codexMeta(recentSince, 'idle-codex'),
       codexRecord(recentSince + 1000, 'idle-codex', 'resp-idle', { input_tokens: 70, output_tokens: 30 }),
     ), staleMtime);
-    const metrics = () => getDockMetrics(store, { now: clock, todayStart, monthStart });
+    const metrics = () => getDockMetrics(store, { now: clock, todayStart, monthStart }, { pricing: null, geminiIncluded: true });
 
     await engine.pollActive();
     expect(metrics()).toMatchObject({ todayTokens: 35, activeSessions: { total: 0 }, tokensPerSecond: 0 });

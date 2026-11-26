@@ -28,6 +28,7 @@ const api: TokenDockApi = {
   closeSettings: () => ipcRenderer.send(IPC.closeSettings),
   openDashboard: () => ipcRenderer.send(IPC.openDashboard),
   dashboardAction: (action) => ipcRenderer.send(IPC.dashboardAction, action),
+  dashboardResize: (edge, phase, x, y) => ipcRenderer.send(IPC.dashboardResize, edge, phase, x, y),
   getOverview: () => ipcRenderer.invoke(IPC.getOverview),
   getTrends: (query) => ipcRenderer.invoke(IPC.getTrends, query),
   getPricing: () => ipcRenderer.invoke(IPC.getPricing),

@@ -1,8 +1,8 @@
 // Electron 主进程入口：只允许开一个；建窗口、托盘、数据核心进程；转发界面和数据核心之间的消息。
 import { join } from 'node:path';
 import { Menu, Tray, app, ipcMain, session, utilityProcess, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type UtilityProcess } from 'electron';
-import { IPC, PROVIDER_IDS, type AnchorRect, type ProviderId, type Settings, type ViewName } from '../shared/contracts';
-import type { CorePaths, FromCore, ToCore } from './core-host/protocol';
+import { IPC, PROVIDER_IDS, type AnchorRect, type ModelPriceRow, type ProviderId, type ResizeEdge, type Settings, type TrendsQuery, type ViewName } from '../shared/contracts';
+import type { CorePaths, CoreQuery, CoreQueryResult, FromCore, ToCore } from './core-host/protocol';
 import { initLog, log } from './log';
 import { deepSeekKeyInjectedAtStartup } from './win32/registry';
 import { SettingsStore } from './settings-store';
@@ -28,6 +28,9 @@ const paths: CorePaths = {
   // 设了 CLAUDE_CONFIG_DIR 时 Claude Code 把 .claude.json 放在那个目录里，否则在用户目录下
   claudeConfigFile: process.env['CLAUDE_CONFIG_DIR'] ? join(process.env['CLAUDE_CONFIG_DIR'], '.claude.json') : join(home, '.claude.json'),
   antigravityHubDir: join(home, '.gemini', 'antigravity', 'daemon'),
+  antigravityConversations: join(home, '.gemini', 'antigravity', 'conversations'),
+  pricingCache: join(dataDir, 'pricing-cache.json'),
+  codexSessionIndex: join(codexHome, 'session_index.jsonl'),
 };
 
 const store = new SettingsStore(join(dataDir, 'settings.json'), (what) => log(what));
@@ -42,6 +45,8 @@ let core: UtilityProcess | null = null;
 let coreRestarts = 0;
 let refreshSeq = 0;
 const pendingRefresh = new Map<number, (r: { ok: boolean }) => void>();
+let querySeq = 0;
+const pendingQuery = new Map<number, { resolve: (r: CoreQueryResult) => void; reject: (e: Error) => void }>();
 
 function toCore(msg: ToCore): void {
   core?.postMessage(msg);
@@ -57,12 +62,22 @@ function startCore(): void {
     else if (msg.type === 'refreshDone') {
       pendingRefresh.get(msg.id)?.({ ok: msg.ok });
       pendingRefresh.delete(msg.id);
-    } else if (msg.type === 'log') log(`数据核心：${msg.line}`);
+    } else if (msg.type === 'queryDone') {
+      const p = pendingQuery.get(msg.id);
+      pendingQuery.delete(msg.id);
+      if (p) {
+        if (msg.ok && msg.result) p.resolve(msg.result);
+        else p.reject(new Error('数据核心没算出来'));
+      }
+    } else if (msg.type === 'pricingChanged') wm.notifyPricingChanged();
+    else if (msg.type === 'log') log(`数据核心：${msg.line}`);
   });
   child.on('exit', (code) => {
     core = null;
     for (const resolve of pendingRefresh.values()) resolve({ ok: false });
     pendingRefresh.clear();
+    for (const p of pendingQuery.values()) p.reject(new Error('数据核心退出了'));
+    pendingQuery.clear();
     if (quitting) return;
     log(`数据核心退出了（代码 ${code}）`);
     if (coreRestarts < 5) {
@@ -81,6 +96,19 @@ function refreshNow(): Promise<{ ok: boolean }> {
     toCore({ type: 'refresh', id });
     setTimeout(() => {
       if (pendingRefresh.delete(id)) resolve({ ok: false });
+    }, 30_000);
+  });
+}
+
+/** 仪表盘、价格页的查询：带序号发给数据核心，30 秒没回就算失败（界面显示「暂时读不到统计数据」）。 */
+function queryCore<T extends CoreQueryResult>(query: CoreQuery): Promise<T> {
+  if (!core) return Promise.reject(new Error('数据核心没在运行'));
+  const id = ++querySeq;
+  return new Promise<T>((resolve, reject) => {
+    pendingQuery.set(id, { resolve: resolve as (r: CoreQueryResult) => void, reject });
+    toCore({ type: 'query', id, query });
+    setTimeout(() => {
+      if (pendingQuery.delete(id)) reject(new Error('数据核心超时'));
     }, 30_000);
   });
 }
@@ -132,6 +160,31 @@ if (process.env['TOKENDOCK_TEST_HOOK'] === '1') {
 // ---------- 界面消息（先核对来源和参数） ----------
 
 const isProvider = (v: unknown): v is ProviderId => typeof v === 'string' && (PROVIDER_IDS as readonly string[]).includes(v);
+const oneOf = <T extends string>(v: unknown, list: readonly T[]): v is T => typeof v === 'string' && (list as readonly string[]).includes(v);
+const EDGES: readonly ResizeEdge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
+/** 趋势查询：分组、图表、范围只认列出来的值；include 最多 50 项、每项不超过 80 个字。 */
+function cleanTrends(v: unknown): TrendsQuery | null {
+  const q = v as Record<string, unknown> | null;
+  if (!q || typeof q !== 'object') return null;
+  if (!oneOf(q.groupBy, ['tool', 'model'] as const) || !oneOf(q.chart, ['bars', 'kline'] as const) || !oneOf(q.range, ['7d', '30d', '90d', '1y', 'all'] as const)) return null;
+  let include: string[] | null = null;
+  if (Array.isArray(q.include)) {
+    if (q.include.length > 50 || !q.include.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 80)) return null;
+    include = q.include.length ? (q.include as string[]) : null;
+  } else if (q.include !== null && q.include !== undefined) return null;
+  return { groupBy: q.groupBy, chart: q.chart, range: q.range, include };
+}
+/** 手填单价：美元 / 百万 token；输入、输出必填，其余可空；都要是 0 到 10000（不含）之间的数。 */
+function cleanPer1M(v: unknown): ModelPriceRow['per1M'] | undefined {
+  if (v === null) return null;
+  const p = v as Record<string, unknown> | null;
+  if (!p || typeof p !== 'object') return undefined;
+  const num = (x: unknown) => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x < 10_000;
+  const opt = (x: unknown) => x === null || x === undefined || num(x);
+  if (!num(p.input) || !num(p.output) || !opt(p.cacheRead) || !opt(p.cacheWrite) || !opt(p.cacheWrite1h)) return undefined;
+  const n = (x: unknown) => (num(x) ? (x as number) : null);
+  return { input: p.input as number, output: p.output as number, cacheRead: n(p.cacheRead), cacheWrite: n(p.cacheWrite), cacheWrite1h: n(p.cacheWrite1h) };
+}
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 100_000;
 const isRect = (v: unknown): v is AnchorRect => {
   const r = v as AnchorRect | null;
@@ -167,7 +220,24 @@ on(IPC.reportContentSize, (e, size) => {
   if (!s || !isNum(s.width) || !isNum(s.height) || s.width <= 0 || s.height <= 0) return;
   wm.reportContentSize(e.sender, { width: s.width, height: s.height, key: typeof s.key === 'string' ? s.key.slice(0, 64) : '' });
 });
-on(IPC.openSettings, () => wm.openSettings());
+on(IPC.openSettings, (_e, tab) => wm.openSettings(tab === 'pricing' ? 'pricing' : undefined));
+on(IPC.openDashboard, () => wm.openDashboard());
+on(IPC.dashboardAction, (_e, action) => (action === 'minimize' || action === 'close') && wm.dashboardAction(action));
+on(IPC.dashboardResize, (_e, edge, phase, x, y) =>
+  oneOf(edge, EDGES) && oneOf(phase, ['start', 'move', 'end'] as const) && isNum(x) && isNum(y) && wm.dashboardResize(edge, phase, x, y));
+handle(IPC.getOverview, () => queryCore({ kind: 'overview' }));
+handle(IPC.getTrends, (_e, q) => {
+  const query = cleanTrends(q);
+  if (!query) throw new Error('趋势查询参数不对');
+  return queryCore({ kind: 'trends', query });
+});
+handle(IPC.getPricing, () => queryCore({ kind: 'pricing' }));
+handle(IPC.syncPricing, () => queryCore({ kind: 'syncPricing' }));
+handle(IPC.setPriceOverride, (_e, model, per1M) => {
+  const clean = cleanPer1M(per1M);
+  if (typeof model !== 'string' || model.length === 0 || model.length > 80 || clean === undefined) throw new Error('单价参数不对');
+  return queryCore({ kind: 'setOverride', model, per1M: clean });
+});
 on(IPC.closeSettings, () => wm.closeSettings());
 on(IPC.hoverEnter, (_e, id, rect) => isProvider(id) && isRect(rect) && wm.hoverEnter(id, rect));
 on(IPC.hoverLeave, () => wm.hoverLeave());

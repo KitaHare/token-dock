@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DockMetrics } from '../../src/core/analytics/dock-metrics';
 import type { ProviderState } from '../../src/core/providers/quota-service';
 import { CoreHost, type HostDeps } from '../../src/main/core-host/host';
+import { UsageStore } from '../../src/core/storage/usage-store';
 import { buildSnapshot, quotaWindow, STALE_MS } from '../../src/main/core-host/snapshot';
 import { DEFAULT_SETTINGS, type ProviderCard } from '../../src/shared/contracts';
 import { deepseekDockLabel, resetLine, srText } from '../../src/renderer/src/text';
@@ -14,6 +15,9 @@ const metrics: DockMetrics = {
   monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 0 },
   activeSessions: { total: 3, byTool: { claude: 1, codex: 2, antigravity: 0 } },
   tokensPerSecond: 98,
+  todayCost: { usd: null, unpricedModels: [] },
+  todayCostByTool: { claude: null, codex: null, antigravity: null },
+  monthCostByTool: { claude: null, codex: null, antigravity: null },
 };
 const quota = (provider: 'claude' | 'codex' | 'gemini', seenAt: number, five = 12, week = 39) => ({
   provider, plan: provider === 'codex' ? 'Plus' : null, seenAt,
@@ -85,7 +89,8 @@ describe('小条数据拼装', () => {
     expect(card(snap, 'gemini')).toMatchObject({ status: 'stale', issue: 'not-running', notice: { title: 'Antigravity 没开' } });
     snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ gemini: { reading: null, status: { ok: false, code: 'not-running' } } }), metrics, backfillPercent: null });
     expect(card(snap, 'gemini')).toMatchObject({ status: 'never', notice: { title: '还没读到 Gemini 的额度', text: '打开 Antigravity 后自动读取。' } });
-    expect(card(snap, 'gemini').today.tokens).toBeNull();
+    // 第二期起 Gemini 的 token 从 Antigravity 本机库来（R-020），和额度读不读得到无关
+    expect(card(snap, 'gemini').today.tokens).toBe(0);
   });
 
   it('DeepSeek：没设 Key、查不到、余额低', () => {
@@ -171,7 +176,9 @@ describe('审查第 1 轮跟进', () => {
     const slow = new Promise<void>((r) => { release = r; });
     const quotaSvc = { refresh: vi.fn(() => slow), states: vi.fn(() => states()) };
     const ingest = { runFastPass: vi.fn(async () => ({})), runBackfill: vi.fn(async () => ({})), pollActive: vi.fn(async () => ({})) };
-    const store = { sumByTool: vi.fn(() => ({ claude: { total: 7 }, codex: { total: 0 }, antigravity: { total: 0 } })), sessionsActiveSince: vi.fn(() => []), outputBetween: vi.fn(() => 0) };
+    // 第二期的小条指标要用用量库的统计查询，这里用真的内存库放一条今天的记录（7 token）
+    const store = UsageStore.open(':memory:');
+    store.upsertEvents([{ tool: 'claude', key: 'k1', sessionId: 's1', ts: now - 1000, model: 'claude-fake', uncachedInput: 7, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 0, reasoning: 0 }]);
     const emitted: Array<{ todayTokens: number | null }> = [];
     const host = new CoreHost({ store: store as never, ingest, quota: quotaSvc as never, emit: (s) => emitted.push(s), log: () => {}, now: () => now }, DEFAULT_SETTINGS);
     const started = host.start();

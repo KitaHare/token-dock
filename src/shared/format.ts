@@ -35,3 +35,30 @@ export function formatPercent(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
   return `${Math.round(value)}%`;
 }
+
+// ---------------- 第二期 ----------------
+
+/** 美元费用（R-010）：两位小数加千分位（$1,234.56）；大于 0 但不到 1 美分写 <$0.01；没有单价（null）写「—」。 */
+export function formatUsd(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v) || v < 0) return '—';
+  if (v > 0 && v < 0.01) return '<$0.01';
+  return '$' + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/** 仪表盘的大数字：满 1000 美元不带小数（$7,254），不满照 formatUsd。 */
+export function formatUsdShort(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v) || v < 0) return '—';
+  if (v >= 1000) return '$' + Math.round(v).toLocaleString('en-US');
+  return formatUsd(v);
+}
+
+/** 还剩多久（重置卡过期时间，R-021）：5天18小时、18小时、40分钟；不到 1 分钟写「不到1分钟」。 */
+export function formatRemaining(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '已过期';
+  const min = Math.floor(ms / 60_000);
+  if (min < 1) return '不到1分钟';
+  if (min < 60) return `${min}分钟`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `${h}小时`;
+  return `${Math.floor(h / 24)}天${h % 24}小时`;
+}

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { ALLOWED_HOSTS, createGuardedHttp, NetError, type RawRequest } from '../../../src/core/net/guarded-fetch';
+import { ALLOWED_HOSTS, createGuardedHttp, LITELLM_URL, NetError, type RawRequest } from '../../../src/core/net/guarded-fetch';
 
 const credential = 'fake-guard-credential-991';
 const request = (url: string): Parameters<RawRequest>[0] => ({
@@ -9,8 +9,8 @@ const request = (url: string): Parameters<RawRequest>[0] => ({
   timeoutMs: 1_000,
 });
 
-it('白名单仅允许两个指定主机的正确协议和端口', async () => {
-  expect(ALLOWED_HOSTS).toEqual(['api.deepseek.com', '127.0.0.1']);
+it('DeepSeek 和环回地址仍允许原有的协议和端口', async () => {
+  expect(ALLOWED_HOSTS).toEqual(['api.deepseek.com', '127.0.0.1', 'raw.githubusercontent.com']);
   const raw = vi.fn<RawRequest>().mockResolvedValue({ status: 200, text: '{}' });
   const http = createGuardedHttp(raw);
   const deepseek = request('https://api.deepseek.com:443/user/balance');
@@ -19,6 +19,27 @@ it('白名单仅允许两个指定主机的正确协议和端口', async () => {
   await expect(http.request(deepseek, 'api.deepseek.com')).resolves.toEqual({ status: 200, text: '{}' });
   await expect(http.request(gemini, '127.0.0.1')).resolves.toEqual({ status: 200, text: '{}' });
   expect(raw.mock.calls).toEqual([[deepseek], [gemini]]);
+});
+
+it('允许价格表的 GET，并将响应大小上限原样传给传输层', async () => {
+  const raw = vi.fn<RawRequest>().mockResolvedValue({ status: 200, text: '{}' });
+  const req = { ...request(LITELLM_URL), headers: {}, maxBytes: 20 * 1024 * 1024 };
+
+  await expect(createGuardedHttp(raw).request(req, 'raw.githubusercontent.com'))
+    .resolves.toEqual({ status: 200, text: '{}' });
+  expect(raw).toHaveBeenCalledExactlyOnceWith(req);
+});
+
+it.each([
+  ['POST', LITELLM_URL],
+  ['GET', 'https://raw.githubusercontent.com/BerriAI/litellm/main/README.md'],
+  ['GET', LITELLM_URL + '?download=1'],
+  ['GET', LITELLM_URL.replace('raw.githubusercontent.com', 'raw.githubusercontent.com:443')],
+] as const)('拦截不符合价格表白名单的请求 %#', async (method, url) => {
+  const raw = vi.fn<RawRequest>();
+  await expect(createGuardedHttp(raw).request({ ...request(url), method }, 'raw.githubusercontent.com'))
+    .rejects.toMatchObject({ code: 'blocked' });
+  expect(raw).not.toHaveBeenCalled();
 });
 
 it.each([

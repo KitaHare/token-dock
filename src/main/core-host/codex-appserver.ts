@@ -1,0 +1,110 @@
+// 问本机 Codex 要额度（第 05 轮 plan/05-reset-count/PLAN.md 2.2；实测 evidence/round-05/spike-reset-credits.md）。
+// 启动 Codex 应用自带的 `codex.exe app-server`，走 JSON-RPC：initialize → initialized → account/rateLimits/read，拿到就关掉进程。
+// 登录和联网都是 Codex 自己做的：这里不读 auth.json、不碰令牌，不开会话（Codex 应用里不会多出对话）。
+// 返回值原样交给 parseCodexResetCredits，只取重置卡的张数和过期时间；整个返回值不写日志、不存。
+import { spawn } from 'node:child_process';
+import { readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+const TIMEOUT_MS = 30_000;
+
+/** 找 codex.exe：CODEX_BIN 优先；否则 %LOCALAPPDATA%\OpenAI\Codex\bin\<版本>\codex.exe 里修改时间最新的（跳过 .staging）。 */
+export function findCodexExe(env: NodeJS.ProcessEnv = process.env): string | null {
+  const fromEnv = env['CODEX_BIN'];
+  if (fromEnv) {
+    try {
+      return statSync(fromEnv).isFile() ? fromEnv : null;
+    } catch {
+      return null;
+    }
+  }
+  const local = env['LOCALAPPDATA'];
+  if (!local) return null;
+  const root = join(local, 'OpenAI', 'Codex', 'bin');
+  let best: { path: string; mtime: number } | null = null;
+  let dirs: string[] = [];
+  try {
+    dirs = readdirSync(root);
+  } catch {
+    return null;
+  }
+  for (const d of dirs) {
+    if (d.includes('.staging')) continue;
+    const p = join(root, d, 'codex.exe');
+    try {
+      const st = statSync(p);
+      if (st.isFile() && (!best || st.mtimeMs > best.mtime)) best = { path: p, mtime: st.mtimeMs };
+    } catch {
+      // 这个版本目录里没有 codex.exe
+    }
+  }
+  return best?.path ?? null;
+}
+
+/** 读一次额度。没装 Codex、启动失败、超时、出错都返回 null（调用方保留上次的值）。 */
+export function readCodexRateLimits(exe: string | null = findCodexExe()): Promise<unknown | null> {
+  if (!exe) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    const child = spawn(exe, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const finish = (value: unknown | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        child.kill();
+      } catch {
+        // 已经退出了
+      }
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(null), TIMEOUT_MS);
+    child.on('error', () => finish(null));
+    child.on('exit', () => finish(null));
+    child.stderr.on('data', () => {});
+
+    let nextId = 1;
+    const pending = new Map<number, (msg: { result?: unknown; error?: unknown }) => void>();
+    const send = (msg: object) => {
+      try {
+        child.stdin.write(JSON.stringify(msg) + '\n');
+      } catch {
+        finish(null);
+      }
+    };
+    const request = (method: string, params: object) =>
+      new Promise<{ result?: unknown; error?: unknown }>((done) => {
+        const id = nextId++;
+        pending.set(id, done);
+        send({ id, method, params });
+      });
+
+    createInterface({ input: child.stdout }).on('line', (line) => {
+      let msg: { id?: unknown; method?: unknown; result?: unknown; error?: unknown };
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (typeof msg.id === 'number' && msg.method === undefined) {
+        const done = pending.get(msg.id);
+        pending.delete(msg.id);
+        done?.(msg);
+        return;
+      }
+      // 对方要我们确认什么（审批之类）：一律拒绝
+      if (msg.id !== undefined && typeof msg.method === 'string') {
+        send({ id: msg.id, error: { code: -32601, message: 'TokenDock 只读额度，不处理这个请求' } });
+      }
+    });
+
+    void (async () => {
+      const init = await request('initialize', { clientInfo: { name: 'tokendock', title: 'TokenDock', version: '0.2.0' } });
+      if (init.error) return finish(null);
+      send({ method: 'initialized' });
+      const r = await request('account/rateLimits/read', {});
+      finish(r.error ? null : (r.result ?? null));
+    })();
+  });
+}

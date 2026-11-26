@@ -85,6 +85,8 @@ export interface DockSnapshot {
   todayCostUsd: number | null;
   runningSessions: number | null;
   tokensPerSecond: number | null;
+  /** 今日 token 和费用里有没有算 Gemini（Q-001 退路时为 false）。 */
+  geminiIncluded: boolean;
   /** 后台补历史的进度；补完或没在补时为 null。 */
   backfill: { percent: number } | null;
   /** 按设置的顺序、只含要显示的。 */
@@ -250,6 +252,8 @@ export interface PricingState {
 }
 
 export type DashboardAction = 'minimize' | 'close';
+/** 仪表盘四边四角的拖动区（透明窗口没有原生边框，改大小靠界面上的拖动区，用户 1B）。 */
+export type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 export type SettingsTab = 'general' | 'pricing';
 
 /** 预加载脚本暴露给界面的 window.tokendock。 */
@@ -272,6 +276,8 @@ export interface TokenDockApi {
   /** 打开或还原仪表盘（已开着就提到前面、给焦点）。 */
   openDashboard(): void;
   dashboardAction(action: DashboardAction): void;
+  /** 拖边框改大小：按下时 start，移动时 move，松开时 end；坐标是屏幕上的逻辑像素。 */
+  dashboardResize(edge: ResizeEdge, phase: 'start' | 'move' | 'end', screenX: number, screenY: number): void;
   getOverview(): Promise<OverviewData>;
   getTrends(query: TrendsQuery): Promise<TrendsData>;
   getPricing(): Promise<PricingState>;
@@ -313,6 +319,7 @@ export const IPC = {
   contextMenu: 'dock:contextMenu',
   openDashboard: 'window:openDashboard',
   dashboardAction: 'window:dashboardAction',
+  dashboardResize: 'window:dashboardResize',
   getOverview: 'dashboard:getOverview',
   getTrends: 'dashboard:getTrends',
   getPricing: 'pricing:get',
