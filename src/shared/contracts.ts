@@ -32,6 +32,7 @@ export interface ActiveSession {
   /** 没有标题时是 null，界面写「未命名会话（HH:MM 开始）」。 */
   title: string | null;
   startedAt: string;
+  /** 0 表示有动静、还没有回复（第 06 轮起 Gemini 会出现），界面写「等待首条回复」。 */
   modelsCount: number;
   /** 这个会话里 token 最多的模型（含子代理）。 */
   primaryModel: string;
@@ -88,8 +89,10 @@ export interface DockSnapshot {
   todayUnpricedModels: string[];
   runningSessions: number | null;
   tokensPerSecond: number | null;
-  /** 今日 token 和费用里有没有算 Gemini（Q-001 退路时为 false）。 */
+  /** 今日 token 和费用里有没有算 Gemini（Q-001 退路时为 false）。第 06 轮起每秒 token 数也跟着它。 */
   geminiIncluded: boolean;
+  /** 第 06 轮（R-022）：会话数和 Gemini 悬停卡的列表算没算 Gemini（开关关掉或 Q-001 退路时为 false）。 */
+  geminiSessionsIncluded: boolean;
   /** 后台补历史的进度；补完或没在补时为 null。 */
   backfill: { percent: number } | null;
   /** 按设置的顺序、只含要显示的。 */

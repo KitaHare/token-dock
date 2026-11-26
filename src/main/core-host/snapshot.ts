@@ -41,6 +41,8 @@ export interface SnapshotInput {
   resets?: Partial<Record<QuotaProvider, ResetCreditsReading | null>>;
   /** 第二期：Gemini 的 token 算没算进统计（Q-001 退路时 false）。 */
   geminiIncluded?: boolean;
+  /** 第 06 轮（R-022）：会话数和 Gemini 卡片的列表算没算 Gemini。 */
+  geminiSessionsIncluded?: boolean;
 }
 
 function resetCredits(r: ResetCreditsReading | null | undefined): ResetCredits | null {
@@ -191,6 +193,7 @@ export function buildSnapshot(input: SnapshotInput): DockSnapshot {
     todayCostUsd: metrics ? metrics.todayCost.usd : null,
     todayUnpricedModels: metrics ? metrics.todayCost.unpricedModels : [],
     geminiIncluded: input.geminiIncluded !== false,
+    geminiSessionsIncluded: input.geminiIncluded !== false && input.geminiSessionsIncluded === true,
     runningSessions: metrics ? metrics.activeSessions.total : null,
     tokensPerSecond: metrics ? metrics.tokensPerSecond : null,
     backfill: input.backfillPercent === null ? null : { percent: Math.max(0, Math.min(100, Math.round(input.backfillPercent))) },
