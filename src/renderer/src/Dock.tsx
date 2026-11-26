@@ -1,12 +1,12 @@
-// 小条（R-001、R-002、R-009）：今日 token、各家双圈、会话数、每秒 token、刷新和设置。
+// 小条（R-001、R-002、R-009）：今日 token 和费用（R-010）、各家双圈、会话数、每秒 token、仪表盘（R-005）、刷新和设置。
 import { useEffect, useRef, useState } from 'react';
-import { Check, RefreshCw, Settings as SettingsIcon } from 'lucide-react';
+import { ChartColumn, Check, RefreshCw, Settings as SettingsIcon } from 'lucide-react';
 import type { AnchorRect, DockSnapshot, ProviderCard, ProviderId, Settings } from '@shared/contracts';
-import { formatPercent, formatTokens } from '@shared/format';
+import { formatPercent, formatTokens, formatUsd } from '@shared/format';
 import { dockLayoutKey } from '@shared/layout';
 import { Logo, Rings } from './components';
 import { api, useNow } from './state';
-import { NAMES, deepseekDockLabel, srText } from './text';
+import { NAMES, deepseekDockLabel, srText, unpricedNote } from './text';
 
 function anchorOf(el: HTMLElement): AnchorRect {
   const r = el.getBoundingClientRect();
@@ -120,13 +120,18 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
 
   const today = snapshot?.todayTokens ?? null;
   const backfill = snapshot?.backfill ?? null;
+  const cost = snapshot?.todayCostUsd ?? null;
+  const who = snapshot?.geminiIncluded === false ? 'Claude、GPT' : 'Claude、GPT、Gemini';
   const todayTitle = today === null
     ? '正在读取今天的用量'
-    : `今日 Claude 和 GPT 合计 ${formatTokens(today)} token${backfill ? `；正在后台导入历史记录 ${backfill.percent}%，不影响看今天的数据` : ''}`;
+    : `今日 ${who} 合计 ${formatTokens(today)} token${cost !== null ? `，按 API 单价折算约 ${formatUsd(cost)}${unpricedNote(snapshot?.todayUnpricedModels) ? `（${unpricedNote(snapshot?.todayUnpricedModels)}）` : ''}` : '，用到的模型都没有单价，费用算不出'}`
+      + (snapshot?.geminiIncluded === false ? '（Gemini 暂未计入）' : '')
+      + (backfill ? `；正在后台导入历史记录 ${backfill.percent}%，不影响看今天的数据` : '');
   const sessions = snapshot?.runningSessions ?? null;
   const tps = snapshot?.tokensPerSecond ?? null;
-  const sTitle = sessions === null ? '正在读取' : `最近 2 分钟内在跑的会话：${sessions} 个`;
-  const pTitle = tps === null ? '正在读取' : `最近 1 分钟平均输出速度：每秒 ${tps} token`;
+  // 会话数、每秒 token 数只算 Claude、GPT（R-020），提示里写明（设计稿 7 审稿第 6 条）
+  const sTitle = sessions === null ? '正在读取' : `最近 2 分钟内运行中的会话：${sessions} 个（只算 Claude、GPT）`;
+  const pTitle = tps === null ? '正在读取' : `最近 1 分钟平均输出速度：每秒 ${tps} token（只算 Claude、GPT）`;
   const refreshTitle = refresh === 'done' ? live : '立即刷新';
 
   return (
@@ -135,6 +140,8 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
         <div className="stat" title={todayTitle}>
           <div className="label" aria-hidden="true">今日</div>
           <div className="value num" aria-hidden="true">{today === null ? <span className="muted">读取中</span> : formatTokens(today)}</div>
+          {/* 有用量但模型全没单价时写「—」（第 04 轮方案；审查第 1 轮第 13 条） */}
+          {today !== null && <div className="cost num" aria-hidden="true">{formatUsd(cost)}</div>}
           {backfill && <div className="progress" aria-hidden="true"><i style={{ width: `${backfill.percent}%` }} /></div>}
           <span className="sr-only">{todayTitle}</span>
         </div>
@@ -155,6 +162,9 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
           <span className="sr-only">{pTitle}</span>
         </div>
         <div className="tools">
+          <button className="icon-btn" aria-label="打开仪表盘" title="打开仪表盘" onClick={(e) => { e.stopPropagation(); api.openDashboard(); }}>
+            <ChartColumn className="icon" aria-hidden="true" />
+          </button>
           <button
             className={`icon-btn${refresh === 'busy' ? ' spinning' : ''}`}
             aria-label="立即刷新"
@@ -165,7 +175,7 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
           >
             {refresh === 'done' ? <Check className="icon" aria-hidden="true" /> : <RefreshCw className="icon" aria-hidden="true" />}
           </button>
-          <button className="icon-btn" aria-label="打开设置" title="设置" onClick={(e) => { e.stopPropagation(); api.openSettings(); }}>
+          <button className="icon-btn" aria-label="打开设置" title="打开设置" onClick={(e) => { e.stopPropagation(); api.openSettings(); }}>
             <SettingsIcon className="icon" aria-hidden="true" />
           </button>
         </div>

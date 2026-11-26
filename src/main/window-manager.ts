@@ -1,10 +1,10 @@
-// 四种窗口：小条、悬停卡、细线（自动隐藏收起时）、设置。摆放、磨砂、圆角、悬停卡、自动隐藏都在这里。
-// 第 01 轮 PLAN.md 2.2；第 02 轮 plan/02-frosted-glass/PLAN.md 2.2；设计稿 design/draft-5。
+// 五种窗口：小条、悬停卡、细线（自动隐藏收起时）、设置、仪表盘（第二期）。摆放、磨砂、圆角、悬停卡、自动隐藏都在这里。
+// 第 01 轮 PLAN.md 2.2；第 02 轮 plan/02-frosted-glass/PLAN.md 2.2；第 04 轮 plan/04-dashboard/PLAN.md 2.2；设计稿 design/draft-5、draft-8。
 import { release } from 'node:os';
 import { BrowserWindow, Menu, nativeTheme, powerMonitor, screen, type MenuItemConstructorOptions, type WebContents } from 'electron';
-import type { AnchorRect, DockSnapshot, GlassStatus, HoverState, ProviderId, Settings, ViewName } from '../shared/contracts';
+import type { AnchorRect, DashboardAction, DockSnapshot, GlassStatus, HoverState, ProviderId, ResizeEdge, Settings, SettingsTab, ViewName } from '../shared/contracts';
 import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, DOCK_HEIGHT, DOCK_WIDTH, HOVER_HIDE_DELAY, SETTINGS_WIDTH, dockLayoutKey } from '../shared/layout';
-import { cardRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, toPx, type Rect } from './geometry';
+import { cardRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, resizeDash, toPx, type Rect } from './geometry';
 import { afterApply, decideGlass, describeGlass, windowsBuildOf } from './glass-policy';
 import type { SettingsStore } from './settings-store';
 import { trayIcon } from './tray-icon';
@@ -21,10 +21,13 @@ const WM_DWMCOMPOSITIONCHANGED = 0x031e;
 const WM_POWERBROADCAST = 0x0218;
 const GLASS_DEBOUNCE_MS = 150;
 const AUTOHIDE_POLL_MS = 50;
+/** 仪表盘：默认 1080×720，最小 920×620，没有最大化（用户 1B）。 */
+const DASH_DEFAULT = { width: 1080, height: 720 };
+const DASH_MIN = { width: 920, height: 620 };
 
 export interface WindowManagerDeps {
   preload: string;
-  load(win: BrowserWindow, view: ViewName): void;
+  load(win: BrowserWindow, view: ViewName, query?: Record<string, string>): void;
   store: SettingsStore;
   /** 设置改了以后通知数据核心、开机自启等。 */
   onSettingsChanged(next: Settings, prev: Settings): void;
@@ -47,6 +50,10 @@ export class WindowManager {
   private edge!: BrowserWindow;
   private settingsWin: BrowserWindow | null = null;
   private settingsShown = false;
+  private dashWin: BrowserWindow | null = null;
+  private dashReady = false;
+  private dashResize: { edge: ResizeEdge; x: number; y: number; bounds: Electron.Rectangle; area: Electron.Rectangle } | null = null;
+  private dashSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
   private snapshot: DockSnapshot | null = null;
   private glass: GlassStatus = { mode: 'frosted' };
@@ -173,7 +180,7 @@ export class WindowManager {
 
   /** 只认自己的窗口发来的消息。 */
   isOwnSender(wc: WebContents): boolean {
-    return [this.dock, this.card, this.edge, this.settingsWin].some((w) => w && !w.isDestroyed() && w.webContents === wc);
+    return [this.dock, this.card, this.edge, this.settingsWin, this.dashWin].some((w) => w && !w.isDestroyed() && w.webContents === wc);
   }
 
   // ---------- 设置 ----------
@@ -481,6 +488,7 @@ export class WindowManager {
       [this.dock, this.ready.dock, s.layer !== 'appbar'],
       [this.card, this.ready.card, true],
     ];
+    if (this.dashWin && !this.dashWin.isDestroyed()) wins.push([this.dashWin, this.dashReady, true]);
     for (const [win, ready, round] of wins) {
       if (!win || win.isDestroyed() || !ready) continue;
       const hwnd = hwndOf(win);
@@ -501,8 +509,9 @@ export class WindowManager {
 
   // ---------- 设置窗口 ----------
 
-  openSettings(): void {
+  openSettings(tab?: SettingsTab): void {
     if (this.settingsWin && !this.settingsWin.isDestroyed()) {
+      if (tab) this.settingsWin.webContents.send(IPC.settingsTab, tab);
       this.settingsWin.show();
       this.settingsWin.focus();
       return;
@@ -523,7 +532,8 @@ export class WindowManager {
     this.settingsWin = w;
     this.settingsShown = false;
     this.guard(w.webContents);
-    this.deps.load(w, 'settings');
+    // 从仪表盘的「去设置里填单价」打开时，地址里带上 tab，界面一挂上就是模型价格页
+    this.deps.load(w, 'settings', tab ? { tab } : undefined);
     w.once('ready-to-show', () => setCorners(hwndOf(w), true));
     // 界面报告高度后再显示；万一没报告，半秒后照样显示
     setTimeout(() => this.showSettings(), 500);
@@ -566,6 +576,125 @@ export class WindowManager {
     if (this.settingsWin && !this.settingsWin.isDestroyed()) this.settingsWin.close();
   }
 
+  // ---------- 仪表盘（第二期：R-005、R-019） ----------
+
+  /** 打开仪表盘；已经开着（或最小化了）就还原、提到前面、给焦点。 */
+  openDashboard(): void {
+    const existing = this.dashWin;
+    if (existing && !existing.isDestroyed()) {
+      if (existing.isMinimized()) existing.restore();
+      existing.show();
+      existing.focus();
+      return;
+    }
+    const wa = this.display().workArea;
+    const saved = this.deps.store.get().dashboardBounds;
+    const bounds = this.clampDash(saved ?? {
+      width: DASH_DEFAULT.width,
+      height: DASH_DEFAULT.height,
+      x: Math.round(wa.x + (wa.width - DASH_DEFAULT.width) / 2),
+      y: Math.round(wa.y + (wa.height - DASH_DEFAULT.height) / 2),
+    });
+    const w = new BrowserWindow({
+      ...bounds,
+      show: false,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      // 透明窗口没有原生边框；改大小靠界面四边的拖动区（dashboardResize），这里只是让 setBounds 能改尺寸
+      resizable: true,
+      thickFrame: false,
+      maximizable: false,
+      fullscreenable: false,
+      minimizable: true,
+      hasShadow: false,
+      minWidth: DASH_MIN.width,
+      minHeight: DASH_MIN.height,
+      title: 'TokenDock 仪表盘',
+      icon: trayIcon(),
+      webPreferences: this.webPreferences(),
+    });
+    this.dashWin = w;
+    this.dashReady = false;
+    this.guard(w.webContents);
+    this.deps.load(w, 'dashboard');
+    w.once('ready-to-show', () => {
+      this.dashReady = true;
+      this.refreshGlass('打开仪表盘');
+      w.show();
+      w.focus();
+    });
+    // 最小化后还原、重新出现时，Windows 有时会丢掉模糊，重开一次（第 04 轮 PLAN.md 2.2）
+    w.on('restore', () => this.scheduleGlass('仪表盘还原'));
+    w.on('show', () => this.scheduleGlass('仪表盘出现'));
+    w.on('moved', () => this.saveDashBounds());
+    w.on('resized', () => this.saveDashBounds());
+    // 关窗前马上记一次（审查第 1 轮第 12 条：拖完 300 毫秒内关掉会丢掉新大小）；最小化时也取正常状态的位置
+    w.on('close', () => {
+      if (this.dashSaveTimer) clearTimeout(this.dashSaveTimer);
+      this.dashSaveTimer = null;
+      this.deps.store.update({ dashboardBounds: w.getNormalBounds() });
+    });
+    w.on('closed', () => {
+      this.dashWin = null;
+      this.dashReady = false;
+      this.dashResize = null;
+      this.deps.store.flush();
+    });
+  }
+
+  dashboardAction(action: DashboardAction): void {
+    const w = this.dashWin;
+    if (!w || w.isDestroyed()) return;
+    if (action === 'minimize') w.minimize();
+    else w.close();
+  }
+
+  /** 拖边框改大小：按下记下起点，移动时按位移改窗口，松开时记住大小（最小 920×620，不超出工作区）。 */
+  dashboardResize(edge: ResizeEdge, phase: 'start' | 'move' | 'end', x: number, y: number): void {
+    const w = this.dashWin;
+    if (!w || w.isDestroyed()) return;
+    if (phase === 'start') {
+      // 用窗口所在那块屏的工作区（审查第 1 轮第 12 条：在副屏上拖不能把窗口夹回主屏）
+      const bounds = w.getBounds();
+      this.dashResize = { edge, x, y, bounds, area: screen.getDisplayMatching(bounds).workArea };
+      return;
+    }
+    const r = this.dashResize;
+    if (!r) return;
+    if (phase === 'end') {
+      this.dashResize = null;
+      this.saveDashBounds();
+      return;
+    }
+    const next = resizeDash(r.bounds, r.edge, Math.round(x - r.x), Math.round(y - r.y), r.area, DASH_MIN);
+    w.setBounds(next);
+  }
+
+  /** 夹到窗口所在那块屏的工作区里：不比最小尺寸小、不比工作区大，整个窗口都在工作区里。 */
+  private clampDash(b: { x: number; y: number; width: number; height: number }): { x: number; y: number; width: number; height: number } {
+    const wa = screen.getDisplayMatching(b).workArea;
+    const width = Math.min(Math.max(b.width, DASH_MIN.width), wa.width);
+    const height = Math.min(Math.max(b.height, DASH_MIN.height), wa.height);
+    const x = Math.min(Math.max(b.x, wa.x), wa.x + wa.width - width);
+    const y = Math.min(Math.max(b.y, wa.y), wa.y + wa.height - height);
+    return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+  }
+
+  private saveDashBounds(): void {
+    if (this.dashSaveTimer) clearTimeout(this.dashSaveTimer);
+    this.dashSaveTimer = setTimeout(() => {
+      const w = this.dashWin;
+      if (!w || w.isDestroyed() || w.isMinimized()) return;
+      this.deps.store.update({ dashboardBounds: w.getNormalBounds() });
+    }, 300);
+  }
+
+  /** 价格表或手填单价变了：仪表盘、设置重查。 */
+  notifyPricingChanged(): void {
+    this.broadcast(IPC.pricingChanged, null, ['dashboard', 'settings']);
+  }
+
   // ---------- 菜单 ----------
 
   menuTemplate(): MenuItemConstructorOptions[] {
@@ -577,6 +706,7 @@ export class WindowManager {
       label, type: 'radio', checked: s.orientation === value, click: () => this.updateSettings({ orientation: value }),
     });
     return [
+      { label: '打开仪表盘', click: () => this.openDashboard() },
       { label: '立即刷新', click: () => void this.deps.refreshNow() },
       { label: '设置…', click: () => this.openSettings() },
       { type: 'separator' },
@@ -612,6 +742,7 @@ export class WindowManager {
       ['card', this.card],
       ['edge', this.edge],
       ['settings', this.settingsWin],
+      ['dashboard', this.dashWin],
     ];
     for (const [view, win] of targets) {
       if (only && !only.includes(view)) continue;

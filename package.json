@@ -10,15 +10,17 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run",
-    "check": "npm run typecheck && npm run test && npm run check:network && npm run check:totals-script && npm run build && npm run check:privacy",
+    "test": "vitest run --exclude tests/core/analytics/dashboard-performance.test.ts",
+    "test:perf": "vitest run tests/core/analytics/dashboard-performance.test.ts",
+    "check": "npm run typecheck && npm run test && npm run test:perf && npm run check:network && npm run check:totals-script && npm run check:dashboard-script && npm run build && npm run check:privacy",
     "package": "npm run build && node scripts/package.mjs",
     "spike": "electron spike/main.cjs",
     "check:network": "node scripts/check-network.mjs",
     "check:privacy": "node scripts/check-privacy.mjs",
     "verify:glass": "electron scripts/verify-glass.mjs",
     "status": "electron scripts/print-status.mjs",
-    "check:totals-script": "python -I scripts/verify-totals.py --self-test"
+    "check:totals-script": "python -I scripts/verify-totals.py --self-test",
+    "check:dashboard-script": "python -I scripts/verify-dashboard.py --self-test"
   },
   "dependencies": {
     "koffi": "3.3.7",

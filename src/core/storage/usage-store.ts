@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { sanitizeTitle } from '../ingest/title';
-import type { BalanceReading, QuotaProvider, QuotaReading, QuotaStore, SessionInfo, Tool, UsageEvent } from '../types';
+import type { BalanceReading, PriceOverride, PriceRates, QuotaProvider, QuotaReading, QuotaStore, ResetCreditsReading, SessionInfo, TokenCounts, Tool, UsageEvent } from '../types';
 
 export interface FileCursor {
   path: string;
@@ -24,8 +24,34 @@ export interface TokenSums {
   events: number;
 }
 
+type UsageModel = { tool: Tool; model: string };
+
+interface UsageScope {
+  from: number;
+  to: number;
+  geminiIncluded: boolean;
+  fullHistory?: boolean;
+}
+
+interface UsageBucket extends UsageModel, TokenCounts {
+  bucket: number;
+  longContext: 0 | 1;
+  events: number;
+}
+
+const inputTokens = '(uncachedInput + cacheWrite5m + cacheWrite1h + cacheRead)';
+
+function usageRange(geminiIncluded: boolean, fullHistory = false): string {
+  // 扫全部历史时按 (工具, 模型, 时间) 的覆盖索引读：分组前的排序快三成（30 万行压测，审查第 1 轮后加）
+  const scan = fullHistory ? ' INDEXED BY usage_events_model_ts' : '';
+  const filter = geminiIncluded ? '' : " AND tool != 'antigravity'";
+  return `FROM usage_events${scan} WHERE ts >= :from AND ts < :to${filter}`;
+}
+
 const tools: Tool[] = ['claude', 'codex', 'antigravity'];
 const tokenColumns = ['uncachedInput', 'cacheWrite5m', 'cacheWrite1h', 'cacheRead', 'output', 'reasoning'] as const;
+const billableTokenSums = tokenColumns.filter((column) => column !== 'reasoning')
+  .map((column) => `SUM(${column}) AS ${column}`).join(', ');
 const eventColumns = ['key', 'sessionId', 'ts', 'model', ...tokenColumns].join(', ');
 const tokenDefinitions = tokenColumns.map((column) => `${column} INTEGER NOT NULL`).join(', ');
 const maxTokens = tokenColumns.map((column) => `${column} = MAX(${column}, ?)`).join(', ');
@@ -108,6 +134,40 @@ const sessionMerge = ['title', 'lastModel', 'contextTokens', 'contextLimit'].map
  * - 已存的标题按新规则（任何字母表的邮箱）重新去隐私。
  * 只在这一次升级里做；新建的库直接走到第 2 版，删除对空表没有影响。
  */
+/**
+ * 第 4 版（第二期，plan/04-dashboard/PLAN.md 2.2；plan/05-reset-count/PLAN.md 2.2）：
+ * - 两条索引：按工具 + 时间、按工具 + 会话 + 时间（趋势按工具筛、运行中会话求和用）。
+ * - price_overrides：用户手填的单价（美元 / token）。
+ * - reset_credits：重置卡读数，数字变了才写一行。
+ * - Claude 子代理以后单独记一行会话（派活单 06）。旧库里子代理的数据混在父会话那一行，
+ *   所以清掉 Claude 的会话行和读取进度，下次启动时全部重读：用量记录按去重键合并，不会重复。
+ */
+/** 扫全部历史用的覆盖索引（概览、全部柱状；30 万行时分组快三成）。 */
+const modelTsIndex = 'CREATE INDEX IF NOT EXISTS usage_events_model_ts ON usage_events(tool, model, ts, uncachedInput, cacheWrite5m, cacheWrite1h, cacheRead, output);';
+
+const schemaV4 = `
+  CREATE INDEX IF NOT EXISTS usage_events_tool_ts ON usage_events(tool, ts);
+  CREATE INDEX IF NOT EXISTS usage_events_session ON usage_events(tool, sessionId, ts);
+  CREATE TABLE IF NOT EXISTS price_overrides (
+    model TEXT PRIMARY KEY, input REAL NOT NULL, output REAL NOT NULL,
+    cacheRead REAL, cacheWrite REAL, cacheWrite1h REAL, updatedAt INTEGER NOT NULL
+  ) STRICT, WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS reset_credits (
+    id INTEGER PRIMARY KEY, provider TEXT NOT NULL, count INTEGER NOT NULL,
+    expiresAt TEXT NOT NULL, seenAt INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS reset_credits_latest ON reset_credits(provider, seenAt DESC, id DESC);
+`;
+
+function migrateToV4(db: DatabaseSync): void {
+  db.exec(schemaV4);
+  db.exec(`
+    DELETE FROM sessions WHERE tool = 'claude';
+    DELETE FROM file_cursors WHERE tool = 'claude';
+    PRAGMA user_version = 4;
+  `);
+}
+
 function migrateToV2(db: DatabaseSync): void {
   db.exec(`
     DELETE FROM usage_events WHERE tool = 'codex' AND key LIKE 'codex:%:%';
@@ -204,7 +264,13 @@ export class UsageStore implements QuotaStore {
         db.exec('PRAGMA user_version = 3;');
         version = 3;
       }
-      if (version !== 3) throw new Error(`Unsupported usage database version: ${version}`);
+      if (version === 3) {
+        migrateToV4(db);
+        version = 4;
+      }
+      if (version !== 4) throw new Error(`Unsupported usage database version: ${version}`);
+      // 第 4 版发布前后加的覆盖索引：开发时建的第 4 版库没有它，查全部历史时 INDEXED BY 会报错，所以每次打开都补
+      db.exec(modelTsIndex);
       db.exec('COMMIT');
       return new UsageStore(db);
     } catch (error) {
@@ -271,6 +337,23 @@ export class UsageStore implements QuotaStore {
     this.statements.writeClaudeTitle.run(sessionId, null);
   }
 
+  writeSessionTitle(tool: Tool, sessionId: string, title: string | null): void {
+    this.db.prepare(`
+      INSERT INTO sessions (tool, sessionId, title) VALUES (?, ?, ?)
+      ON CONFLICT (tool, sessionId) DO UPDATE SET title = excluded.title
+    `).run(tool, sessionId, title);
+  }
+
+  /**
+   * 同一个会话里先记成占位名的用量和会话改成真名（Antigravity 的模型名比用量晚到，审查第 1 轮第 4 条）。
+   * 返回改了几行用量。
+   */
+  renameSessionModel(tool: Tool, sessionId: string, from: string, to: string): number {
+    const changed = this.db.prepare('UPDATE usage_events SET model = ? WHERE tool = ? AND sessionId = ? AND model = ?').run(to, tool, sessionId, from);
+    this.db.prepare('UPDATE sessions SET lastModel = ? WHERE tool = ? AND sessionId = ? AND lastModel = ?').run(to, tool, sessionId, from);
+    return Number(changed.changes);
+  }
+
   getCursor(path: string): FileCursor | null {
     return (this.statements.getCursor.get(path) as unknown as FileCursor | undefined) ?? null;
   }
@@ -311,6 +394,120 @@ export class UsageStore implements QuotaStore {
 
   sessionsActiveSince(since: number): SessionInfo[] {
     return this.statements.activeSessions.all(since) as unknown as SessionInfo[];
+  }
+
+  firstUsageTs(geminiIncluded: boolean): number | null {
+    const filter = geminiIncluded ? '' : "WHERE tool != 'antigravity'";
+    const row = this.db.prepare(`SELECT ts FROM usage_events ${filter} ORDER BY ts LIMIT 1`).get();
+    return (row?.ts as number | undefined) ?? null;
+  }
+
+  usageModels({ from, to, geminiIncluded, fullHistory }: UsageScope): UsageModel[] {
+    return this.db.prepare(`SELECT DISTINCT tool, model ${usageRange(geminiIncluded, fullHistory)}`)
+      .all({ from, to }) as unknown as UsageModel[];
+  }
+
+  modelTokenTotals(): (UsageModel & { tokens: number })[] {
+    return this.db.prepare(`
+      SELECT tool, model, SUM(${inputTokens} + output) AS tokens
+      FROM usage_events GROUP BY tool, model ORDER BY tokens DESC, tool, model
+    `).all() as unknown as (UsageModel & { tokens: number })[];
+  }
+
+  /** 调用方按本地日历给出边界，SQLite 按相邻边界和单次请求的长上下文档位求和。 */
+  usageByBucket(
+    { from, to, geminiIncluded, fullHistory }: UsageScope,
+    boundaries: readonly number[],
+    thresholds: readonly (UsageModel & { threshold: number })[],
+  ): UsageBucket[] {
+    const segments: { start: number; end: number; size: number; index: number }[] = [];
+    for (let index = 0; index < boundaries.length - 1; index++) {
+      const start = boundaries[index]!;
+      const end = boundaries[index + 1]!;
+      const size = end - start;
+      if (size <= 0) continue;
+      const previous = segments.at(-1);
+      if (previous?.size === size && previous.end === start && previous.index + (start - previous.start) / size === index) {
+        previous.end = end;
+      } else {
+        segments.push({ start, end, size, index });
+      }
+    }
+    if (segments.length === 0) return [];
+
+    // 合并等长的桶，只在夏令时等边界切换公式。整数除法取桶编号。
+    const params: Record<string, number | bigint | string> = { from, to };
+    const bucketFormulas = segments.map(({ start, size, index }, i) => {
+      params[`start${i}`] = BigInt(start);
+      params[`size${i}`] = BigInt(size);
+      return `(${index} + (ts - :start${i}) / :size${i})`;
+    });
+    const bucketCases = segments.slice(0, -1).map(({ end }, i) => {
+      params[`end${i}`] = end;
+      return `WHEN ts < :end${i} THEN ${bucketFormulas[i]}`;
+    });
+    const lastFormula = bucketFormulas.at(-1)!;
+    const bucket = bucketCases.length === 0 ? lastFormula : `CASE ${bucketCases.join(' ')} ELSE ${lastFormula} END`;
+
+    const tiers = thresholds.map(({ tool, model, threshold }, i) => {
+      params[`tool${i}`] = tool;
+      params[`model${i}`] = model;
+      params[`threshold${i}`] = threshold;
+      return `WHEN tool = :tool${i} AND model = :model${i} THEN ${inputTokens} > :threshold${i}`;
+    });
+    const tier = tiers.length === 0 ? '0' : `CASE ${tiers.join(' ')} ELSE 0 END`;
+
+    return this.db.prepare(`
+      SELECT ${bucket} AS bucket, tool, model, ${tier} AS longContext, ${billableTokenSums}, COUNT(*) AS events
+      ${usageRange(geminiIncluded, fullHistory)} GROUP BY tool, model, bucket, longContext
+    `).all(params) as unknown as UsageBucket[];
+  }
+
+  activeUsageDuration({ from, to, geminiIncluded }: UsageScope): number {
+    // 时间索引已排序。把时间戳一次读出，避免逐条创建 SQLite 结果对象。
+    const row = this.db.prepare(`
+      SELECT json_group_array(ts) AS timestamps FROM (
+        SELECT ts ${usageRange(geminiIncluded)} ORDER BY ts
+      )
+    `).get({ from, to });
+    if (typeof row?.timestamps !== 'string') return 0;
+    const timestamps = JSON.parse(row.timestamps) as number[];
+    let elapsed = 0;
+    for (let i = 1; i < timestamps.length; i++) {
+      const gap = timestamps[i]! - timestamps[i - 1]!;
+      if (gap <= 300_000) elapsed += gap;
+    }
+    return elapsed;
+  }
+
+  activeSessionRoots(tool: Tool, since: number): { sessionId: string; lastActiveAt: number }[] {
+    return this.db.prepare(`
+      SELECT COALESCE(parentSessionId, sessionId) AS rootId, MAX(lastTs) AS lastActiveAt
+      FROM sessions INDEXED BY sessions_last_ts
+      WHERE lastTs >= ? AND tool = ? GROUP BY rootId ORDER BY lastActiveAt DESC, rootId
+    `).all(since, tool).map(({ rootId, lastActiveAt }) => ({
+      sessionId: rootId as string, lastActiveAt: lastActiveAt as number,
+    }));
+  }
+
+  rootSessionDetails(tool: Tool, sessionId: string):
+    Pick<SessionWrite, 'title' | 'firstTs' | 'lastModel' | 'contextTokens' | 'contextLimit'> & { subagents: number } {
+    return this.db.prepare(`
+      SELECT root.title, COALESCE(root.firstTs, children.firstTs) AS firstTs,
+        root.lastModel, root.contextTokens, root.contextLimit, children.subagents
+      FROM (
+        SELECT COUNT(*) AS subagents, MIN(firstTs) AS firstTs
+        FROM sessions WHERE tool = :tool AND parentSessionId = :sessionId
+      ) AS children LEFT JOIN sessions AS root
+        ON root.tool = :tool AND root.sessionId = :sessionId AND root.parentSessionId IS NULL
+    `).get({ tool, sessionId }) as unknown as ReturnType<UsageStore['rootSessionDetails']>;
+  }
+
+  sessionModelTotals(tool: Tool, sessionId: string): { model: string; tokens: number }[] {
+    return this.db.prepare(`
+      SELECT model, SUM(${inputTokens} + output) AS tokens
+      FROM usage_events WHERE tool = ? AND sessionId = ? GROUP BY model ORDER BY tokens DESC, model
+    `).all(tool, sessionId) as { model: string; tokens: number }[];
   }
 
   saveQuota(reading: QuotaReading): void {
@@ -377,6 +574,71 @@ export class UsageStore implements QuotaStore {
 
   private balanceRow(): BalanceRow | undefined {
     return this.statements.latestBalance.get() as unknown as BalanceRow | undefined;
+  }
+
+  // ---------- 第二期：手填单价（派活单 04 调用） ----------
+
+  listPriceOverrides(): PriceOverride[] {
+    type Row = PriceRates & { model: string; updatedAt: number };
+    return (this.db.prepare('SELECT * FROM price_overrides ORDER BY model').all() as unknown as Row[])
+      .map(({ model, updatedAt, input, output, cacheRead, cacheWrite, cacheWrite1h }) => ({
+        model, updatedAt, rates: { input, output, cacheRead, cacheWrite, cacheWrite1h },
+      }));
+  }
+
+  /** rates 为 null 时删掉这个模型的手填单价。 */
+  setPriceOverride(model: string, rates: PriceRates | null, now: number): void {
+    if (rates === null) {
+      this.db.prepare('DELETE FROM price_overrides WHERE model = ?').run(model);
+      return;
+    }
+    this.db.prepare(`
+      INSERT INTO price_overrides (model, input, output, cacheRead, cacheWrite, cacheWrite1h, updatedAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (model) DO UPDATE SET input = excluded.input, output = excluded.output,
+        cacheRead = excluded.cacheRead, cacheWrite = excluded.cacheWrite,
+        cacheWrite1h = excluded.cacheWrite1h, updatedAt = excluded.updatedAt
+    `).run(model, rates.input, rates.output, rates.cacheRead, rates.cacheWrite, rates.cacheWrite1h, now);
+  }
+
+  // ---------- 第二期：重置卡（第 05 轮） ----------
+
+  /** 数字（张数、过期时间）没变时只更新读数时间；比库里最新的还旧就不写。 */
+  saveResetCredits(reading: ResetCreditsReading): void {
+    this.transaction(() => {
+      const latest = this.latestResetCredits(reading.provider);
+      if (latest && reading.seenAt < latest.seenAt) return;
+      const expiresAt = JSON.stringify(reading.expiresAt);
+      if (latest && latest.count === reading.count && JSON.stringify(latest.expiresAt) === expiresAt) {
+        this.db.prepare(`
+          UPDATE reset_credits SET seenAt = ? WHERE id = (
+            SELECT id FROM reset_credits WHERE provider = ? AND count BETWEEN 0 AND 1000 ORDER BY seenAt DESC, id DESC LIMIT 1
+          )
+        `).run(reading.seenAt, reading.provider);
+        return;
+      }
+      this.db.prepare('INSERT INTO reset_credits (provider, count, expiresAt, seenAt) VALUES (?, ?, ?, ?)')
+        .run(reading.provider, reading.count, expiresAt, reading.seenAt);
+    });
+  }
+
+  latestResetCredits(provider: QuotaProvider): ResetCreditsReading | null {
+    // 在 SQL 里过滤，避免 node:sqlite 读取超出安全整数范围的 count 时抛错。
+    const row = this.db.prepare(`
+      SELECT count, expiresAt, seenAt FROM reset_credits
+      WHERE provider = ? AND count BETWEEN 0 AND 1000
+      ORDER BY seenAt DESC, id DESC LIMIT 1
+    `).get(provider) as { count: number; expiresAt: string; seenAt: number } | undefined;
+    if (!row) return null;
+    let expiresAt: number[] = [];
+    try {
+      const parsed: unknown = JSON.parse(row.expiresAt);
+      // 只要能转成时间的数（JavaScript 日期上限 ±8.64e15 毫秒），以前存进来的离谱值不让快照出错（审查第 1 轮第 2 条）
+      if (Array.isArray(parsed)) expiresAt = parsed.filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 8.64e15);
+    } catch {
+      // 坏了就当没有过期时间
+    }
+    return { provider, count: row.count, expiresAt, seenAt: row.seenAt };
   }
 
   /** @internal The rollout keeps its identity when it is moved to the archive. */

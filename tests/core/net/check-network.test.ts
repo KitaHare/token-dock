@@ -124,3 +124,31 @@ it('.tsx：只在注释里提到 fetch( 不算违规', async () => {
   const result = await scan(dir.path);
   expect(result.status).toBe(0);
 });
+
+it('启动其他程序（child_process）只许在问 Codex 要重置卡的那个文件里（第 05 轮；审查第 1 轮第 17 条）', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-network-'));
+  await mkdir(join(dir.path, 'main', 'core-host'), { recursive: true });
+  await writeFile(join(dir.path, 'main', 'core-host', 'codex-appserver.ts'), "import { spawn } from 'node:child_process';\n");
+  await writeFile(join(dir.path, 'other.ts'), ["import { exec } from 'child_process';", "const cp = require('node:child_process');"].join('\n'));
+
+  const result = await scan(dir.path);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(/other\.ts:1 .*child_process/);
+  expect(result.stderr).toMatch(/other\.ts:2 .*child_process/);
+  expect(result.stderr).not.toContain('codex-appserver');
+});
+
+it('联网入口文件只免联网检查，在里面启动其他程序照样报出来（审查第 2 轮第 7 条）', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-network-'));
+  await mkdir(join(dir.path, 'main', 'net'), { recursive: true });
+  await mkdir(join(dir.path, 'core', 'net'), { recursive: true });
+  await writeFile(join(dir.path, 'main', 'net', 'raw-request.ts'), ["import { net } from 'electron';", 'net.fetch(url);', "import { spawn } from 'node:child_process';"].join('\n'));
+  await writeFile(join(dir.path, 'core', 'net', 'guarded-fetch.ts'), ['fetch(url);', "const cp = require('child_process');"].join('\n'));
+
+  const result = await scan(dir.path);
+  expect(result.status).toBe(1);
+  const lines = result.stderr.trim().split(/\r?\n/);
+  expect(lines).toHaveLength(2);
+  expect(result.stderr).toMatch(/raw-request\.ts:3 .*child_process/);
+  expect(result.stderr).toMatch(/guarded-fetch\.ts:2 .*child_process/);
+});

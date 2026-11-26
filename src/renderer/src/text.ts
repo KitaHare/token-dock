@@ -1,7 +1,7 @@
 // 界面上的文字（设计稿 draft-5 的写法）。纯函数，单元测试覆盖。
-import type { DeepSeekInterval, GlassFallbackReason, ProviderCard, ProviderId, QuotaWindow } from '@shared/contracts';
-import { formatMoney, formatPercent, formatTokens } from '@shared/format';
-import { resetText, updatedText } from '@shared/time-text';
+import type { ActiveSession, DeepSeekInterval, GlassFallbackReason, ProviderCard, ProviderId, QuotaWindow, ResetCredits } from '@shared/contracts';
+import { formatMoney, formatPercent, formatRemaining, formatTokens, formatUsd } from '@shared/format';
+import { agoText, resetText, updatedText } from '@shared/time-text';
 
 export const NAMES: Record<ProviderId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek' };
 export const SETTING_NAMES: Record<ProviderId, string> = {
@@ -64,6 +64,29 @@ export function deepseekDockLabel(card: ProviderCard): string {
 }
 
 /** 读屏用的完整说明：悬停卡是单独的窗口，读屏读不到，所以把内容放进按钮的描述里（Gemini 审稿第 12 条）。 */
+/**
+ * 重置卡现在还剩几张、各自还剩多久过期（早的在前）。读数之后已经过期的卡从张数里减掉（审查第 1 轮第 6 条）；
+ * 没有过期时间的卡照算。悬停卡和读屏说明共用。
+ */
+export function liveResets(r: ResetCredits, now: number): { count: number; left: number[] } {
+  const all = r.expiresAt.map((e) => Date.parse(e) - now);
+  const left = all.filter((ms) => ms > 0);
+  return { count: Math.max(0, r.count - (all.length - left.length)), left };
+}
+
+/** 「不含 N 个没单价的模型（名字）」；全有单价时是空串（第 04 轮方案「没单价的模型」；审查第 2 轮第 5 条）。 */
+export function unpricedNote(models: readonly string[] | undefined): string {
+  const list = models ?? [];
+  return list.length ? `不含 ${list.length} 个没单价的模型（${list.join('、')}）` : '';
+}
+
+/** 悬停卡、小条费用的提示：算不出（用到的模型都没单价）时写明原因；只算了一部分时写明不含哪些。 */
+export function costTip(usd: number | null, unpriced?: readonly string[]): string {
+  if (usd === null) return '用到的模型都没有单价，可以在设置的「模型价格」里填';
+  const note = unpricedNote(unpriced);
+  return note ? `按 API 单价折算，${note}，可以在设置的「模型价格」里填` : '按 API 单价折算';
+}
+
 export function srText(card: ProviderCard, now: number, interval: DeepSeekInterval): string {
   if (card.status === 'loading') return LOADING_TEXT[card.id];
   const notice = card.notice ? `${card.notice.title}。${card.notice.text}` : '';
@@ -78,6 +101,28 @@ export function srText(card: ProviderCard, now: number, interval: DeepSeekInterv
   const plan = card.plan ? `${card.plan} 套餐；` : '';
   const five = `5 小时剩 ${pct(card.fiveHour)}${card.fiveHour?.isReset ? '（已重置）' : ''}，${resetLine(card, 'fiveHour', now)}`;
   const week = `一周剩 ${pct(card.week)}${card.week?.isReset ? '（已重置）' : ''}，${resetLine(card, 'week', now)}`;
-  const totals = card.today.tokens === null ? '' : `今日 ${formatTokens(card.today.tokens)} token，本月 ${formatTokens(card.month.tokens ?? 0)} token；`;
-  return `${plan}${five}；${week}；${totals}${updated}。${notice}`;
+  const cost = (v: number | null, unpriced: readonly string[] | undefined) => {
+    if (v === null) return '（用到的模型没有单价）';
+    const note = unpricedNote(unpriced);
+    return `（约 ${formatUsd(v)}${note ? `，${note}` : ''}）`;
+  };
+  const totals = card.today.tokens === null ? '' : `今日 ${formatTokens(card.today.tokens)} token${cost(card.today.costUsd, card.today.unpricedModels)}，本月 ${formatTokens(card.month.tokens ?? 0)} token${cost(card.month.costUsd, card.month.unpricedModels)}；`;
+  const r = card.resets ? liveResets(card.resets, now) : null;
+  const resets = r ? `reset ${r.count}${r.left.length ? `（分别还有 ${r.left.map(formatRemaining).join('、')} 过期）` : ''}；` : '';
+  const sess = card.sessions.length ? `运行中的会话 ${card.activeSessions} 个；` : '';
+  return `${plan}${five}；${week}；${totals}${resets}${sess}${updated}。${notice}`;
+}
+
+/** 会话标题；没有标题写「未命名会话（19:42 开始）」（设计稿 7 审稿第 10 条）。 */
+export function sessionTitle(s: ActiveSession): string {
+  if (s.title) return s.title;
+  const d = new Date(s.startedAt);
+  return `未命名会话（${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} 开始）`;
+}
+
+/** 会话第二行：最后活动、子代理在前，模型名放最后（太长只截模型名）：「刚刚 · 3 子代理 · gpt-6.2-sol +1 模型」。 */
+export function sessionMeta(s: ActiveSession, now: number): string {
+  const sub = s.subagents ? ` · ${s.subagents} 子代理` : '';
+  const models = s.modelsCount > 1 ? `${s.primaryModel} +${s.modelsCount - 1} 模型` : s.primaryModel;
+  return `${agoText(Date.parse(s.lastActiveAt), now)}${sub} · ${models}`;
 }

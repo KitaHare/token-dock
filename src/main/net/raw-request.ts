@@ -1,12 +1,15 @@
 // 数据核心的传输层（core/net/guarded-fetch.ts 的 RawRequest），白名单在 guarded-fetch 里检查。
 // - 127.0.0.1（Antigravity 本机服务）：用 Node 自己的 http，不走代理。
-// - 其他（只有 api.deepseek.com）：用 Electron 的 net.fetch，自动跟随系统代理。
+// - 其他（api.deepseek.com、第二期的 LiteLLM 价格表）：用 Electron 的 net.fetch，自动跟随系统代理。
+// 响应体有大小上限：默认 1MB，请求可以自己给（价格表 20MB）；超了就报错，不悄悄返回空（第 04 轮 PLAN.md 2.7）。
 // 两边都不跟随跳转（跳转可能把令牌带离本机）。只能在这个文件夹里写联网代码（scripts/check-network.mjs）。
 import http from 'node:http';
 import { net } from 'electron';
 import type { RawRequest } from '../../core/net/guarded-fetch';
 
 const MAX_BODY = 1024 * 1024;
+const limitOf = (req: Parameters<RawRequest>[0]): number =>
+  typeof req.maxBytes === 'number' && Number.isFinite(req.maxBytes) && req.maxBytes > 0 ? req.maxBytes : MAX_BODY;
 
 function loopback(req: Parameters<RawRequest>[0]): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
@@ -26,7 +29,7 @@ function loopback(req: Parameters<RawRequest>[0]): Promise<{ status: number; tex
         let size = 0;
         res.on('data', (c: Buffer) => {
           size += c.length;
-          if (size > MAX_BODY) {
+          if (size > limitOf(req)) {
             r.destroy(new Error('响应太大'));
             return;
           }
@@ -51,8 +54,24 @@ async function remote(req: Parameters<RawRequest>[0]): Promise<{ status: number;
     redirect: 'error',
     signal: AbortSignal.timeout(req.timeoutMs),
   });
-  const text = await res.text();
-  return { status: res.status, text: text.length > MAX_BODY ? '' : text };
+  // 边读边数字节，超过上限马上停，不把整个响应读进内存
+  const limit = limitOf(req);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (res.body) {
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel();
+        throw new Error('响应太大');
+      }
+      chunks.push(value);
+    }
+  }
+  return { status: res.status, text: Buffer.concat(chunks).toString('utf8') };
 }
 
 export const rawRequest: RawRequest = (req) => (req.url.startsWith('http://127.0.0.1:') ? loopback(req) : remote(req));

@@ -26,16 +26,29 @@ export type CardStatus = 'live' | 'stale' | 'error' | 'never' | 'loading';
  */
 export type ProviderIssue = 'no-key' | 'not-running' | 'network' | 'http-error' | 'bad-format' | 'no-data' | 'idle';
 
+/** 运行中的会话（R-012，第二期）：最近 2 分钟有新记录的根会话。 */
 export interface ActiveSession {
   sessionId: string;
-  title: string;
+  /** 没有标题时是 null，界面写「未命名会话（HH:MM 开始）」。 */
+  title: string | null;
+  startedAt: string;
   modelsCount: number;
+  /** 这个会话里 token 最多的模型（含子代理）。 */
   primaryModel: string;
   subagents: number;
   lastActiveAt: string;
   isRunning: boolean;
+  /** 整个会话（含子代理）的 token。 */
   totalTokens: number;
+  /** 最近一次请求的输入侧 ÷ 上下文上限 × 100；不知道上限时是 null。 */
   contextPercent: number | null;
+}
+
+/** 重置卡（R-021，第 05 轮）。expiresAt 是可用的卡的过期时间（ISO），早的在前。 */
+export interface ResetCredits {
+  count: number;
+  expiresAt: string[];
+  seenAt: string;
 }
 
 export interface ProviderCard {
@@ -56,11 +69,14 @@ export interface ProviderCard {
   notice: { title: string; text: string; badge: string } | null;
   updatedAt: string | null;
   /** 第一期 Gemini、DeepSeek 为 null（Gemini token 第二期接入）。 */
-  today: { tokens: number | null; costUsd: number | null };
-  month: { tokens: number | null; costUsd: number | null };
+  // unpricedModels：有用量但没单价、没算进 costUsd 的模型（审查第 2 轮第 5 条，界面写「不含 N 个没单价的模型」）
+  today: { tokens: number | null; costUsd: number | null; unpricedModels: string[] };
+  month: { tokens: number | null; costUsd: number | null; unpricedModels: string[] };
   activeSessions: number;
-  /** 第二期（R-012）。第一期为空数组。 */
+  /** 运行中的会话，最近活动的在前，最多 5 个（R-012）；只有 claude、codex 有。 */
   sessions: ActiveSession[];
+  /** 重置卡（R-021）。三家都有这个字段，第 05 轮只有 codex 会有值；null 时不显示。 */
+  resets: ResetCredits | null;
 }
 
 export interface DockSnapshot {
@@ -68,8 +84,12 @@ export interface DockSnapshot {
   /** 首次启动还没读完近两天的日志时为 null，界面显示「读取中」。 */
   todayTokens: number | null;
   todayCostUsd: number | null;
+  /** 今日有用量但没单价、没算进 todayCostUsd 的模型。 */
+  todayUnpricedModels: string[];
   runningSessions: number | null;
   tokensPerSecond: number | null;
+  /** 今日 token 和费用里有没有算 Gemini（Q-001 退路时为 false）。 */
+  geminiIncluded: boolean;
   /** 后台补历史的进度；补完或没在补时为 null。 */
   backfill: { percent: number } | null;
   /** 按设置的顺序、只含要显示的。 */
@@ -90,6 +110,8 @@ export interface Settings {
   glassTransparency: number;
   /** 应急项，不出现在设置界面：fallback = 一直用半透明深色、不开磨砂（第 02 轮 PLAN.md 第 3 节 3）。 */
   glassMode: 'auto' | 'fallback';
+  /** 仪表盘上次的位置和大小（逻辑像素）；主进程自己记，界面改不了。 */
+  dashboardBounds: { x: number; y: number; width: number; height: number } | null;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -101,6 +123,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autostart: false,
   glassTransparency: 80,
   glassMode: 'auto',
+  dashboardBounds: null,
 };
 
 export type GlassFallbackReason = 'transparency-off' | 'high-contrast' | 'unsupported' | 'api-failed' | 'forced';
@@ -112,7 +135,7 @@ export type HoverState = { id: ProviderId; pinned: boolean } | null;
 /** 小条上某一家按钮的位置（相对小条窗口左上角，逻辑像素）。 */
 export interface AnchorRect { x: number; y: number; width: number; height: number }
 
-export type ViewName = 'dock' | 'card' | 'settings' | 'edge';
+export type ViewName = 'dock' | 'card' | 'settings' | 'edge' | 'dashboard';
 
 export interface InitialState {
   snapshot: DockSnapshot | null;
@@ -120,6 +143,121 @@ export interface InitialState {
   glass: GlassStatus;
   hover: HoverState;
 }
+
+// ---------------- 第二期：仪表盘（R-008）和价格（R-010、R-011） ----------------
+// 方案 plan/04-dashboard/PLAN.md 2.2、2.3。日期一律是本机时区的「YYYY-MM-DD」。
+
+/** 仪表盘里「按工具」的名字：claude = Claude，codex = GPT，gemini = Gemini（Antigravity）。 */
+export type UsageToolId = 'claude' | 'codex' | 'gemini';
+export type TrendGroupBy = 'tool' | 'model';
+export type TrendChartType = 'bars' | 'kline';
+export type TrendRange = '7d' | '30d' | '90d' | '1y' | 'all';
+
+/** 合计费用：只加有单价的；范围里有用量但全部没单价时 usd 为 null；没有用量时为 0。 */
+export interface CostSummary { usd: number | null; unpricedModels: string[] }
+
+export interface HeatmapCell { date: string; tokens: number; costUsd: number | null }
+
+/** 占比、图例的一行。按工具时 id = tool；按模型时 id = 模型名。 */
+export interface BreakdownItem {
+  id: string;
+  tool: UsageToolId;
+  tokens: number;
+  /** 0–100。 */
+  sharePercent: number;
+  /** 这一行的费用；这一行全部没有单价时为 null。 */
+  costUsd: number | null;
+  unpricedModels: string[];
+}
+
+export interface OverviewData {
+  generatedAt: string;
+  totalTokens: number;
+  totalCost: CostSummary;
+  activeDays: number;
+  /** 今天还没用时，算到昨天为止。 */
+  currentStreakDays: number;
+  /** 把所有回复按时间排好，相邻两条隔 5 分钟以内的那段才算。 */
+  activeMinutes: number;
+  peakDay: { date: string; tokens: number } | null;
+  topModel: { model: string; tool: UsageToolId; tokens: number } | null;
+  /** 模型回复的次数（第 8 节 3A）。 */
+  messages: number;
+  /** 从「本周一往前 52 周的那个周一」到今天，每天一格，按日期升序；没用量的天 tokens = 0、costUsd = 0。 */
+  heatmap: HeatmapCell[];
+  /** 按 token 从多到少，全部列出（界面自己合「其他 N 个」）。 */
+  byModel: BreakdownItem[];
+  byTool: BreakdownItem[];
+  /** Q-001 退路：Gemini 没计入时 included = false，reason 是给用户看的中文。 */
+  gemini: { included: boolean; reason: string | null };
+}
+
+export interface TrendsQuery {
+  groupBy: TrendGroupBy;
+  chart: TrendChartType;
+  range: TrendRange;
+  /** 图例里选中的组（工具 id 或模型名）；null = 全部。 */
+  include: string[] | null;
+}
+
+/** 柱状图的一根：start 是这一天，或这一周的周一。只含选中的组。 */
+export interface TrendBar { start: string; totalTokens: number; costUsd: number | null; bySeries: Record<string, number> }
+
+/** K 线的一根（波动 K 线，第 01 轮 PLAN.md 2.8）。activeSlots = 有用量的小时数（按天）或天数（按周）；0 时其余都是 0。 */
+export interface TrendCandle {
+  start: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  totalTokens: number;
+  costUsd: number | null;
+  activeSlots: number;
+}
+
+export interface TrendsData {
+  query: TrendsQuery;
+  /** 柱状：7/30/90 天按天，1 年、全部按周；K 线：7/30 天按天（由小时算），其余按周（由天算）。 */
+  granularity: 'day' | 'week';
+  /** 图例：整个范围里每一组的合计（不受 include 影响），按 token 从多到少。 */
+  series: BreakdownItem[];
+  bars: TrendBar[] | null;
+  kline: TrendCandle[] | null;
+  gemini: { included: boolean; reason: string | null };
+}
+
+/** 设置「模型价格」页的一行。单价单位是「美元 / 百万 token」。 */
+export interface ModelPriceRow {
+  model: string;
+  tool: UsageToolId;
+  /** 这个模型用过的 token 总数。 */
+  tokens: number;
+  source: 'override' | 'litellm' | 'bundled' | 'missing';
+  /** 配到的价格表条目；手填、没单价时为 null。 */
+  matchedKey: string | null;
+  per1M: { input: number; output: number; cacheRead: number | null; cacheWrite: number | null; cacheWrite1h: number | null } | null;
+  /** 有长上下文阶梯时：门槛和阶梯单价（同样是每百万 token）。 */
+  longContext: { threshold: number; per1M: { input: number; output: number; cacheRead: number | null } } | null;
+  /** 手填过、而价格表里也有这个模型时为 true（编辑区显示「恢复 LiteLLM 的单价」，否则「删掉手填的单价」）。 */
+  hasCatalogPrice: boolean;
+}
+
+export interface PricingState {
+  /** 正在用哪份价格表：下载的缓存，还是安装包里带的。 */
+  source: 'litellm' | 'bundled';
+  lastSyncedAt: string | null;
+  /** 上一次更新失败的原因（中文）；成功后清空。 */
+  lastError: string | null;
+  syncing: boolean;
+  catalogSize: number;
+  /** 没单价的排前面，其余按用量从多到少。 */
+  rows: ModelPriceRow[];
+}
+
+export type DashboardAction = 'minimize' | 'close';
+/** 仪表盘四边四角的拖动区（透明窗口没有原生边框，改大小靠界面上的拖动区，用户 1B）。 */
+export type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+export type SettingsTab = 'general' | 'pricing';
 
 /** 预加载脚本暴露给界面的 window.tokendock。 */
 export interface TokenDockApi {
@@ -136,8 +274,23 @@ export interface TokenDockApi {
   previewSettings(patch: Partial<Settings>): void;
   /** 小条、悬停卡、设置窗口报告内容尺寸（逻辑像素）；key 用来分辨悬停卡换了哪一家。 */
   reportContentSize(size: { width: number; height: number; key?: string }): void;
-  openSettings(): void;
+  openSettings(tab?: SettingsTab): void;
   closeSettings(): void;
+  /** 打开或还原仪表盘（已开着就提到前面、给焦点）。 */
+  openDashboard(): void;
+  dashboardAction(action: DashboardAction): void;
+  /** 拖边框改大小：按下时 start，移动时 move，松开时 end；坐标是屏幕上的逻辑像素。 */
+  dashboardResize(edge: ResizeEdge, phase: 'start' | 'move' | 'end', screenX: number, screenY: number): void;
+  getOverview(): Promise<OverviewData>;
+  getTrends(query: TrendsQuery): Promise<TrendsData>;
+  getPricing(): Promise<PricingState>;
+  syncPricing(): Promise<PricingState>;
+  /** per1M 为 null 时删掉手填的单价。 */
+  setPriceOverride(model: string, per1M: ModelPriceRow['per1M']): Promise<PricingState>;
+  /** 价格表更新或手填单价变了以后通知（仪表盘、设置据此重查）。 */
+  onPricingChanged(cb: () => void): () => void;
+  /** 设置窗口里要打开哪一页（从仪表盘的「去设置里填单价」来）。 */
+  onSettingsTab(cb: (tab: SettingsTab) => void): () => void;
   hoverEnter(id: ProviderId, rect: AnchorRect): void;
   hoverLeave(): void;
   togglePin(id: ProviderId, rect: AnchorRect): void;
@@ -167,4 +320,14 @@ export const IPC = {
   cardPointer: 'hover:cardPointer',
   keyboardFocus: 'dock:keyboardFocus',
   contextMenu: 'dock:contextMenu',
+  openDashboard: 'window:openDashboard',
+  dashboardAction: 'window:dashboardAction',
+  dashboardResize: 'window:dashboardResize',
+  getOverview: 'dashboard:getOverview',
+  getTrends: 'dashboard:getTrends',
+  getPricing: 'pricing:get',
+  syncPricing: 'pricing:sync',
+  setPriceOverride: 'pricing:setOverride',
+  pricingChanged: 'pricing:changed',
+  settingsTab: 'settings:tab',
 } as const;

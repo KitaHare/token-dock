@@ -3,7 +3,7 @@
 // 防误截：背景窗口置顶、截图只截背景窗口那一块、保存前核对背景像素（对不上说明有别的窗口挡在前面，不保存）。
 // 用单独的数据目录（不碰用户自己的设置）；结果写进 projects/token-dock/evidence/build-1/。
 import { app, BrowserWindow, desktopCapturer, screen } from 'electron';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -97,6 +97,28 @@ const GetWindow = user32.func('intptr_t __stdcall GetWindow(intptr_t h, uint32_t
 const IsWindowVisible = user32.func('bool __stdcall IsWindowVisible(intptr_t h)');
 const GetWindowRectV = user32.func('bool __stdcall GetWindowRect(intptr_t h, _Out_ V_RECT *r)');
 const GetWindowLongPtrW = user32.func('intptr_t __stdcall GetWindowLongPtrW(intptr_t h, int idx)');
+// 压在背景上的别人窗口是谁：只记窗口类名和程序文件名，不记标题（标题可能带用户的文档名）
+const GetClassNameW = user32.func('int __stdcall GetClassNameW(intptr_t h, _Out_ uint16_t *buf, int max)');
+const GetWindowThreadProcessId = user32.func('uint32_t __stdcall GetWindowThreadProcessId(intptr_t h, _Out_ uint32_t *pid)');
+const kernel32 = koffi.load('kernel32.dll');
+const OpenProcess = kernel32.func('intptr_t __stdcall OpenProcess(uint32_t access, bool inherit, uint32_t pid)');
+const QueryFullProcessImageNameW = kernel32.func('bool __stdcall QueryFullProcessImageNameW(intptr_t h, uint32_t flags, _Out_ uint16_t *buf, _Inout_ uint32_t *size)');
+const CloseHandle = kernel32.func('bool __stdcall CloseHandle(intptr_t h)');
+function whoIs(h) {
+  const cls = new Uint16Array(128);
+  const n = GetClassNameW(h, cls, 128);
+  const pid = [0];
+  GetWindowThreadProcessId(h, pid);
+  let exe = '?';
+  const ph = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid[0]);
+  if (ph) {
+    const buf = new Uint16Array(520);
+    const size = [520];
+    if (QueryFullProcessImageNameW(ph, 0, buf, size)) exe = String.fromCharCode(...buf.slice(0, size[0])).split(/[\\/]/).pop();
+    CloseHandle(ph);
+  }
+  return { 类名: String.fromCharCode(...cls.slice(0, n)), 程序: exe };
+}
 const DwmGetWindowAttribute = dwmapi.func('int32_t __stdcall DwmGetWindowAttribute(intptr_t h, uint32_t attr, _Out_ int32_t *v, uint32_t size)');
 const hwndOf = (w) => Number(w.getNativeWindowHandle().readBigUInt64LE(0));
 
@@ -107,9 +129,9 @@ const hwndOf = (w) => Number(w.getNativeWindowHandle().readBigUInt64LE(0));
 function windowsAboveBackdrop(region) {
   const sf = screen.getPrimaryDisplay().scaleFactor;
   const r = { left: region.x * sf, top: region.y * sf, right: (region.x + region.width) * sf, bottom: (region.y + region.height) * sf };
-  const ours = new Set([dockWin(), cardWin(), edgeWin(), viewWin('settings')].filter(Boolean).map(hwndOf));
+  const ours = new Set([dockWin(), cardWin(), edgeWin(), viewWin('settings'), viewWin('dashboard')].filter(Boolean).map(hwndOf));
   const target = hwndOf(backdrop);
-  let count = 0;
+  const who = [];
   for (let h = Number(GetTopWindow(0)); h && h !== target; h = Number(GetWindow(h, 2 /* GW_HWNDNEXT */))) {
     if (ours.has(h) || !IsWindowVisible(h)) continue;
     const cloaked = [0];
@@ -118,22 +140,23 @@ function windowsAboveBackdrop(region) {
     if ((ex & 0x80000) && (ex & 0x20)) continue;
     const w = {};
     if (!GetWindowRectV(h, w) || w.right <= w.left || w.bottom <= w.top) continue;
-    if (w.left < r.right && w.right > r.left && w.top < r.bottom && w.bottom > r.top) count++;
+    if (w.left < r.right && w.right > r.left && w.top < r.bottom && w.bottom > r.top) who.push(whoIs(h));
   }
-  return count;
+  return who;
 }
 
 /** 截屏 + 背景自己的渲染（参照）。返回两张图和换算函数（屏幕逻辑像素 → 图里的实际像素）。 */
 async function shoot(region) {
   // 背景提到最前（压住用户自己的置顶小窗），再把小条、悬停卡提到背景前面
   backdrop.moveTop();
-  for (const w of [dockWin(), edgeWin(), cardWin()]) if (w?.isVisible()) w.moveTop();
+  for (const w of [dockWin(), edgeWin(), cardWin(), viewWin('dashboard')]) if (w?.isVisible()) w.moveTop();
   await sleep(400);
-  const above = windowsAboveBackdrop(region);
+  const aboveWho = windowsAboveBackdrop(region);
+  const above = aboveWho.length;
   const shot = await captureScreen(region);
   const ref = await backdrop.webContents.capturePage({ x: region.x - backdropBounds.x, y: region.y - backdropBounds.y, width: region.width, height: region.height });
   const sf = screen.getPrimaryDisplay().scaleFactor;
-  return { shot, above, p: pixels(shot), ref: pixels(ref.resize({ width: shot.getSize().width, height: shot.getSize().height })), toPx: (x, y) => ({ x: (x - region.x) * sf, y: (y - region.y) * sf }), sf };
+  return { shot, above, aboveWho, p: pixels(shot), ref: pixels(ref.resize({ width: shot.getSize().width, height: shot.getSize().height })), toPx: (x, y) => ({ x: (x - region.x) * sf, y: (y - region.y) * sf }), sf };
 }
 
 /**
@@ -162,7 +185,7 @@ function backdropOnTop(s, avoid) {
     }
   }
   const above = s.above ?? 0;
-  return { ok: blocks >= 8 && bad.length === 0 && above === 0, d: { 压在上面的别人窗口: above, 比了几块: blocks, 对不上: bad.slice(0, 5) } };
+  return { ok: blocks >= 8 && bad.length === 0 && above === 0, d: { 压在上面的别人窗口: above, ...(above ? { 是谁: s.aboveWho } : {}), 比了几块: blocks, 对不上: bad.slice(0, 5) } };
 }
 function save(s, name, avoid) {
   const { ok, d } = backdropOnTop(s, avoid);
@@ -209,6 +232,28 @@ function fixedSnapshot(now) {
       { ...base, id: 'deepseek', displayName: 'DeepSeek', plan: null, balance: { amount: 12345.67, currency: 'CNY', isLow: false, granted: 0, toppedUp: 12345.67 }, status: 'error', issue: 'network', notice: { title: '这次没查到 DeepSeek 余额', text: '显示的是上次查到的余额。', badge: '这次没查到，悬停看详情' }, today: { tokens: null, costUsd: null }, month: { tokens: null, costUsd: null } },
     ],
   };
+}
+
+// ---------- 固定数据：第二期（费用、reset、运行中会话） ----------
+function phase2Snapshot(now) {
+  const s = fixedSnapshot(now);
+  const iso = (ms) => new Date(ms).toISOString();
+  s.todayCostUsd = 1234.56;
+  s.geminiIncluded = true;
+  const sess = (t, sub, models, ctx) => ({ sessionId: `s-${t ?? 'x'}`, title: t, startedAt: iso(now - 3600e3), modelsCount: models, primaryModel: 'gpt-6.2-sol', subagents: sub, lastActiveAt: iso(now - 20e3), isRunning: true, totalTokens: 31_500_000, contextPercent: ctx });
+  for (const p of s.providers) {
+    p.resets = null;
+    if (p.id === 'codex' || p.id === 'claude') {
+      p.status = 'live'; p.issue = null; p.notice = null;
+      p.today = { tokens: 140_400_000, costUsd: 67.38 }; p.month = { tokens: 3_080_000_000, costUsd: 401.95 };
+    }
+    if (p.id === 'codex') {
+      p.resets = { count: 2, expiresAt: [iso(now + (5 * 24 + 18) * 3600e3 + 120e3), iso(now + (16 * 24 + 17) * 3600e3 + 120e3)], seenAt: iso(now) };
+      p.sessions = [sess('修复小条自动隐藏的边角问题', 2, 2, 71), sess(null, 0, 1, 9)];
+      p.activeSessions = 7;
+    }
+  }
+  return s;
 }
 
 // ---------- 主流程 ----------
@@ -495,6 +540,9 @@ async function run() {
   const restored = screen.getPrimaryDisplay();
   check('换回「一直在最上面」后工作区还给系统', restored.workArea.width === wa.width, { before: wa, after: restored.workArea });
 
+  // ================= 第二期（第 04、05 轮）：费用、reset、会话、仪表盘、模型价格 =================
+  await phase2(hook, wa, rightRegion);
+
   // 防误截自检：故意在背景中间放一个别的窗口（带字的白底小窗、一块纯色小窗），核对必须判「不通过」（审查第 2 轮第 7 条）
   for (const kind of ['doc', 'flat', 'strip']) {
     await showBackdrop('wall', rightRegion);
@@ -506,7 +554,7 @@ async function run() {
     backdrop.moveTop();
     occ.moveTop();
     await sleep(400);
-    const above = windowsAboveBackdrop(rightRegion);
+    const above = windowsAboveBackdrop(rightRegion).length;
     const shot = await captureScreen(rightRegion);
     const ref = await backdrop.webContents.capturePage({ x: rightRegion.x - backdropBounds.x, y: rightRegion.y - backdropBounds.y, width: rightRegion.width, height: rightRegion.height });
     // 窗口检查和像素检查分开验：两条各自都要能发现遮挡
@@ -520,6 +568,214 @@ async function run() {
   }
 
   finish();
+}
+
+async function phase2(hook, wa, rightRegion) {
+  // 1) 等后台把真实日志导完（数据目录是临时的，从头导；Antigravity 30 秒读一次）
+  const done = await waitFor(() => hook.wm.getSnapshot()?.backfill === null && hook.wm.getSnapshot()?.todayTokens !== null, 600_000);
+  check('真实日志导完（临时数据目录）', Boolean(done), { todayTokens: hook.wm.getSnapshot()?.todayTokens });
+  await sleep(35_000); // 等 Antigravity 读一轮、价格表读完缓存
+  const snap = hook.wm.getSnapshot();
+  check('小条有今日费用（R-010），Gemini 计入（R-020）', snap?.todayCostUsd !== null && snap?.geminiIncluded === true, { todayCostUsd: snap?.todayCostUsd, geminiIncluded: snap?.geminiIncluded });
+
+  // 2) 小条的今日费用：12 号、比 token 小、灰色
+  const dockCost = await js(dockWin(), `(() => { const c = document.querySelector('.stat .cost'), v = document.querySelector('.stat .value'); if (!c) return null; const cs = getComputedStyle(c), vs = getComputedStyle(v); return { text: c.textContent, size: cs.fontSize, valueSize: vs.fontSize, color: cs.color }; })()`);
+  check('小条今日费用比 token 小、用更次要的灰字（DESIGN.md 第 2 节）', dockCost && parseFloat(dockCost.size) < parseFloat(dockCost.valueSize) && /^\$/.test(dockCost.text) && /0\.78\)/.test(dockCost.color), dockCost);
+  const dashBtn = await js(dockWin(), `!!document.querySelector('button[aria-label="打开仪表盘"]')`);
+  check('小条有「打开仪表盘」按钮（R-005）', dashBtn, {});
+
+  // 3) 悬停卡：费用小字灰色、reset、运行中会话（固定数据）
+  hook.setFixedSnapshot(phase2Snapshot(Date.now()));
+  await sleep(500);
+  hook.wm.hoverEnter('codex', await anchor('codex'));
+  await sleep(600);
+  const cardInfo = await js(cardWin(), `(() => {
+    const cost = document.querySelector('.totals .cost'), val = document.querySelector('.totals .value');
+    const reset = document.querySelector('.reset-row'), sess = document.querySelectorAll('.sess .srow2');
+    const order = [...document.querySelector('.card-inner').children].map((e) => e.className);
+    return { cost: cost && { text: cost.textContent, size: getComputedStyle(cost).fontSize, color: getComputedStyle(cost).color }, valueSize: val && getComputedStyle(val).fontSize,
+      reset: reset && reset.innerText.replace(/\\n/g, ' '), sessions: sess.length, more: document.querySelector('.sess .more')?.textContent ?? null, order };
+  })()`);
+  check('悬停卡费用比 token 小、灰色', cardInfo.cost && parseFloat(cardInfo.cost.size) < parseFloat(cardInfo.valueSize) && /0\.78\)/.test(cardInfo.cost.color), cardInfo.cost);
+  check('GPT 卡有 reset 行：「reset 2」和两张卡的过期时间（R-021）', /^reset\s*2\b/.test(cardInfo.reset ?? '') && /5天18小时 · 16天17小时/.test(cardInfo.reset ?? ''), cardInfo.reset);
+  const iTotals = cardInfo.order.indexOf('totals'), iReset = cardInfo.order.indexOf('reset-row'), iSess = cardInfo.order.indexOf('sess');
+  check('reset 在今日 / 本月和运行中的会话之间', iTotals >= 0 && iTotals < iReset && iReset < iSess, cardInfo.order);
+  check('运行中的会话列出来了，多出来的写「另有 N 个运行中」（R-012）', cardInfo.sessions === 2 && cardInfo.more === '另有 5 个运行中', { sessions: cardInfo.sessions, more: cardInfo.more });
+  hook.wm.hoverEnter('claude', await anchor('claude'));
+  await sleep(500);
+  const claudeReset = await js(cardWin(), `!!document.querySelector('.reset-row')`);
+  check('Claude 卡没有 reset 行（先留入口，读不到时不显示）', !claudeReset, {});
+
+  // 审查第 1 轮第 6、7、13 条：读数之后过期的卡要减掉；额度从没读到时照样显示用量；全没单价写「—」
+  {
+    const t = Date.now();
+    const s = phase2Snapshot(t);
+    const iso = (ms) => new Date(ms).toISOString();
+    s.todayCostUsd = null;
+    for (const p of s.providers) {
+      if (p.id === 'codex') p.resets = { count: 2, expiresAt: [iso(t - 60e3), iso(t + 5 * 24 * 3600e3)], seenAt: iso(t - 24 * 3600e3) };
+      if (p.id === 'gemini') {
+        p.status = 'never'; p.issue = 'not-running'; p.notice = { title: 'Antigravity 没开', text: '打开 Antigravity 后自动读取额度', badge: '!' };
+        p.today = { tokens: 4_100_000, costUsd: null }; p.month = { tokens: 96_300_000, costUsd: 9.87 };
+        p.fiveHour = null; p.week = null;
+      }
+    }
+    hook.setFixedSnapshot(s);
+    await sleep(500);
+    const dockCostNull = await js(dockWin(), `document.querySelector('.stat .cost')?.textContent ?? null`);
+    check('小条：有用量但模型全没单价时费用写「—」', dockCostNull === '—', { 文字: dockCostNull });
+    hook.wm.hoverEnter('codex', await anchor('codex'));
+    await sleep(500);
+    const expired = await js(cardWin(), `document.querySelector('.reset-row')?.innerText.replace(/\\n/g, ' ') ?? null`);
+    check('悬停卡：读数之后过期的那张卡从 reset 张数里减掉', /^reset\s*1\b/.test(expired ?? '') && !/reset\s*2/.test(expired ?? ''), expired);
+    hook.wm.hoverEnter('gemini', await anchor('gemini'));
+    await sleep(500);
+    const never = await js(cardWin(), `(() => ({ totals: !!document.querySelector('.totals'), costs: [...document.querySelectorAll('.totals .cost')].map((e) => e.textContent), notice: !!document.querySelector('.notice') }))()`);
+    check('悬停卡：额度从没读到时照样显示今日 / 本月用量；全没单价写「—」', never.totals && never.notice && never.costs[0] === '—' && never.costs[1] === '$9.87', never);
+    hook.setFixedSnapshot(phase2Snapshot(Date.now()));
+    await sleep(300);
+  }
+  hook.wm.hoverEnter('codex', await anchor('codex'));
+  await sleep(500);
+  {
+    await showBackdrop('wall', rightRegion);
+    const s = await shoot(rightRegion);
+    save(s, 'phase2-hover-codex.png', [pxRect(s, cardWin().getBounds()), pxRect(s, dockWin().getBounds())]);
+  }
+  hook.wm.unpin();
+  hook.wm.hoverLeave();
+  hook.setFixedSnapshot(null);
+  await sleep(500);
+
+  // 4) 仪表盘：大小、磨砂、固定叠色、不跟滑块
+  hook.wm.openDashboard();
+  const dash = await waitFor(() => viewWin('dashboard')?.isVisible() && viewWin('dashboard'), 15_000);
+  check('仪表盘窗口打开了（R-005）', Boolean(dash), dash?.getBounds());
+  if (!dash) return;
+  const db0 = dash.getBounds();
+  check('默认 1080×720，在工作区里', db0.width === 1080 && db0.height === 720 && db0.x >= wa.x && db0.y >= wa.y && db0.x + db0.width <= wa.x + wa.width, { bounds: db0, workArea: wa });
+  await waitFor(() => js(dash, `!!document.querySelector('.dstats')`), 60_000);
+  const tintOf = () => js(dash, `getComputedStyle(document.querySelector('.dash')).getPropertyValue('--tint').trim()`);
+  const tint0 = await tintOf();
+  hook.wm.previewSettings({ glassTransparency: 40 });
+  await sleep(400);
+  const tint1 = await tintOf();
+  hook.wm.previewSettings({ glassTransparency: 80 });
+  check('仪表盘叠色固定 0.54，拖透明度滑块不变（R-019）', tint0 === '0.54' && tint1 === '0.54' && hook.wm.getGlass().mode === 'frosted', { tint0, tint1, glass: hook.wm.getGlass() });
+
+  // 5) 把真实数据算出来的概览、趋势、价格页导出来，交给 Python 独立核对（scripts/verify-dashboard.py）
+  // 先填一个手填单价，让独立核对也核到手填覆盖（审查第 2 轮第 6 条）；临时数据目录，不影响用户
+  await js(dash, `window.tokendock.setPriceOverride('codex-auto-review', { input: 1.5, output: 6, cacheRead: 0.15, cacheWrite: null, cacheWrite1h: null })`);
+  await sleep(1500);
+  const overview = await js(dash, 'window.tokendock.getOverview()');
+  const trends = {};
+  for (const [groupBy, chart, range] of [['tool', 'bars', '30d'], ['model', 'bars', '90d'], ['tool', 'bars', 'all'], ['tool', 'kline', '30d'], ['model', 'kline', '1y']]) {
+    trends[`${groupBy}-${chart}-${range}`] = await js(dash, `window.tokendock.getTrends(${JSON.stringify({ groupBy, chart, range, include: null })})`);
+  }
+  const pricing = await js(dash, 'window.tokendock.getPricing()');
+  // 把这次用的价格表和手填单价一起存下来，独立核对读这份副本（复审第 2 条：核对时目录里的价格可能已经变了）
+  const dataDir = process.env.TOKENDOCK_DATA_DIR;
+  const cacheCopy = pricing?.source === 'litellm' ? 'pricing-cache-used.json' : null;
+  if (cacheCopy) copyFileSync(join(dataDir, 'pricing-cache.json'), join(OUT, cacheCopy));
+  const { DatabaseSync } = await import('node:sqlite');
+  const usageDb = new DatabaseSync(join(dataDir, 'tokendock.db'), { readOnly: true });
+  const overrides = usageDb.prepare('SELECT model, input, output, cacheRead, cacheWrite, cacheWrite1h FROM price_overrides').all().map((r) => ({ ...r }));
+  usageDb.close();
+  writeFileSync(join(OUT, 'dashboard-data.json'), JSON.stringify({ exportedAt: Date.now(), priceSnapshot: { cacheFile: cacheCopy, overrides }, overview, trends, pricing }, null, 1), 'utf8');
+  check('概览、趋势、价格页都读得到', overview?.totalTokens > 0 && Object.values(trends).every((t) => t?.series?.length > 0) && pricing?.rows?.length > 0,
+    { totalTokens: overview?.totalTokens, cost: overview?.totalCost, trends: Object.keys(trends).length, pricingRows: pricing?.rows?.length, source: pricing?.source });
+
+  // 6) 截图：白色文档、彩色壁纸上的概览；趋势柱状、K 线
+  // 四周多截 160：窗口阴影那一圈（80 像素）不比，外面还要留出能和背景比的小块
+  const pad = 160;
+  const rx0 = Math.max(wa.x, db0.x - pad), ry0 = Math.max(wa.y, db0.y - pad);
+  const rx1 = Math.min(wa.x + wa.width, db0.x + db0.width + pad), ry1 = Math.min(wa.y + wa.height, db0.y + db0.height + pad);
+  const dashRegion = { x: rx0, y: ry0, width: rx1 - rx0, height: ry1 - ry0 };
+  const shootDash = async (bg, name) => {
+    await showBackdrop(bg, dashRegion);
+    // 仪表盘是普通窗口，背景是置顶的：截图那一下临时置顶，免得被背景盖住
+    dash.setAlwaysOnTop(true);
+    const s = await shoot(dashRegion);
+    dash.setAlwaysOnTop(false);
+    const r = pxRect(s, dash.getBounds());
+    const inner = { x: r.x + 40, y: r.y + 40, w: r.w - 80, h: r.h - 80 };
+    const seen = diff(stats(s.p, inner).rgb, stats(s.ref, inner).rgb);
+    check(`截图 ${name} 里仪表盘在背景前面`, seen >= 30, { 和背景的色差: Math.round(seen) });
+    save(s, name, [r, pxRect(s, dockWin().getBounds())]);
+  };
+  await shootDash('doc', 'dash-overview-doc.png');
+  await shootDash('wall', 'dash-overview-wall.png');
+  await js(dash, `document.querySelector('[data-tab="trends"]').click()`);
+  await sleep(800);
+  await shootDash('wall', 'dash-trends-bars.png');
+  await js(dash, `document.querySelector('[data-v="kline"]').click()`);
+  await sleep(800);
+  await shootDash('doc', 'dash-trends-kline.png');
+  const kline = await js(dash, `(() => ({ hollow: document.querySelectorAll('.chart rect[fill="none"]').length, solid: [...document.querySelectorAll('.chart .bar-g rect:not(.hit)')].filter((r) => r.getAttribute('fill') !== 'none').length, hint: document.querySelector('.khint')?.textContent.slice(0, 12) }))()`);
+  check('K 线有实心也有真正空心的柱子，带说明（审查第 1 轮第 16 条：两种都要有）', kline.hint && kline.hollow > 0 && kline.solid > 0, kline);
+
+  // 7) 拖边框改大小：从界面右下角的拖动区真的按下、拖动、松开（审查第 1 轮第 16 条：不直接调窗口管理器，界面和转发坏了要能发现）
+  //    缩不到 920×620 以下；往右下拖出工作区时只停在工作区边上，左上角不动（第 12 条）
+  const b = dash.getBounds();
+  const at = (dx, dy) => ({ x: b.width - 4 + dx, y: b.height - 4 + dy, globalX: b.x + b.width - 4 + dx, globalY: b.y + b.height - 4 + dy });
+  dash.webContents.sendInputEvent({ type: 'mouseMove', ...at(0, 0) });
+  await sleep(100);
+  dash.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...at(0, 0) });
+  await sleep(150);
+  dash.webContents.sendInputEvent({ type: 'mouseMove', modifiers: ['leftButtonDown'], ...at(-600, -600) });
+  await sleep(400);
+  const small = dash.getBounds();
+  dash.webContents.sendInputEvent({ type: 'mouseMove', modifiers: ['leftButtonDown'], ...at(3000, 3000) });
+  await sleep(400);
+  const big = dash.getBounds();
+  dash.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...at(3000, 3000) });
+  await sleep(200);
+  check('拖界面的边框改大小：最小 920×620，最大停在工作区边上、左上角不动（用户 1B）',
+    small.width === 920 && small.height === 620 && big.x === b.x && big.y === b.y && big.x + big.width === wa.x + wa.width && big.y + big.height === wa.y + wa.height,
+    { small, big, start: b, workArea: wa });
+  dash.setBounds(b);
+  await sleep(300);
+  dash.minimize();
+  await sleep(600);
+  dash.restore();
+  await sleep(800);
+  check('最小化再还原后仍是磨砂', dash.isVisible() && hook.wm.getGlass().mode === 'frosted', hook.wm.getGlass());
+  await shootDash('wall', 'dash-after-restore.png');
+
+  // 8) 设置 · 模型价格（从仪表盘的「去设置里填单价」进来时直接到这一页）
+  hook.wm.openSettings('pricing');
+  const sw = await waitFor(() => viewWin('settings')?.isVisible() && viewWin('settings'), 8000);
+  await sleep(1200);
+  if (sw) {
+    const info = await js(sw, `(() => ({ tab: document.querySelector('[data-stab][aria-selected="true"]')?.dataset.stab, rows: document.querySelectorAll('.mlist li').length, missing: [...document.querySelectorAll('.mlist .warn')].length, foot: document.querySelector('footer .hint')?.textContent }))()`);
+    check('设置直接打开到模型价格页，列出用过的模型（R-010、R-011）', info.tab === 'pricing' && info.rows > 0 && info.foot === '保存后立即重算费用', info);
+    const img = await sw.webContents.capturePage();
+    writeFileSync(join(OUT, 'settings-pricing.png'), img.toPNG());
+    // 审查第 1 轮第 5 条：从价格页切回「常规」后拖透明度滑块，松手要存下来
+    const settingsFile = () => JSON.parse(readFileSync(join(process.env.TOKENDOCK_DATA_DIR, 'settings.json'), 'utf8'));
+    const before = settingsFile().glassTransparency;
+    const target = before === 55 ? 65 : 55;
+    const setSlider = (v) => js(sw, `(() => { const el = document.querySelector('input[type="range"]'); if (!el) return false; el.value = '${Number(v)}'; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    await js(sw, `document.querySelector('[data-stab="general"]').click()`);
+    await sleep(500);
+    const moved = await setSlider(target);
+    await sleep(800);
+    const saved = settingsFile().glassTransparency;
+    check('切过页签后拖透明度滑块，松手照样保存', moved && saved === target, { 原来: before, 拖到: target, 存下: saved });
+    await setSlider(before);
+    await sleep(800);
+  } else check('设置直接打开到模型价格页', false, {});
+  hook.wm.closeSettings();
+  await sleep(300);
+
+  // 审查第 1 轮第 12 条：改了大小马上关掉（不到 300 毫秒），下次打开还是新大小
+  const nb = { x: b.x + 10, y: b.y + 10, width: 1000, height: 680 };
+  dash.setBounds(nb);
+  hook.wm.dashboardAction('close');
+  await sleep(500);
+  check('关掉仪表盘后窗口销毁（释放内存）', !viewWin('dashboard'), {});
+  const kept = JSON.parse(readFileSync(join(process.env.TOKENDOCK_DATA_DIR, 'settings.json'), 'utf8')).dashboardBounds;
+  check('改了大小马上关掉，新大小也记下了', kept && kept.width === nb.width && kept.height === nb.height && kept.x === nb.x && kept.y === nb.y, { 设成: nb, 记下: kept });
 }
 
 function finish() {

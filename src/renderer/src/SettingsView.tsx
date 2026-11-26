@@ -1,9 +1,11 @@
 // 设置窗口（R-006、R-007、R-013）：位置、显示方式、玻璃透明度、显示哪几家和顺序、DeepSeek 刷新频率、开机自启。改动立即生效。
+// 第二期：分「常规」「模型价格」两页（R-010、R-011；设计稿 draft-8 p1–p7），方向键切换。
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, CircleAlert, X } from 'lucide-react';
-import { DEEPSEEK_INTERVALS, type DeepSeekInterval, type GlassStatus, type ProviderId, type Settings } from '@shared/contracts';
+import { DEEPSEEK_INTERVALS, type DeepSeekInterval, type GlassStatus, type ProviderId, type Settings, type SettingsTab } from '@shared/contracts';
 import { GLASS_MAX, GLASS_MIN, GLASS_STEP } from '@shared/glass';
 import { Logo } from './components';
+import { PricingPage } from './PricingPage';
 import { api } from './state';
 import { FALLBACK_TEXT, INTERVAL_LABEL, NAMES, SETTING_NAMES } from './text';
 
@@ -20,6 +22,9 @@ const ORIENTS: Array<{ value: Settings['orientation']; label: string }> = [
 export function SettingsView({ settings: initial, glass }: { settings: Settings; glass: GlassStatus }) {
   const [settings, setSettings] = useState(initial);
   const [glassValue, setGlassValue] = useState(initial.glassTransparency);
+  // 从仪表盘的「去设置里填单价」打开时，地址里带 tab=pricing，直接到模型价格页（不靠消息：界面挂上之前发的消息会丢）
+  const [tab, setTab] = useState<SettingsTab>(() => (new URLSearchParams(location.search).get('tab') === 'pricing' ? 'pricing' : 'general'));
+  const [live, setLive] = useState('');
   const focusAfter = useRef<string | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -32,7 +37,9 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
     let last = 0;
     const send = () => {
       // 自然高度 = 现在的高度 + 正文被挡住的那部分（窗口够高时后者为 0）
-      const height = Math.ceil(root.getBoundingClientRect().height + (body.scrollHeight - body.clientHeight));
+      // 模型价格页的列表可能很长：窗口最高 680，列表在里面滚动
+      const natural = Math.ceil(root.getBoundingClientRect().height + (body.scrollHeight - body.clientHeight));
+      const height = tab === 'pricing' ? Math.min(natural, 680) : natural;
       if (height === last) return;
       last = height;
       api.reportContentSize({ width: root.getBoundingClientRect().width, height, key: 'settings' });
@@ -65,22 +72,32 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
     setSettings(await api.updateSettings(patch));
   }
 
-  // 拖滑块：实时预览，松手才保存
+  // 拖滑块：实时预览，松手才保存。切页签时滑块会重建，要跟着重新绑（审查第 1 轮第 5 条）
   useEffect(() => {
     const el = sliderRef.current;
     if (!el) return;
     const commit = () => void update({ glassTransparency: Number(el.value) });
     el.addEventListener('change', commit);
     return () => el.removeEventListener('change', commit);
-  }, []);
+  }, [tab]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') api.closeSettings();
+      // 模型价格页的编辑区自己处理了 Esc（只取消那一行），这里就不关窗口
+      if (e.key === 'Escape' && !e.defaultPrevented) api.closeSettings();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const offTab = api.onSettingsTab((t) => setTab(t));
+    return () => { window.removeEventListener('keydown', onKey); offTab(); };
   }, []);
+
+  function onTabKey(e: React.KeyboardEvent) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const next: SettingsTab = tab === 'general' ? 'pricing' : 'general';
+    setTab(next);
+    focusAfter.current = `[data-stab="${next}"]`;
+  }
 
   const fallback = glass.mode === 'fallback' ? glass.reason : null;
   const shownCount = settings.order.filter((id) => settings.shown[id]).length;
@@ -108,7 +125,15 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
         <h1 id="settingsTitle">TokenDock 设置</h1>
         <button className="icon-btn" aria-label="关闭设置" onClick={() => api.closeSettings()}><X className="icon" aria-hidden="true" /></button>
       </header>
-      <div className="body" ref={bodyRef}>
+      <div className="stabs" role="tablist" aria-label="设置页面" onKeyDown={onTabKey}>
+        {(['general', 'pricing'] as const).map((t) => (
+          <button key={t} role="tab" id={`stab-${t}`} data-stab={t} aria-selected={tab === t} aria-controls="settingsPanel" tabIndex={tab === t ? 0 : -1} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
+            {t === 'general' ? '常规' : '模型价格'}
+          </button>
+        ))}
+      </div>
+      <div className="body" ref={bodyRef} id="settingsPanel" role="tabpanel" aria-labelledby={`stab-${tab}`}>
+        {tab === 'pricing' ? <PricingPage onLive={setLive} /> : <>
         <section>
           <h2>位置</h2>
           <div className="seg" role="radiogroup" aria-label="位置" onKeyDown={onSegKey}>
@@ -211,9 +236,11 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
             </button>
           </div>
         </section>
+        </>}
       </div>
       <footer>
-        <span className="hint">改动立即生效</span>
+        <span className="hint">{tab === 'pricing' ? '保存后立即重算费用' : '改动立即生效'}</span>
+        <span className="sr-only" aria-live="polite">{live}</span>
         <button className="btn" onClick={() => api.closeSettings()}>关闭</button>
       </footer>
     </div>

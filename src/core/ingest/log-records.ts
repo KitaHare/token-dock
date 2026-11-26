@@ -44,7 +44,7 @@ interface LogDecoder {
 export function createLogDecoder(
   store: UsageStore, tool: LogTool, path: string, cursor: FileCursor | null, parentSessionId: string | null = null,
 ): LogDecoder {
-  if (tool === 'claude') return new ClaudeDecoder(store, cursor?.lastEventTs ?? null, parentSessionId);
+  if (tool === 'claude') return new ClaudeDecoder(store, cursor?.lastEventTs ?? null, parentSessionId, basename(path, '.jsonl'));
   return new CodexDecoder(store, basename(path), cursor);
 }
 
@@ -57,6 +57,7 @@ class ClaudeDecoder implements LogDecoder {
     private readonly store: UsageStore,
     public lastEventTs: number | null,
     private readonly parentSessionId: string | null,
+    private readonly fileSessionId: string,
   ) {}
 
   consume(row: LogObject): void {
@@ -91,7 +92,8 @@ class ClaudeDecoder implements LogDecoder {
       reasoning: tokens(object(usage.output_tokens_details)?.thinking_tokens) ?? 0,
     });
     this.sessions.push({
-      tool: 'claude', sessionId, parentSessionId: null, title: null,
+      tool: 'claude', sessionId: this.parentSessionId === null ? sessionId : this.fileSessionId,
+      parentSessionId: this.parentSessionId === null ? null : sessionId, title: null,
       firstTs: ts, lastTs: ts, lastModel: model,
       contextTokens: uncachedInput + cacheWrite + cacheRead, contextLimit: null,
     });

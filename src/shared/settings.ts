@@ -37,7 +37,18 @@ export function sanitizeSettings(raw: unknown): Settings {
     autostart: typeof r.autostart === 'boolean' ? r.autostart : d.autostart,
     glassTransparency: clampTransparency(r.glassTransparency),
     glassMode: r.glassMode === 'fallback' ? 'fallback' : 'auto',
+    dashboardBounds: sanitizeBounds(r.dashboardBounds),
   };
+}
+
+/** 仪表盘的位置和大小：四个有限整数、宽高不小于最小尺寸 920×620（用户 1B），否则当没记过。 */
+function sanitizeBounds(v: unknown): Settings['dashboardBounds'] {
+  const b = v as Record<string, unknown> | null;
+  if (!b || typeof b !== 'object') return null;
+  const n = (k: string) => (typeof b[k] === 'number' && Number.isFinite(b[k]) && Math.abs(b[k] as number) < 100_000 ? Math.round(b[k] as number) : null);
+  const x = n('x'), y = n('y'), width = n('width'), height = n('height');
+  if (x === null || y === null || width === null || height === null || width < 920 || height < 620) return null;
+  return { x, y, width, height };
 }
 
 /** 合并一次改动：只认 patch 里合法的字段，结果再整理一遍。 */
