@@ -144,6 +144,14 @@ export function Trends({ data, query, onQuery, onTip, feeNote }: {
   feeNote: (unpriced: string[], extra?: string) => React.ReactNode;
 }) {
   const legendRef = useRef<HTMLDivElement | null>(null);
+  // 点「看全部」后要把焦点放到图例第一行；新数据回来前图例是收起的，所以等图例按新筛选画出来再放（复审第 1 条）
+  const focusLegend = useRef(false);
+  const ready = sameQuery(data.query, query);
+  useEffect(() => {
+    if (!ready || !focusLegend.current) return;
+    focusLegend.current = false;
+    legendRef.current?.querySelector<HTMLElement>('.lrow')?.focus();
+  });
   const colors = query.groupBy === 'tool'
     ? Object.fromEntries(data.series.map((s) => [s.id, TOOL_COLORS[s.tool]]))
     : modelColors(data.series);
@@ -163,7 +171,7 @@ export function Trends({ data, query, onQuery, onTip, feeNote }: {
   function showAll() {
     onQuery({ ...query, include: null });
     // 「看全部」按钮没了，焦点放到图例第一行（设计稿 7 审稿第 7 条）
-    requestAnimationFrame(() => legendRef.current?.querySelector<HTMLElement>('.lrow')?.focus());
+    focusLegend.current = true;
   }
 
   const head = !sel
@@ -181,7 +189,7 @@ export function Trends({ data, query, onQuery, onTip, feeNote }: {
         <Seg label="时间范围" value={query.range} options={[['7d', '7 天'], ['30d', '30 天'], ['90d', '90 天'], ['1y', '1 年'], ['all', '全部']]} onChange={(range) => onQuery({ ...query, range })} />
       </div>
       {kHint && <div className="khint">{kHint}</div>}
-      {!sameQuery(data.query, query) ? (
+      {!ready ? (
         <div className="chart chart-wait" role="status"><RefreshCw className="icon spin" aria-hidden="true" /><span>正在读取…</span></div>
       ) : (
         <>

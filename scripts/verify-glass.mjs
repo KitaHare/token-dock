@@ -3,7 +3,7 @@
 // 防误截：背景窗口置顶、截图只截背景窗口那一块、保存前核对背景像素（对不上说明有别的窗口挡在前面，不保存）。
 // 用单独的数据目录（不碰用户自己的设置）；结果写进 projects/token-dock/evidence/build-1/。
 import { app, BrowserWindow, desktopCapturer, screen } from 'electron';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -673,8 +673,15 @@ async function phase2(hook, wa, rightRegion) {
     trends[`${groupBy}-${chart}-${range}`] = await js(dash, `window.tokendock.getTrends(${JSON.stringify({ groupBy, chart, range, include: null })})`);
   }
   const pricing = await js(dash, 'window.tokendock.getPricing()');
-  // dataDir：独立核对从这里读同一份价格缓存和手填单价
-  writeFileSync(join(OUT, 'dashboard-data.json'), JSON.stringify({ exportedAt: Date.now(), dataDir: process.env.TOKENDOCK_DATA_DIR, overview, trends, pricing }, null, 1), 'utf8');
+  // 把这次用的价格表和手填单价一起存下来，独立核对读这份副本（复审第 2 条：核对时目录里的价格可能已经变了）
+  const dataDir = process.env.TOKENDOCK_DATA_DIR;
+  const cacheCopy = pricing?.source === 'litellm' ? 'pricing-cache-used.json' : null;
+  if (cacheCopy) copyFileSync(join(dataDir, 'pricing-cache.json'), join(OUT, cacheCopy));
+  const { DatabaseSync } = await import('node:sqlite');
+  const usageDb = new DatabaseSync(join(dataDir, 'tokendock.db'), { readOnly: true });
+  const overrides = usageDb.prepare('SELECT model, input, output, cacheRead, cacheWrite, cacheWrite1h FROM price_overrides').all().map((r) => ({ ...r }));
+  usageDb.close();
+  writeFileSync(join(OUT, 'dashboard-data.json'), JSON.stringify({ exportedAt: Date.now(), priceSnapshot: { cacheFile: cacheCopy, overrides }, overview, trends, pricing }, null, 1), 'utf8');
   check('概览、趋势、价格页都读得到', overview?.totalTokens > 0 && Object.values(trends).every((t) => t?.series?.length > 0) && pricing?.rows?.length > 0,
     { totalTokens: overview?.totalTokens, cost: overview?.totalCost, trends: Object.keys(trends).length, pricingRows: pricing?.rows?.length, source: pricing?.source });
 

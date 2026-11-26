@@ -475,22 +475,28 @@ def compare_tots(label, app_items, lo, hi):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--data', default=os.path.join(HERE, '..', '..', 'evidence', 'build-2', 'dashboard-data.json'))
-    ap.add_argument('--data-dir', help='TokenDock 的数据目录（读价格缓存和库里的手填单价）；默认用导出文件里记的那个')
+    ap.add_argument('--data-dir', help='TokenDock 的数据目录（读价格缓存和库里的手填单价）；导出文件里带了价格副本时不用给')
     ap.add_argument('--prices', help='LiteLLM 原始价格表：可选，用来核对价格缓存里用到的条目')
     ap.add_argument('--out', default=os.path.join(HERE, '..', '..', 'evidence', 'build-2', 'verify-dashboard.json'))
     args = ap.parse_args()
     sys.stdout.reconfigure(encoding='utf-8')
     with open(args.data, encoding='utf-8') as f:
         data = json.load(f)
-    # 读 TokenDock 这次实际用的那份价格表（下载的缓存或内置表）和库里的手填单价（第 04 轮方案 2.5；审查第 2 轮第 6 条）
-    data_dir = args.data_dir or data.get('dataDir')
-    if not data_dir:
-        sys.exit('不知道 TokenDock 的数据目录：用 --data-dir 指定')
+    # 读 TokenDock 这次实际用的那份价格表（下载的缓存或内置表）和手填单价（第 04 轮方案 2.5；审查第 2 轮第 6 条）。
+    # 真机核对导出时存了一份副本（复审第 2 条：核对时目录里的价格可能已经变了）；没有副本时读 --data-dir 里现在的。
     source = data['pricing']['source']
-    cache_file = os.path.join(data_dir, 'pricing-cache.json') if source == 'litellm' else os.path.join(HERE, '..', 'src', 'core', 'pricing', 'bundled-prices.json')
+    bundled = os.path.join(HERE, '..', 'src', 'core', 'pricing', 'bundled-prices.json')
+    snap = data.get('priceSnapshot')
+    if snap is not None:
+        cache_file = os.path.join(os.path.dirname(os.path.abspath(args.data)), snap['cacheFile']) if snap.get('cacheFile') else bundled
+        overrides = {o['model']: {f: o[f] for f in ('input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h')} for o in snap.get('overrides', [])}
+    elif args.data_dir:
+        cache_file = os.path.join(args.data_dir, 'pricing-cache.json') if source == 'litellm' else bundled
+        overrides = read_overrides(os.path.join(args.data_dir, 'tokendock.db'))
+    else:
+        sys.exit('导出文件里没有价格副本：用 --data-dir 指定 TokenDock 的数据目录')
     with open(cache_file, encoding='utf-8') as f:
         catalog = Prices.from_cache(json.load(f))
-    overrides = read_overrides(os.path.join(data_dir, 'tokendock.db'))
     prices = Prices(catalog, overrides)
     print(f'价格表：{"下载的缓存" if source == "litellm" else "内置表"} {len(catalog)} 个模型，手填 {len(overrides)} 个')
     ov_app = data['overview']
@@ -529,7 +535,8 @@ def main():
         diff_keys = []
         for row in data['pricing']['rows']:
             k = row['matchedKey']
-            if k and json.dumps(catalog.get(k), sort_keys=True) != json.dumps(raw.get(k), sort_keys=True):
+            # 直接比字典：0 和 0.0 是同一个价（复审第 3 条）
+            if k and catalog.get(k) != raw.get(k):
                 diff_keys.append(k)
         check('价格缓存里用到的条目和 LiteLLM 原始价格表一致（裁剪没丢没改）', not diff_keys, diff_keys or {'条目数': sum(1 for r in data['pricing']['rows'] if r['matchedKey'])})
 
@@ -661,6 +668,9 @@ def self_test():
     cache = {'schemaVersion': 1, 'fetchedAt': 0, 'models': {'gpt-x': {'input': 2e-6, 'output': 1e-5, 'cacheRead': 1e-7, 'cacheWrite': None, 'cacheWrite1h': None, 'maxInputTokens': None,
              'longContext': {'threshold': 272_000, 'input': 4e-6, 'output': 1.5e-5, 'cacheRead': None, 'cacheWrite': None, 'cacheWrite1h': None}}}}
     expect('价格缓存和原始表归一后一样', Prices.from_cache(cache)['gpt-x'], Prices.from_raw(raw)['gpt-x'])
+    zero_raw = {'free-x': {'input_cost_per_token': 0.0, 'output_cost_per_token': 0.0, 'cache_read_input_token_cost': 0.0}}
+    zero_cache = {'models': {'free-x': {'input': 0, 'output': 0, 'cacheRead': 0, 'cacheWrite': None, 'cacheWrite1h': None, 'longContext': None}}}
+    expect('单价 0 和 0.0 算一样', Prices.from_cache(zero_cache)['free-x'] == Prices.from_raw(zero_raw)['free-x'], True)
     expect('配单价：加前缀、去后缀', [p.key('antigravity', 'gemini-y-tiered-high'), p.key('codex', 'gpt-x-2026-01-01'), p.key('codex', 'gpt-z')], ['gemini/gemini-y', 'gpt-x', None])
     c = p.cost(Ev('claude', 'claude-x', 0, 1000, 100, 10, 10000, 50))
     expect('Claude 费用（1 小时写有单价）', round(c, 12), round(1000 * 4e-6 + 100 * 5e-6 + 10 * 8e-6 + 10000 * 2e-7 + 50 * 2e-5, 12))
