@@ -1,6 +1,6 @@
 import type { ProviderId } from '../../shared/contracts';
 import type { BalanceReading, QuotaReading, QuotaStore, QuotaWindowReading, SourceStatus } from '../types';
-import { readGeminiQuota, type GeminiDeps } from './antigravity';
+import { readGeminiPlan, readGeminiQuota, type GeminiDeps } from './antigravity';
 import { readClaudePlan, readClaudeQuota } from './claude-quota';
 import { readCodexQuota } from './codex-quota';
 import { readDeepSeekBalance, type DeepSeekDeps } from './deepseek';
@@ -23,6 +23,8 @@ export interface ProviderState {
   reading: QuotaReading | BalanceReading | null;
   status: SourceStatus;
   lastAttemptAt: number | null;
+  /** Claude、Gemini 的套餐（第 03 轮）：和额度分开读，额度读不到时也能显示。其他家就是读数里的 plan。 */
+  plan?: string | null;
 }
 
 const PROVIDERS: readonly ProviderId[] = ['claude', 'codex', 'gemini', 'deepseek'];
@@ -38,6 +40,7 @@ export class QuotaService {
   private readonly inFlight = new Map<ProviderId, Promise<void>>();
   /** Claude、Gemini 的套餐：上次读到的和下次该读的时间。 */
   private readonly plans = new Map<'claude' | 'gemini', { plan: string | null; dueAt: number }>();
+  private readonly planInFlight = new Map<'claude' | 'gemini', Promise<void>>();
   /** 同一组家正在查时返回同一个 Promise（派活单 02 的约定）。 */
   private readonly inFlightSets = new Map<string, Promise<void>>();
 
@@ -72,11 +75,15 @@ export class QuotaService {
       const status: SourceStatus = this.isEnabled(provider)
         ? attempt?.status ?? { ok: false, code: 'no-data' }
         : { ok: false, code: 'disabled' };
+      const reading = attempt?.reading ?? this.latest(provider);
+      const readingPlan = reading && reading.provider !== 'deepseek' ? reading.plan : null;
+      const plan = provider === 'claude' || provider === 'gemini' ? this.plans.get(provider)?.plan ?? readingPlan : readingPlan;
       return {
         provider,
-        reading: attempt?.reading ?? this.latest(provider),
+        reading,
         status,
         lastAttemptAt: attempt?.lastAttemptAt ?? null,
+        plan,
       };
     });
   }
@@ -102,16 +109,11 @@ export class QuotaService {
 
     let result: SourceResult<QuotaReading | BalanceReading>;
     try {
-      const planProvider = provider === 'claude' || provider === 'gemini' ? provider : null;
-      const planState = planProvider ? this.plans.get(planProvider) : undefined;
-      const wantPlan = planProvider !== null && now >= (planState?.dueAt ?? 0);
-      result = await this.read(provider, now, wantPlan);
+      result = await this.read(provider, now);
       const read = result.reading;
-      if (planProvider && read && read.provider !== 'deepseek') {
-        const fresh = wantPlan ? (planProvider === 'claude' ? await this.readClaudePlan() : read.plan) : null;
-        const previous = planState?.plan ?? (this.latest(provider) as QuotaReading | null)?.plan ?? null;
-        if (wantPlan) this.plans.set(planProvider, fresh ? { plan: fresh, dueAt: now + PLAN_EVERY_MS } : { plan: previous, dueAt: now + PLAN_RETRY_MS });
-        read.plan = fresh ?? previous;
+      // Claude、Gemini 的读数带上已知的套餐（套餐由 refreshPlan 单独读，这里不读、不等）
+      if ((provider === 'claude' || provider === 'gemini') && read && read.provider !== 'deepseek') {
+        read.plan = this.plans.get(provider)?.plan ?? (this.latest(provider) as QuotaReading | null)?.plan ?? null;
       }
       // 最新的日志一时读不到、只读到更旧的时，不能让界面倒退到旧数字（审查第 1 轮第 5 条）
       const stored = read ? this.latest(provider) : null;
@@ -131,15 +133,47 @@ export class QuotaService {
     this.attempts.set(provider, { ...result, lastAttemptAt: now });
   }
 
-  private readClaudePlan(): Promise<string | null> {
-    return this.deps.claudeConfigFile ? readClaudePlan(this.deps.claudeConfigFile) : Promise.resolve(null);
+  /**
+   * 读 Claude、Gemini 的套餐（第 03 轮）：和额度各读各的，互不拖累（审查第 1 轮第 2 条）。
+   * 到点才读（每小时一次）；读不到沿用上次的、5 分钟后再试；同一家正在读时不重复读。
+   */
+  refreshPlan(provider: ProviderId): Promise<void> {
+    if ((provider !== 'claude' && provider !== 'gemini') || !this.isEnabled(provider)) return Promise.resolve();
+    const now = this.deps.now?.() ?? Date.now();
+    const state = this.plans.get(provider);
+    if (state && now < state.dueAt) return Promise.resolve();
+    const pending = this.planInFlight.get(provider);
+    if (pending) return pending;
+    const run = (async () => {
+      let fresh: string | null = null;
+      try {
+        fresh = provider === 'claude'
+          ? (this.deps.claudeConfigFile ? await readClaudePlan(this.deps.claudeConfigFile) : null)
+          : await readGeminiPlan(this.deps.gemini);
+      } catch {
+        fresh = null;
+      }
+      if (typeof fresh !== 'string') fresh = null;
+      const previous = this.plans.get(provider)?.plan ?? (this.latest(provider) as QuotaReading | null)?.plan ?? null;
+      this.plans.set(provider, fresh ? { plan: fresh, dueAt: now + PLAN_EVERY_MS } : { plan: previous, dueAt: now + PLAN_RETRY_MS });
+      // 读到新套餐、手上又有额度读数时，顺手存进库（Antigravity 关了以后还能显示上次的）
+      const attempt = this.attempts.get(provider);
+      const reading = attempt?.reading ?? this.latest(provider);
+      if (fresh && reading && reading.provider !== 'deepseek' && reading.plan !== fresh) {
+        const updated = { ...reading, plan: fresh };
+        this.deps.store.saveQuota(updated);
+        if (attempt) this.attempts.set(provider, { ...attempt, reading: updated });
+      }
+    })().finally(() => { this.planInFlight.delete(provider); });
+    this.planInFlight.set(provider, run);
+    return run;
   }
 
-  private read(provider: ProviderId, now: number, withPlan = false): Promise<SourceResult<QuotaReading | BalanceReading>> {
+  private read(provider: ProviderId, now: number): Promise<SourceResult<QuotaReading | BalanceReading>> {
     switch (provider) {
       case 'claude': return readClaudeQuota(this.deps.claudeDir);
       case 'codex': return readCodexQuota(this.deps.codexRoots, now);
-      case 'gemini': return readGeminiQuota(this.deps.gemini, now, withPlan);
+      case 'gemini': return readGeminiQuota(this.deps.gemini, now);
       case 'deepseek': return readDeepSeekBalance(this.deps.deepseek, now);
     }
   }

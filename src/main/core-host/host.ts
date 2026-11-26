@@ -17,7 +17,7 @@ export interface Ingest {
 export interface HostDeps {
   store: Pick<UsageStore, 'sumByTool' | 'sessionsActiveSince' | 'outputBetween'>;
   ingest: Ingest;
-  quota: Pick<QuotaService, 'refresh' | 'states'>;
+  quota: Pick<QuotaService, 'refresh' | 'states'> & Partial<Pick<QuotaService, 'refreshPlan'>>;
   emit: (s: DockSnapshot) => void;
   log: (line: string) => void;
   now?: () => number;
@@ -67,6 +67,7 @@ export class CoreHost {
     this.emit();
     const t0 = this.now();
     const quota = this.refreshQuota(this.shownProviders()).then(() => this.emit());
+    void this.refreshPlans();
     const fast = this.deps.ingest.runFastPass().then(
       (stats) => {
         this.deps.log(`近两天日志导入完成，用时 ${this.now() - t0}ms ${JSON.stringify(stats)}`);
@@ -135,6 +136,7 @@ export class CoreHost {
     const due = this.shownProviders().filter((id) => now - (this.lastQuota.get(id) ?? 0) >= this.intervalOf(id));
     // 额度各自查完各自出数，这里不等它们
     if (due.length > 0) void this.refreshQuota(due);
+    void this.refreshPlans();
     const coldDue = this.deps.ingest.nextColdCheckAt?.() ?? Infinity;
     if (now >= this.nextPoll || now >= coldDue) await this.poll();
     this.computeMetrics();
@@ -164,6 +166,20 @@ export class CoreHost {
   }
 
   /** 排队执行：QuotaService 正在查时再调用会直接拿到上一次的结果，所以串起来。 */
+  /**
+   * Claude、Gemini 的套餐和额度各读各的（第 03 轮审查第 1 轮第 2 条）：每个节拍都问一下，到点（每小时）才真读，
+   * 读完就出数；查套餐慢不推迟额度，额度读不到也不妨碍读套餐。
+   */
+  private refreshPlans(): Promise<void> {
+    const refreshPlan = this.deps.quota.refreshPlan?.bind(this.deps.quota);
+    if (!refreshPlan) return Promise.resolve();
+    const ids = this.shownProviders().filter((id) => id === 'claude' || id === 'gemini');
+    return Promise.all(ids.map((id) => refreshPlan(id).then(
+      () => this.emit(),
+      (err: unknown) => this.deps.log(`读套餐出错：${errorName(err)}`),
+    ))).then(() => undefined);
+  }
+
   /**
    * 每家各自查、各自查完就出数：Gemini 逐个端口等超时，也不拖累 Claude 的下一轮和显示（审查第 2 轮第 5 条）。
    * 同一家正在查时 QuotaService 不会重复发请求。

@@ -63,22 +63,24 @@ export function parseGeminiPlan(text: string): string | null {
   return trimmed.length > 0 && trimmed.length <= 40 && !trimmed.includes('@') ? trimmed : null;
 }
 
+type Hub = { port: number; token: string; mtimeMs: number };
+
 /**
- * 读 Gemini 额度。includePlan 为 true 时（套餐每小时读一次），额度读成功后在同一个已核对过归属的端口上
- * 再查一次用户状态，把订阅名放进读数的 plan；查不到时 plan 为 null（由额度服务沿用上次的）。
+ * 找出可以发请求的 hub：pid 在运行、端口正被它监听、有令牌（沿用旧小窗审查后的双重校验）。
+ * 上次成功的端口排最前，其余按 hub 文件新旧排。
  */
-export async function readGeminiQuota(deps: GeminiDeps, now: number, includePlan = false): Promise<SourceResult<QuotaReading>> {
+async function verifiedHubs(deps: GeminiDeps): Promise<{ hubs: Hub[]; hubDir: string } | { failure: SourceResult<never> }> {
   let servers: AntigravityServer[];
   try {
     servers = await deps.listServers();
   } catch {
-    return failed('network');
+    return { failure: failed('network') };
   }
-  if (servers.length === 0) return failed('not-running');
+  if (servers.length === 0) return { failure: failed('not-running') };
 
   const hubDir = resolve(deps.hubDir);
   const entries = await readdir(hubDir, { withFileTypes: true }).catch(() => []);
-  const hubs: { port: number; token: string; mtimeMs: number }[] = [];
+  const hubs: Hub[] = [];
   for (const entry of entries) {
     if (!entry.isFile() || !/^hub_\d+\.json$/.test(entry.name)) continue;
     try {
@@ -96,44 +98,40 @@ export async function readGeminiQuota(deps: GeminiDeps, now: number, includePlan
       // 损坏的 hub 不能提供连接信息，继续检查其他文件。
     }
   }
-  if (hubs.length === 0) return failed('not-running', '未找到与运行中的 Antigravity 服务匹配的 hub 文件');
+  if (hubs.length === 0) return { failure: failed('not-running', '未找到与运行中的 Antigravity 服务匹配的 hub 文件') };
 
   const lastPort = lastSuccessfulPorts.get(hubDir);
   hubs.sort((a, b) => Number(b.port === lastPort) - Number(a.port === lastPort) || b.mtimeMs - a.mtimeMs);
+  return { hubs, hubDir };
+}
 
+function post(deps: GeminiDeps, hub: Hub, path: string) {
+  // 走带白名单的请求函数（只许 127.0.0.1）
   const guarded = deps.http;
-  let code: 'network' | 'bad-format' = 'network';
-  for (const hub of hubs) {
-    try {
-      const { text } = await guarded.request({
-        method: 'POST',
-        url: `http://${HOST}:${hub.port}${QUOTA_PATH}`,
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Codeium-Csrf-Token': hub.token,
-          'Connect-Protocol-Version': '1',
-        },
-        body: REQUEST_BODY,
-        timeoutMs: 5_000,
-      }, HOST);
+  return guarded.request({
+    method: 'POST',
+    url: `http://${HOST}:${hub.port}${path}`,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Codeium-Csrf-Token': hub.token,
+      'Connect-Protocol-Version': '1',
+    },
+    body: REQUEST_BODY,
+    timeoutMs: 5_000,
+  }, HOST);
+}
 
-      const reading = parseReading(text, now);
+/** 读 Gemini 额度。套餐另由 readGeminiPlan 读，互不拖累（第 03 轮审查第 1 轮第 2 条）。 */
+export async function readGeminiQuota(deps: GeminiDeps, now: number): Promise<SourceResult<QuotaReading>> {
+  const found = await verifiedHubs(deps);
+  if ('failure' in found) return found.failure;
+
+  let code: 'network' | 'bad-format' = 'network';
+  for (const hub of found.hubs) {
+    try {
+      const reading = parseReading((await post(deps, hub, QUOTA_PATH)).text, now);
       if (reading) {
-        lastSuccessfulPorts.set(hubDir, hub.port);
-        if (includePlan) {
-          try {
-            const status = await guarded.request({
-              method: 'POST',
-              url: `http://${HOST}:${hub.port}${USER_STATUS_PATH}`,
-              headers: { 'Content-Type': 'application/json', 'X-Codeium-Csrf-Token': hub.token, 'Connect-Protocol-Version': '1' },
-              body: REQUEST_BODY,
-              timeoutMs: 5_000,
-            }, HOST);
-            reading.plan = parseGeminiPlan(status.text);
-          } catch {
-            // 套餐读不到不影响额度
-          }
-        }
+        lastSuccessfulPorts.set(found.hubDir, hub.port);
         return { reading, status: { ok: true } };
       }
       code = 'bad-format';
@@ -142,4 +140,22 @@ export async function readGeminiQuota(deps: GeminiDeps, now: number, includePlan
     }
   }
   return failed(code);
+}
+
+/**
+ * 读 Gemini 的订阅名（R-018）：在已核对过归属的 127.0.0.1 端口上查用户状态，只取 userTier.name（C-007）。
+ * 读不到返回 null。和额度各读各的：额度读不到时也能读套餐，查套餐慢也不推迟额度。
+ */
+export async function readGeminiPlan(deps: GeminiDeps): Promise<string | null> {
+  const found = await verifiedHubs(deps);
+  if ('failure' in found) return null;
+  for (const hub of found.hubs) {
+    try {
+      const plan = parseGeminiPlan((await post(deps, hub, USER_STATUS_PATH)).text);
+      if (plan) return plan;
+    } catch {
+      // 试下一个已核对的端口
+    }
+  }
+  return null;
 }

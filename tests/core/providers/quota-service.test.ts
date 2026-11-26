@@ -65,17 +65,17 @@ it('存储成功的读数，失败的家仍显示存储里的最近读数，并�
   const claude = store.latestQuota('claude');
   expect(claude).toMatchObject({ fiveHour: { usedPercent: 2 }, seenAt: now - 1_000 });
   expect(service.states()).toEqual([
-    { provider: 'claude', reading: claude, status: { ok: true }, lastAttemptAt: now },
-    { provider: 'codex', reading: null, status: { ok: false, code: 'no-data' }, lastAttemptAt: now },
-    { provider: 'gemini', reading: null, status: { ok: false, code: 'not-running' }, lastAttemptAt: now },
-    { provider: 'deepseek', reading: oldBalance, status: { ok: false, code: 'network' }, lastAttemptAt: now },
+    { provider: 'claude', reading: claude, status: { ok: true }, lastAttemptAt: now, plan: null },
+    { provider: 'codex', reading: null, status: { ok: false, code: 'no-data' }, lastAttemptAt: now, plan: null },
+    { provider: 'gemini', reading: null, status: { ok: false, code: 'not-running' }, lastAttemptAt: now, plan: null },
+    { provider: 'deepseek', reading: oldBalance, status: { ok: false, code: 'network' }, lastAttemptAt: now, plan: null },
   ]);
 
   await service.refresh(['deepseek']);
   const balance = { provider: 'deepseek', amount: 9.25, currency: 'CNY', granted: null, toppedUp: null, seenAt: now };
   expect(store.latestBalance()).toEqual(balance);
   expect(service.states()[3]).toEqual({
-    provider: 'deepseek', reading: balance, status: { ok: true }, lastAttemptAt: now,
+    provider: 'deepseek', reading: balance, status: { ok: true }, lastAttemptAt: now, plan: null,
   });
 });
 
@@ -92,7 +92,7 @@ it('不为禁用的家发请求，显式选中时也报告 disabled', async () =
   await service.refresh(['deepseek']);
   expect(raw).not.toHaveBeenCalled();
   expect(service.states()[3]).toEqual({
-    provider: 'deepseek', reading: null, status: { ok: false, code: 'disabled' }, lastAttemptAt: null,
+    provider: 'deepseek', reading: null, status: { ok: false, code: 'disabled' }, lastAttemptAt: null, plan: null,
   });
 
   enabled = true;
@@ -154,9 +154,8 @@ it('每家各自查：同一家在查时不重复发请求，别的家不用等�
   const states = service.states();
   expect(states[2]).toMatchObject({ reading: { fiveHour: { usedPercent: 50 }, week: { usedPercent: 25 } }, status: { ok: true } });
   expect(states[3]).toMatchObject({ reading: { amount: 9.25 }, status: { ok: true } });
-  // 额度和余额各一次；Gemini 额度读成功后在同一端口多查一次用户状态取套餐（第 03 轮，每小时一次）
-  expect(raw).toHaveBeenCalledTimes(3);
-  expect(new URL(raw.mock.calls[2]![0].url).pathname).toMatch(/GetUserStatus$/);
+  // 额度和余额各一次（套餐由 refreshPlan 单独读，额度刷新不查用户状态）
+  expect(raw).toHaveBeenCalledTimes(2);
 });
 
 it('读到的额度比库里存的还旧时不倒退，库里的最新读数不被覆盖（审查第 1 轮第 5 条）', async () => {

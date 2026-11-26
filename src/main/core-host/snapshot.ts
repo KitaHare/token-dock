@@ -153,7 +153,7 @@ export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {
   const v = quotaVerdict(id, state, reading, now);
   return {
     ...base,
-    plan: reading?.plan ?? null,
+    plan: state?.plan ?? reading?.plan ?? null,
     ...(reading ? { fiveHour: quotaWindow(reading.fiveHour, reading.seenAt, now), week: quotaWindow(reading.week, reading.seenAt, now) } : {}),
     ...v,
     updatedAt: iso(reading?.seenAt),
