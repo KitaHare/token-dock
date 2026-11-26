@@ -27,7 +27,9 @@ export function parseCodexResetCredits(result: unknown, now: number): { count: n
   const rc = (result as Record<string, unknown>).rateLimitResetCredits;
   if (!rc || typeof rc !== 'object') return null;
   const { availableCount, credits } = rc as Record<string, unknown>;
-  const declared = typeof availableCount === 'number' && Number.isInteger(availableCount) && availableCount >= 0 ? availableCount : null;
+  const maxCount = 1000;
+  const declared = typeof availableCount === 'number' && Number.isSafeInteger(availableCount)
+    && availableCount >= 0 && availableCount <= maxCount ? availableCount : null;
 
   let listed: { entries: number; live: number[] } | null = null;
   if (Array.isArray(credits)) {
@@ -37,6 +39,7 @@ export function parseCodexResetCredits(result: unknown, now: number): { count: n
       const { status, expiresAt: e } = c as Record<string, unknown>;
       if (status !== 'available') continue;
       listed.entries++;
+      if (listed.entries > maxCount) return null;
       const ms = typeof e === 'number' && Number.isFinite(e) ? e * 1000 : null;
       if (ms !== null && ms <= now) continue; // 已经过期
       listed.live.push(ms !== null && ms - now <= MAX_AHEAD_MS ? ms : Number.POSITIVE_INFINITY);

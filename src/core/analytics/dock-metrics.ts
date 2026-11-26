@@ -11,6 +11,9 @@ export interface DockMetrics {
   todayCost: CostSummary;
   todayCostByTool: Record<Tool, number | null>;
   monthCostByTool: Record<Tool, number | null>;
+  /** 今日、本月各家有用量但没单价的模型名（排好序、去重）；没有价格服务时是空数组。 */
+  todayUnpricedByTool: Record<Tool, string[]>;
+  monthUnpricedByTool: Record<Tool, string[]>;
   activeSessions: { total: number; byTool: Record<Tool, number> };
   tokensPerSecond: number;
 }
@@ -18,6 +21,7 @@ export interface DockMetrics {
 function byTool(rows: ReturnType<typeof priceUsageBuckets>, pricingAvailable: boolean): {
   tokens: Record<Tool, number>;
   costs: Record<Tool, number | null>;
+  unpricedModels: Record<Tool, string[]>;
 } {
   const claude = summarizeUsage(rows.filter((row) => row.tool === 'claude'));
   const codex = summarizeUsage(rows.filter((row) => row.tool === 'codex'));
@@ -29,6 +33,11 @@ function byTool(rows: ReturnType<typeof priceUsageBuckets>, pricingAvailable: bo
       codex: pricingAvailable ? codex.cost.usd : null,
       antigravity: pricingAvailable ? antigravity.cost.usd : null,
     },
+    unpricedModels: pricingAvailable ? {
+      claude: claude.cost.unpricedModels,
+      codex: codex.cost.unpricedModels,
+      antigravity: antigravity.cost.unpricedModels,
+    } : { claude: [], codex: [], antigravity: [] },
   };
 }
 
@@ -56,6 +65,7 @@ export function getDockMetrics(
     todayTokens: today.tokens, todayByTool: todayTools.tokens, monthByTool: monthTools.tokens,
     todayCost: pricing === null ? { usd: null, unpricedModels: [] } : today.cost,
     todayCostByTool: todayTools.costs, monthCostByTool: monthTools.costs,
+    todayUnpricedByTool: todayTools.unpricedModels, monthUnpricedByTool: monthTools.unpricedModels,
     activeSessions: { total: active.claude + active.codex, byTool: active },
     // 小条上显示整数（一期就是取整的；主控审派活单 06 时补回）
     tokensPerSecond: Math.round((recent.claude.output + recent.codex.output) / 60),

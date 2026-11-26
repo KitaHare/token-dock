@@ -18,6 +18,8 @@ const metrics: DockMetrics = {
   todayCost: { usd: null, unpricedModels: [] },
   todayCostByTool: { claude: null, codex: null, antigravity: null },
   monthCostByTool: { claude: null, codex: null, antigravity: null },
+  todayUnpricedByTool: { claude: [], codex: [], antigravity: [] },
+  monthUnpricedByTool: { claude: [], codex: [], antigravity: [] },
 };
 const quota = (provider: 'claude' | 'codex' | 'gemini', seenAt: number, five = 12, week = 39) => ({
   provider, plan: provider === 'codex' ? 'Plus' : null, seenAt,

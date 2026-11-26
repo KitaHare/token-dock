@@ -612,7 +612,7 @@ export class UsageStore implements QuotaStore {
       if (latest && latest.count === reading.count && JSON.stringify(latest.expiresAt) === expiresAt) {
         this.db.prepare(`
           UPDATE reset_credits SET seenAt = ? WHERE id = (
-            SELECT id FROM reset_credits WHERE provider = ? ORDER BY seenAt DESC, id DESC LIMIT 1
+            SELECT id FROM reset_credits WHERE provider = ? AND count BETWEEN 0 AND 1000 ORDER BY seenAt DESC, id DESC LIMIT 1
           )
         `).run(reading.seenAt, reading.provider);
         return;
@@ -623,9 +623,12 @@ export class UsageStore implements QuotaStore {
   }
 
   latestResetCredits(provider: QuotaProvider): ResetCreditsReading | null {
-    const row = this.db.prepare(
-      'SELECT count, expiresAt, seenAt FROM reset_credits WHERE provider = ? ORDER BY seenAt DESC, id DESC LIMIT 1',
-    ).get(provider) as { count: number; expiresAt: string; seenAt: number } | undefined;
+    // 在 SQL 里过滤，避免 node:sqlite 读取超出安全整数范围的 count 时抛错。
+    const row = this.db.prepare(`
+      SELECT count, expiresAt, seenAt FROM reset_credits
+      WHERE provider = ? AND count BETWEEN 0 AND 1000
+      ORDER BY seenAt DESC, id DESC LIMIT 1
+    `).get(provider) as { count: number; expiresAt: string; seenAt: number } | undefined;
     if (!row) return null;
     let expiresAt: number[] = [];
     try {

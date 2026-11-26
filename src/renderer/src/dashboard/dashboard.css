@@ -136,3 +136,6 @@
 .dbody::-webkit-scrollbar, .legend::-webkit-scrollbar { width: 8px; }
 .dbody::-webkit-scrollbar-thumb, .legend::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.28); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
 .dash .icon.spin { animation: spin 0.8s linear infinite; }
+/* 切了筛选、新数据还没回来：图表区先写「正在读取」（审查第 2 轮第 4 条） */
+.chart-wait { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--text-2); font-size: var(--fs-m); }
+.chart-wait .icon { width: 16px; height: 16px; }

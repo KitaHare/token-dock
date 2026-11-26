@@ -105,12 +105,12 @@ function Body({ card, settings, now }: { card: ProviderCard; settings: Settings;
           <div>
             <div className="label">今日</div>
             <div className="value num">{formatTokens(card.today.tokens)} <span className="label">token</span></div>
-            <div className="cost num" title={costTip(card.today.costUsd)}>{formatUsd(card.today.costUsd)}</div>
+            <div className="cost num" title={costTip(card.today.costUsd, card.today.unpricedModels)}>{formatUsd(card.today.costUsd)}</div>
           </div>
           <div>
             <div className="label">本月</div>
             <div className="value num">{formatTokens(card.month.tokens ?? 0)} <span className="label">token</span></div>
-            <div className="cost num" title={costTip(card.month.costUsd)}>{formatUsd(card.month.costUsd)}</div>
+            <div className="cost num" title={costTip(card.month.costUsd, card.month.unpricedModels)}>{formatUsd(card.month.costUsd)}</div>
           </div>
         </div>
       )}

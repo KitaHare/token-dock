@@ -664,13 +664,17 @@ async function phase2(hook, wa, rightRegion) {
   check('仪表盘叠色固定 0.54，拖透明度滑块不变（R-019）', tint0 === '0.54' && tint1 === '0.54' && hook.wm.getGlass().mode === 'frosted', { tint0, tint1, glass: hook.wm.getGlass() });
 
   // 5) 把真实数据算出来的概览、趋势、价格页导出来，交给 Python 独立核对（scripts/verify-dashboard.py）
+  // 先填一个手填单价，让独立核对也核到手填覆盖（审查第 2 轮第 6 条）；临时数据目录，不影响用户
+  await js(dash, `window.tokendock.setPriceOverride('codex-auto-review', { input: 1.5, output: 6, cacheRead: 0.15, cacheWrite: null, cacheWrite1h: null })`);
+  await sleep(1500);
   const overview = await js(dash, 'window.tokendock.getOverview()');
   const trends = {};
   for (const [groupBy, chart, range] of [['tool', 'bars', '30d'], ['model', 'bars', '90d'], ['tool', 'bars', 'all'], ['tool', 'kline', '30d'], ['model', 'kline', '1y']]) {
     trends[`${groupBy}-${chart}-${range}`] = await js(dash, `window.tokendock.getTrends(${JSON.stringify({ groupBy, chart, range, include: null })})`);
   }
   const pricing = await js(dash, 'window.tokendock.getPricing()');
-  writeFileSync(join(OUT, 'dashboard-data.json'), JSON.stringify({ exportedAt: Date.now(), overview, trends, pricing }, null, 1), 'utf8');
+  // dataDir：独立核对从这里读同一份价格缓存和手填单价
+  writeFileSync(join(OUT, 'dashboard-data.json'), JSON.stringify({ exportedAt: Date.now(), dataDir: process.env.TOKENDOCK_DATA_DIR, overview, trends, pricing }, null, 1), 'utf8');
   check('概览、趋势、价格页都读得到', overview?.totalTokens > 0 && Object.values(trends).every((t) => t?.series?.length > 0) && pricing?.rows?.length > 0,
     { totalTokens: overview?.totalTokens, cost: overview?.totalCost, trends: Object.keys(trends).length, pricingRows: pricing?.rows?.length, source: pricing?.source });
 

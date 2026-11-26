@@ -31,6 +31,8 @@ const metrics: DockMetrics = {
   todayCost: { usd: 86.2, unpricedModels: ['codex-auto-review'] },
   todayCostByTool: { claude: 18.4, codex: 67.38, antigravity: 0.42 },
   monthCostByTool: { claude: 612.3, codex: 401.95, antigravity: 9.87 },
+  todayUnpricedByTool: { claude: [], codex: [], antigravity: [] },
+  monthUnpricedByTool: { claude: [], codex: [], antigravity: [] },
 };
 const session = (over: Partial<ActiveSession> = {}): ActiveSession => ({
   sessionId: 's1', title: 'TokenDock 第二期方案', startedAt: new Date(now - H).toISOString(), modelsCount: 2, primaryModel: 'claude-opus-5-5',
@@ -62,7 +64,7 @@ describe('快照（第二期）', () => {
   it('Gemini 退路（Q-001）：Gemini 卡不显示 token，小条标明没算 Gemini', () => {
     const snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states, metrics, backfillPercent: null, geminiIncluded: false });
     expect(snap.geminiIncluded).toBe(false);
-    expect(card(snap, 'gemini').today).toEqual({ tokens: null, costUsd: null });
+    expect(card(snap, 'gemini').today).toEqual({ tokens: null, costUsd: null, unpricedModels: [] });
   });
 
   it('会话标题和第二行：没有标题写开始时间；子代理在前、模型名在后', () => {
@@ -90,6 +92,15 @@ describe('重置卡张数、没单价的费用、仪表盘拖边（审查第 1 �
     const snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states, backfillPercent: null,
       metrics: { ...metrics, todayCostByTool: { ...metrics.todayCostByTool, codex: null }, monthCostByTool: { ...metrics.monthCostByTool, codex: null } } as DockMetrics });
     expect(srText(card(snap, 'codex'), now, 60)).toContain('今日 144.5M token（用到的模型没有单价）');
+  });
+
+  it('只有一部分模型有单价：快照带上没单价的模型名单，读屏说明写明不含哪些（审查第 2 轮第 5 条）', () => {
+    const snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states, backfillPercent: null,
+      metrics: { ...metrics, todayUnpricedByTool: { ...metrics.todayUnpricedByTool, codex: ['codex-auto-review'] } } });
+    expect(snap.todayUnpricedModels).toEqual(['codex-auto-review']);
+    expect(card(snap, 'codex').today.unpricedModels).toEqual(['codex-auto-review']);
+    expect(card(snap, 'claude').today.unpricedModels).toEqual([]);
+    expect(srText(card(snap, 'codex'), now, 60)).toContain('今日 144.5M token（约 $67.38，不含 1 个没单价的模型（codex-auto-review））');
   });
 
   it('拖边只动拖着的边：拖到工作区边上对边不动；在副屏上按副屏的工作区算；不小于 920×620', () => {

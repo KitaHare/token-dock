@@ -213,6 +213,26 @@ describe('AntigravityIngest', () => {
     expect(store.getCursor(sourcePath('abandoned'))?.offset).toBe(2);
   });
 
+  it('较早的待补行超时后，游标仍保留后面还在等待的行', async () => {
+    const db = createConversation('multiple-pending');
+    const path = sourcePath('multiple-pending');
+    const totals = () => store.sumByTool(start, start + 91 * 60_000).antigravity;
+    // 第 1 行的时间最新，但它的行号在两条待补行之前。
+    insertStep(db, 1, stepMetadata(90 * 60, { 1: modelId, 2: 9, 3: 1 }));
+    insertStep(db, 2, stepMetadata(60));
+    insertStep(db, 8, stepMetadata(31 * 60));
+    insertStep(db, 12, stepMetadata(32 * 60, { 1: modelId, 2: 10, 3: 1 }));
+
+    expect(await ingest.poll()).toMatchObject({ inserted: 2, skipped: 0 });
+    expect(store.getCursor(path)?.offset).toBe(7);
+    expect(totals()).toMatchObject({ events: 2, total: 21 });
+
+    db.prepare('UPDATE steps SET metadata = ? WHERE idx = 8').run(stepMetadata(31 * 60, { 1: modelId, 2: 9, 3: 2 }));
+    expect(await ingest.poll()).toMatchObject({ inserted: 1, skipped: 0 });
+    expect(totals()).toMatchObject({ events: 3, total: 32 });
+    expect(store.getCursor(path)?.offset).toBe(12);
+  });
+
   it('模型名比用量晚到：先记成占位名，配上名字后改成真名，会话的模型也改（审查第 1 轮第 4 条）', async () => {
     const db = createConversation('late-name');
     insertStep(db, 0, stepMetadata(1, { 1: 1318, 2: 10, 3: 1 }));
@@ -224,6 +244,37 @@ describe('AntigravityIngest', () => {
     await ingest.poll();
     expect(modelOf()).toEqual({ model: 'gemini-3.8-flash-n' });
     expect(store.sessionsActiveSince(start)[0]?.lastModel).toBe('gemini-3.8-flash-n');
+  });
+
+  it('补写模型名的事务失败后，下一轮仍会改正用量和会话的模型名', async () => {
+    const db = createConversation('retry-name');
+    // 会话的最新用量在行号较小的第 1 行。
+    insertStep(db, 1, stepMetadata(10, { 1: modelId, 2: 10, 3: 1 }));
+    insertStep(db, 5, stepMetadata(5, { 1: modelId, 2: 20, 3: 1 }));
+    const models = () => readUsage((usage) => usage.prepare(
+      "SELECT model FROM usage_events WHERE tool = 'antigravity' AND sessionId = 'retry-name' ORDER BY key",
+    ).all().map((row) => row.model));
+    const placeholder = `gemini-model-${modelId}`;
+
+    expect(await ingest.poll()).toMatchObject({ inserted: 2, skipped: 0 });
+    expect(models()).toEqual([placeholder, placeholder]);
+    expect(store.sessionsActiveSince(start)[0]?.lastModel).toBe(placeholder);
+
+    insertModel(db, modelId, model);
+    const setCursor = vi.spyOn(store, 'setCursor').mockImplementationOnce(() => {
+      throw new Error('Synthetic cursor failure');
+    });
+    try {
+      expect(await ingest.poll()).toEqual({ inserted: 0, opened: 1, skipped: 1 });
+    } finally {
+      setCursor.mockRestore();
+    }
+    expect(models()).toEqual([placeholder, placeholder]);
+    expect(store.sessionsActiveSince(start)[0]?.lastModel).toBe(placeholder);
+
+    expect(await ingest.poll()).toEqual({ inserted: 0, opened: 1, skipped: 0 });
+    expect(models()).toEqual([model, model]);
+    expect(store.sessionsActiveSince(start)[0]?.lastModel).toBe(model);
   });
 
   it('识别 WAL 和 SHM 的变化，尾部重读会补全用量且不重复计数', async () => {
@@ -317,7 +368,7 @@ describe('AntigravityIngest', () => {
     const badWire = Buffer.from([0x4a, 0x80]);
     db.prepare('INSERT INTO gen_metadata (data) VALUES (?)').run(badWire);
     insertModel(db, modelId, model);
-    insertStep(db, 1, badWire);
+    insertStep(db, 1, Buffer.concat([stepMetadata(1), bytesField(9, [badWire])]));
     insertStep(db, 2, stepMetadata(2, { 1: modelId, 2: 18, 3: 2 }));
     insertStep(db, 3, badWire);
     const missingTable = openWriter('missing-table');

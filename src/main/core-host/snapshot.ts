@@ -144,8 +144,14 @@ export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {
   const base = {
     id,
     displayName: DISPLAY_NAMES[id],
-    today: { tokens: tool && metrics ? metrics.todayByTool[tool] : null, costUsd: tool && metrics ? metrics.todayCostByTool[tool] : null },
-    month: { tokens: tool && metrics ? metrics.monthByTool[tool] : null, costUsd: tool && metrics ? metrics.monthCostByTool[tool] : null },
+    today: {
+      tokens: tool && metrics ? metrics.todayByTool[tool] : null, costUsd: tool && metrics ? metrics.todayCostByTool[tool] : null,
+      unpricedModels: tool && metrics ? metrics.todayUnpricedByTool[tool] : [],
+    },
+    month: {
+      tokens: tool && metrics ? metrics.monthByTool[tool] : null, costUsd: tool && metrics ? metrics.monthCostByTool[tool] : null,
+      unpricedModels: tool && metrics ? metrics.monthUnpricedByTool[tool] : [],
+    },
     activeSessions: sess ? sess.total : tool && metrics ? metrics.activeSessions.byTool[tool] : 0,
     sessions: sess ? sess.list : [],
     resets: id === 'deepseek' ? null : resetCredits(input.resets?.[id]),
@@ -183,6 +189,7 @@ export function buildSnapshot(input: SnapshotInput): DockSnapshot {
     generatedAt: new Date(input.now).toISOString(),
     todayTokens: metrics ? metrics.todayTokens : null,
     todayCostUsd: metrics ? metrics.todayCost.usd : null,
+    todayUnpricedModels: metrics ? metrics.todayCost.unpricedModels : [],
     geminiIncluded: input.geminiIncluded !== false,
     runningSessions: metrics ? metrics.activeSessions.total : null,
     tokensPerSecond: metrics ? metrics.tokensPerSecond : null,

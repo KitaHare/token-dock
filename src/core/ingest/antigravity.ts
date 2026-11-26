@@ -74,26 +74,27 @@ function readModelNames(db: DatabaseSync, cache: ModelNameCache | undefined): Mo
   return { lastIdx, names };
 }
 
-function readEvent(
+/** 有用量时返回记录，待补时返回时间戳，解码失败或没有有效时间时返回 undefined。 */
+function readStep(
   metadata: Uint8Array,
   sessionId: string,
   idx: number,
   modelNames: ReadonlyMap<number, string>,
-): UsageEvent | undefined {
+): UsageEvent | number | undefined {
   try {
     const { bytes } = readWireFields(metadata, { bytes: [1, 9] });
     const timestamp = bytes.get(1);
-    const usage = bytes.get(9);
-    if (!timestamp || !usage) return;
-
-    const tokens = readWireFields(usage, { varints: [1, 2, 3, 5, 9] }).varints;
-    const uncachedInput = tokens.get(2);
-    if (uncachedInput === undefined) return;
-
+    if (!timestamp) return;
     const seconds = readWireFields(timestamp, { varints: [1] }).varints.get(1);
     if (seconds === undefined) return;
     const ts = seconds * 1000;
     if (!Number.isSafeInteger(ts)) return;
+
+    const usage = bytes.get(9);
+    if (!usage) return ts;
+    const tokens = readWireFields(usage, { varints: [1, 2, 3, 5, 9] }).varints;
+    const uncachedInput = tokens.get(2);
+    if (uncachedInput === undefined) return ts;
 
     const modelId = tokens.get(1) ?? 0;
     return {
@@ -114,50 +115,30 @@ function readEvent(
   }
 }
 
-/** 还没带用量的生成行（正在生成）的秒级时间，读不到返回 null。 */
-function stepSeconds(metadata: Uint8Array): number | null {
-  try {
-    const timestamp = readWireFields(metadata, { bytes: [1] }).bytes.get(1);
-    return timestamp ? readWireFields(timestamp, { varints: [1] }).varints.get(1) ?? null : null;
-  } catch {
-    return null;
-  }
-}
-
 /** 还没带用量的行最多等多久：生成几分钟就结束，过了这么久还没用量多半是中途取消的。 */
 export const PENDING_WAIT_MS = 30 * 60_000;
 
 function readConversation(db: DatabaseSync, sessionId: string, offset: number, modelNames: ReadonlyMap<number, string>): ConversationBatch {
-  const steps = db.prepare('SELECT idx, metadata FROM steps WHERE step_type = 15 AND idx > ? ORDER BY idx');
+  const steps = db.prepare('SELECT idx, metadata FROM steps WHERE step_type = 15 AND idx > ? ORDER BY idx DESC');
   steps.setReadBigInts(true);
   const events: UsageEvent[] = [];
   let firstTs = Infinity;
   let latest: UsageEvent | undefined;
-  let maxIndex = offset;
-  // 游标后面第一条还没带用量的行（审查第 1 轮第 3 条：它后面的行先有了用量时，游标不能越过它，否则它补上用量后再也读不到）
-  // 只等解得开、有时间、只是还没有用量的行；解不开的坏行不会自己变好，不等
-  let pending: { index: number; ts: number } | null = null;
-  const done: { index: number; ts: number }[] = [];
+  let nextOffset = offset;
+  // 倒序读取时，latest 是当前行之后时间最新的用量。每条仍需等待的行都把游标往前留一行。
   for (const { idx, metadata } of steps.iterate(offset - 3)) {
     const index = typeof idx === 'bigint' ? Number(idx) : NaN;
     if (!Number.isSafeInteger(index) || !(metadata instanceof Uint8Array)) continue;
-    const event = readEvent(metadata, sessionId, index, modelNames);
-    if (!event) {
-      const seconds: number | null = index > offset && pending === null ? stepSeconds(metadata) : null;
-      if (seconds !== null) pending = { index, ts: seconds * 1000 };
+    const step = readStep(metadata, sessionId, index, modelNames);
+    if (step === undefined) continue;
+    if (typeof step === 'number') {
+      if (index > offset && latest && latest.ts - step < PENDING_WAIT_MS) nextOffset = index - 1;
       continue;
     }
-    events.push(event);
-    done.push({ index, ts: event.ts });
-    maxIndex = Math.max(maxIndex, index);
-    firstTs = Math.min(firstTs, event.ts);
-    if (!latest || event.ts >= latest.ts) latest = event;
-  }
-  if (pending && pending.index < maxIndex) {
-    const after = pending.index;
-    const later = done.filter((d) => d.index > after);
-    const newest = Math.max(...later.map((d) => d.ts));
-    if (newest - pending.ts < PENDING_WAIT_MS) maxIndex = pending.index - 1;
+    events.push(step);
+    nextOffset = Math.max(nextOffset, index);
+    firstTs = Math.min(firstTs, step.ts);
+    if (!latest || step.ts > latest.ts) latest = step;
   }
 
   const session: SessionInfo | null = latest ? {
@@ -171,7 +152,7 @@ function readConversation(db: DatabaseSync, sessionId: string, offset: number, m
     contextTokens: latest.uncachedInput + latest.cacheRead,
     contextLimit: null,
   } : null;
-  return { events, session, offset: maxIndex };
+  return { events: events.reverse(), session, offset: nextOffset };
 }
 
 export class AntigravityIngest {
@@ -234,7 +215,6 @@ export class AntigravityIngest {
       db.exec('PRAGMA busy_timeout = 50; PRAGMA query_only = ON; BEGIN');
       const before = this.modelNames.get(path);
       names = readModelNames(db, before);
-      this.modelNames.set(path, names);
       // 这次新配上的编号（启动后第一次读时是全部）：之前按占位名记的用量要改成真名
       for (const [id, name] of names.names) if (before?.names.get(id) !== name) named.push([id, name]);
       // 还没有游标时从 -1 起：第 0 行也可能是还在生成的行
@@ -261,5 +241,6 @@ export class AntigravityIngest {
       });
       return inserted;
     });
+    this.modelNames.set(path, names);
   }
 }

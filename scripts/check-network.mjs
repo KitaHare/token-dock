@@ -17,11 +17,13 @@ const networkModule = /^(['"`])(?:node:)?(?:https?|net)\1$/;
 const processModule = /^(['"`])(?:node:)?child_process\1$/;
 const PROCESS_ENTRY = 'main/core-host/codex-appserver.ts';
 
+/** 联网白名单入口：只免联网检查；「启动其他程序」的检查照样做（审查第 2 轮第 7 条）。 */
+const isNetworkEntry = (name) => name === 'core/net/guarded-fetch.ts' || name.startsWith('main/net/');
+
 function* sourceFiles(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
     const name = relative(sourceRoot, path).split(sep).join('/');
-    if (name === 'main/net' || name === 'core/net/guarded-fetch.ts') continue;
     if (entry.isDirectory()) yield* sourceFiles(path);
     else if (entry.isFile() && /\.tsx?$/.test(name)) yield path;
   }
@@ -110,11 +112,12 @@ for (const file of sourceFiles(sourceRoot)) {
   const source = readFileSync(file, 'utf8');
   const name = relative(sourceRoot, file).split(sep).join('/');
   const found = new Map();
+  const networkEntry = isNetworkEntry(name);
   for (const v of violations(source, name === PROCESS_ENTRY)) {
-    if (typeof v === 'number') found.set(v, '发现白名单入口外的联网代码');
-    else found.set(v.index, '发现白名单入口外启动其他程序的代码（child_process）');
+    if (typeof v !== 'number') found.set(v.index, '发现白名单入口外启动其他程序的代码（child_process）');
+    else if (!networkEntry) found.set(v, '发现白名单入口外的联网代码');
   }
-  if (file.endsWith('.tsx')) for (const index of rawViolations(source)) found.set(index, found.get(index) ?? '发现白名单入口外的联网代码');
+  if (file.endsWith('.tsx') && !networkEntry) for (const index of rawViolations(source)) found.set(index, found.get(index) ?? '发现白名单入口外的联网代码');
   for (const [index, what] of [...found].sort((a, b) => a[0] - b[0])) {
     const line = source.slice(0, index).split(/\r\n|[\r\n\u2028\u2029]/).length;
     console.error(relative(process.cwd(), file).split(sep).join('/') + ':' + line + ' ' + what);

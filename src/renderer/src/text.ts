@@ -74,9 +74,17 @@ export function liveResets(r: ResetCredits, now: number): { count: number; left:
   return { count: Math.max(0, r.count - (all.length - left.length)), left };
 }
 
-/** 悬停卡费用的提示：算不出（用到的模型都没单价）时写明原因。 */
-export function costTip(usd: number | null): string {
-  return usd === null ? '用到的模型都没有单价，可以在设置的「模型价格」里填' : '按 API 单价折算';
+/** 「不含 N 个没单价的模型（名字）」；全有单价时是空串（第 04 轮方案「没单价的模型」；审查第 2 轮第 5 条）。 */
+export function unpricedNote(models: readonly string[] | undefined): string {
+  const list = models ?? [];
+  return list.length ? `不含 ${list.length} 个没单价的模型（${list.join('、')}）` : '';
+}
+
+/** 悬停卡、小条费用的提示：算不出（用到的模型都没单价）时写明原因；只算了一部分时写明不含哪些。 */
+export function costTip(usd: number | null, unpriced?: readonly string[]): string {
+  if (usd === null) return '用到的模型都没有单价，可以在设置的「模型价格」里填';
+  const note = unpricedNote(unpriced);
+  return note ? `按 API 单价折算，${note}，可以在设置的「模型价格」里填` : '按 API 单价折算';
 }
 
 export function srText(card: ProviderCard, now: number, interval: DeepSeekInterval): string {
@@ -93,8 +101,12 @@ export function srText(card: ProviderCard, now: number, interval: DeepSeekInterv
   const plan = card.plan ? `${card.plan} 套餐；` : '';
   const five = `5 小时剩 ${pct(card.fiveHour)}${card.fiveHour?.isReset ? '（已重置）' : ''}，${resetLine(card, 'fiveHour', now)}`;
   const week = `一周剩 ${pct(card.week)}${card.week?.isReset ? '（已重置）' : ''}，${resetLine(card, 'week', now)}`;
-  const cost = (v: number | null) => (v === null ? '（用到的模型没有单价）' : `（约 ${formatUsd(v)}）`);
-  const totals = card.today.tokens === null ? '' : `今日 ${formatTokens(card.today.tokens)} token${cost(card.today.costUsd)}，本月 ${formatTokens(card.month.tokens ?? 0)} token${cost(card.month.costUsd)}；`;
+  const cost = (v: number | null, unpriced: readonly string[] | undefined) => {
+    if (v === null) return '（用到的模型没有单价）';
+    const note = unpricedNote(unpriced);
+    return `（约 ${formatUsd(v)}${note ? `，${note}` : ''}）`;
+  };
+  const totals = card.today.tokens === null ? '' : `今日 ${formatTokens(card.today.tokens)} token${cost(card.today.costUsd, card.today.unpricedModels)}，本月 ${formatTokens(card.month.tokens ?? 0)} token${cost(card.month.costUsd, card.month.unpricedModels)}；`;
   const r = card.resets ? liveResets(card.resets, now) : null;
   const resets = r ? `reset ${r.count}${r.left.length ? `（分别还有 ${r.left.map(formatRemaining).join('、')} 过期）` : ''}；` : '';
   const sess = card.sessions.length ? `运行中的会话 ${card.activeSessions} 个；` : '';

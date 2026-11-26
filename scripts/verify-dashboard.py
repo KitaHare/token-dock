@@ -11,12 +11,12 @@
   metadata 的 1.1 是秒级时间，9 是用量（9.2 未缓存输入、9.5 缓存读、9.3 输出、9.1 模型编号）；
   模型名从 gen_metadata.data 的 1.4.1（编号）→ 1.19（名字，要过白名单正则）配，配不上记 gemini-model-<编号>。只解这几个字段号。
 - 总 token = 未缓存输入 + 缓存写 + 缓存读 + 输出（推理已含在输出里，不另加）。
-- 单价：原名 → 按工具加 anthropic/、openai/、gemini/ → 依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试；配不上就没单价。
+- 单价：手填（没有长上下文阶梯）→ 原名 → 按工具加 anthropic/、openai/、gemini/ → 依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试；配不上就没单价。
   缺的单价：缓存读 → 输入；缓存写 → 输入；1 小时缓存写 → 缓存写。输入侧超过 *_above_<N>k_tokens 门槛的那次请求整次用阶梯价。
 - 天 = 本机时区的日历日；周一开头；K 线一根 = 一天（槽 = 小时）或一周（槽 = 天），开收 = 第一个、最后一个有用量的槽，高低 = 有用量的槽里最多、最少。
-- 只核对没有手填单价的情况：真机核对用的是全新的临时数据目录，里面没有手填；手填覆盖由单元测试管（审查第 1 轮第 14 条）。
 - 导出时日志还在写：每项都在「概览生成前 3 分钟」和「导出时刻」两个截止点各算一次，TokenDock 的数要落在两者之间；已经过完的日子两者相等，必须一模一样。
-用法：python -I scripts/verify-dashboard.py --prices <LiteLLM 原始 JSON> [--data 导出文件] [--out 结果文件]；--self-test 只跑自测
+用法：python -I scripts/verify-dashboard.py [--data 导出文件] [--data-dir TokenDock 数据目录] [--prices LiteLLM 原始 JSON] [--out 结果文件]；--self-test 只跑自测
+- 单价读 TokenDock 这次实际用的那份价格表（数据目录里的价格缓存，或内置表）和库里的手填单价；给了 --prices 时另外核对缓存里用到的条目和原始表一致。
 只读；不打印对话内容，只打印数字、日期和模型名。
 """
 import argparse
@@ -239,12 +239,45 @@ def isnum(v):
 
 
 class Prices:
-    def __init__(self, raw):
-        self.cat = {k: v for k, v in raw.items() if k != 'sample_spec' and isinstance(v, dict)
-                    and isnum(v.get('input_cost_per_token')) and isnum(v.get('output_cost_per_token'))}
+    """价格表统一成每个条目 {input, output, cacheRead, cacheWrite, cacheWrite1h, long}（美元 / token）；
+    long = {threshold, input, output, cacheRead, cacheWrite} 或 None。手填单价按模型名覆盖，没有长上下文阶梯。"""
+
+    def __init__(self, entries, overrides=None):
+        self.cat = entries
+        self.over = overrides or {}
         self._key = {}
 
+    @staticmethod
+    def from_raw(raw):
+        """LiteLLM 原始价格表：按字段名自己归一（阶梯取最小的 input_cost_per_token_above_<N>k_tokens，同档要有输出价）。"""
+        out = {}
+        for k, e in raw.items():
+            if k == 'sample_spec' or not isinstance(e, dict) or not isnum(e.get('input_cost_per_token')) or not isnum(e.get('output_cost_per_token')):
+                continue
+            g = lambda f: e[f] if isnum(e.get(f)) else None
+            tiers = sorted(int(m.group(1)) for f, v in e.items() if isnum(v) for m in [re.fullmatch(r'input_cost_per_token_above_(\d+)k_tokens', f)] if m)
+            long = None
+            if tiers and isnum(e.get(f'output_cost_per_token_above_{tiers[0]}k_tokens')):
+                s = f'_above_{tiers[0]}k_tokens'
+                long = {'threshold': tiers[0] * 1000, 'input': g('input_cost_per_token' + s), 'output': g('output_cost_per_token' + s),
+                        'cacheRead': g('cache_read_input_token_cost' + s), 'cacheWrite': g('cache_creation_input_token_cost' + s)}
+            out[k] = {'input': e['input_cost_per_token'], 'output': e['output_cost_per_token'], 'cacheRead': g('cache_read_input_token_cost'),
+                      'cacheWrite': g('cache_creation_input_token_cost'), 'cacheWrite1h': g('cache_creation_input_token_cost_above_1hr'), 'long': long}
+        return out
+
+    @staticmethod
+    def from_cache(cache):
+        """TokenDock 自己的价格缓存（pricing-cache.json）或内置价格表：{schemaVersion, fetchedAt, models}。"""
+        out = {}
+        for k, e in (cache.get('models') or {}).items():
+            lc = e.get('longContext')
+            long = None if not lc else {f: lc.get(f) for f in ('threshold', 'input', 'output', 'cacheRead', 'cacheWrite')}
+            out[k] = {f: e.get(f) for f in ('input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h')}
+            out[k]['long'] = long
+        return out
+
     def key(self, tool, model):
+        """价格表里配到的条目名（不看手填）：原名 → 加官方前缀 → 依次去掉列出的后缀再试。"""
         if (tool, model) not in self._key:
             def match(n):
                 return n if n in self.cat else (PREFIX[tool] + n if PREFIX[tool] + n in self.cat else None)
@@ -258,31 +291,27 @@ class Prices:
             self._key[(tool, model)] = found
         return self._key[(tool, model)]
 
-    def tier(self, tool, model):
-        """(门槛, 'N') 或 None：取最小的 input_cost_per_token_above_<N>k_tokens，且同档要有输出价。"""
+    def entry(self, tool, model):
+        """手填优先（没有长上下文阶梯），再看价格表。"""
+        if model in self.over:
+            return dict(self.over[model], long=None)
         k = self.key(tool, model)
-        if k is None:
-            return None
-        e = self.cat[k]
-        tiers = sorted(int(m.group(1)) for f, v in e.items() if isnum(v) for m in [re.fullmatch(r'input_cost_per_token_above_(\d+)k_tokens', f)] if m)
-        for n in tiers[:1]:
-            if isnum(e.get(f'output_cost_per_token_above_{n}k_tokens')):
-                return n * 1000, str(n)
-        return None
+        return None if k is None else self.cat[k]
+
+    def tier(self, tool, model):
+        e = self.entry(tool, model)
+        return None if e is None or not e['long'] else e['long']['threshold']
 
     def rates(self, tool, model, long):
         """(输入, 输出, 缓存读, 缓存写, 1 小时缓存写)，每 token 美元；没单价返回 None。"""
-        k = self.key(tool, model)
-        if k is None:
+        e = self.entry(tool, model)
+        if e is None:
             return None
-        e = self.cat[k]
-        g = lambda f: e[f] if isnum(e.get(f)) else None
-        t = self.tier(tool, model) if long else None
-        if t:
-            s = f'_above_{t[1]}k_tokens'
-            inp, out, rd, w, w1 = g('input_cost_per_token' + s), g('output_cost_per_token' + s), g('cache_read_input_token_cost' + s), g('cache_creation_input_token_cost' + s), None
+        if long and e['long']:
+            l = e['long']
+            inp, out, rd, w, w1 = l['input'], l['output'], l['cacheRead'], l['cacheWrite'], None
         else:
-            inp, out, rd, w, w1 = e['input_cost_per_token'], e['output_cost_per_token'], g('cache_read_input_token_cost'), g('cache_creation_input_token_cost'), g('cache_creation_input_token_cost_above_1hr')
+            inp, out, rd, w, w1 = e['input'], e['output'], e['cacheRead'], e['cacheWrite'], e['cacheWrite1h']
         rd = inp if rd is None else rd
         w = inp if w is None else w
         w1 = w if w1 is None else w1
@@ -290,7 +319,7 @@ class Prices:
 
     def is_long(self, ev):
         t = self.tier(ev.tool, ev.model)
-        return t is not None and ev.input_side > t[0]
+        return t is not None and ev.input_side > t
 
     def cost(self, ev):
         r = self.rates(ev.tool, ev.model, self.is_long(ev))
@@ -298,6 +327,18 @@ class Prices:
             return None
         inp, out, rd, w, w1 = r
         return ev.unc * inp + ev.w5 * w + ev.w1 * w1 + ev.rd * rd + ev.out * out
+
+
+def read_overrides(db_path):
+    """库里的手填单价（美元 / token），只读打开。"""
+    if not os.path.exists(db_path):
+        return {}
+    con = sqlite3.connect('file:' + urllib.request.pathname2url(db_path) + '?mode=ro', uri=True)
+    try:
+        rows = con.execute('SELECT model, input, output, cacheRead, cacheWrite, cacheWrite1h FROM price_overrides').fetchall()
+    finally:
+        con.close()
+    return {m: {'input': i, 'output': o, 'cacheRead': r, 'cacheWrite': w, 'cacheWrite1h': w1} for m, i, o, r, w, w1 in rows}
 
 
 # ---------- 汇总 ----------
@@ -433,15 +474,25 @@ def compare_tots(label, app_items, lo, hi):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--prices', required=True)
     ap.add_argument('--data', default=os.path.join(HERE, '..', '..', 'evidence', 'build-2', 'dashboard-data.json'))
+    ap.add_argument('--data-dir', help='TokenDock 的数据目录（读价格缓存和库里的手填单价）；默认用导出文件里记的那个')
+    ap.add_argument('--prices', help='LiteLLM 原始价格表：可选，用来核对价格缓存里用到的条目')
     ap.add_argument('--out', default=os.path.join(HERE, '..', '..', 'evidence', 'build-2', 'verify-dashboard.json'))
     args = ap.parse_args()
     sys.stdout.reconfigure(encoding='utf-8')
     with open(args.data, encoding='utf-8') as f:
         data = json.load(f)
-    with open(args.prices, encoding='utf-8') as f:
-        prices = Prices(json.load(f))
+    # 读 TokenDock 这次实际用的那份价格表（下载的缓存或内置表）和库里的手填单价（第 04 轮方案 2.5；审查第 2 轮第 6 条）
+    data_dir = args.data_dir or data.get('dataDir')
+    if not data_dir:
+        sys.exit('不知道 TokenDock 的数据目录：用 --data-dir 指定')
+    source = data['pricing']['source']
+    cache_file = os.path.join(data_dir, 'pricing-cache.json') if source == 'litellm' else os.path.join(HERE, '..', 'src', 'core', 'pricing', 'bundled-prices.json')
+    with open(cache_file, encoding='utf-8') as f:
+        catalog = Prices.from_cache(json.load(f))
+    overrides = read_overrides(os.path.join(data_dir, 'tokendock.db'))
+    prices = Prices(catalog, overrides)
+    print(f'价格表：{"下载的缓存" if source == "litellm" else "内置表"} {len(catalog)} 个模型，手填 {len(overrides)} 个')
     ov_app = data['overview']
     gen = int(dt.datetime.fromisoformat(ov_app['generatedAt'].replace('Z', '+00:00')).timestamp() * 1000)
     hi_cut, lo_cut = data['exportedAt'], gen - LAG_MS
@@ -454,21 +505,33 @@ def main():
     lo_ev, lo_cs = [e for e, _ in lo_sel], [c for _, c in lo_sel]
     print(f'读到 {len(events)} 次用量（Claude {sum(e.tool == "claude" for e in events)}、GPT {sum(e.tool == "codex" for e in events)}、Gemini {sum(e.tool == "antigravity" for e in events)}）')
 
-    # 1) 价格页：每个用过的模型配到的条目和单价
+    # 1) 价格页：每个用过的模型的来源、配到的条目、单价、长上下文门槛
     bad = []
     for row in data['pricing']['rows']:
         tool = 'antigravity' if row['tool'] == 'gemini' else row['tool']
-        k = prices.key(tool, row['model'])
-        r = prices.rates(tool, row['model'], False)
-        t = prices.tier(tool, row['model'])
-        ok = k == row['matchedKey'] and (row['source'] == 'missing') == (k is None)
-        if ok and r:
+        model = row['model']
+        e = prices.entry(tool, model)
+        want_source = 'override' if model in overrides else ('missing' if e is None else source)
+        want_key = None if model in overrides else prices.key(tool, model)
+        ok = row['source'] == want_source and row['matchedKey'] == want_key
+        if ok and e:
             p = row['per1M']
-            ok = all(abs(a - b * 1e6) < 1e-9 for a, b in [(p['input'], r[0]), (p['output'], r[1])])
-            ok = ok and (row['longContext'] or {}).get('threshold') == (t[0] if t else None)
+            ok = all(abs(p[f] - e[f] * 1e6) < 1e-9 for f in ('input', 'output'))
+            ok = ok and (row['longContext'] or {}).get('threshold') == prices.tier(tool, model)
         if not ok:
-            bad.append({'model': row['model'], 'TokenDock': row['matchedKey'], '核对': k})
-    check('价格页：每个用过的模型配到的价格表条目、单价、长上下文门槛和原始价格表一致', not bad, bad or {'模型数': len(data['pricing']['rows'])})
+            bad.append({'model': model, 'TokenDock': [row['source'], row['matchedKey']], '核对': [want_source, want_key]})
+    check('价格页：每个用过的模型的来源（手填 / 价格表 / 没单价）、配到的条目、单价、长上下文门槛都对', not bad, bad or {'模型数': len(data['pricing']['rows']), '手填': sorted(overrides)})
+
+    # 1b) 价格缓存里用到的条目和 LiteLLM 原始表逐项一致（核对缓存的裁剪）
+    if args.prices and source == 'litellm':
+        with open(args.prices, encoding='utf-8') as f:
+            raw = Prices.from_raw(json.load(f))
+        diff_keys = []
+        for row in data['pricing']['rows']:
+            k = row['matchedKey']
+            if k and json.dumps(catalog.get(k), sort_keys=True) != json.dumps(raw.get(k), sort_keys=True):
+                diff_keys.append(k)
+        check('价格缓存里用到的条目和 LiteLLM 原始价格表一致（裁剪没丢没改）', not diff_keys, diff_keys or {'条目数': sum(1 for r in data['pricing']['rows'] if r['matchedKey'])})
 
     # 2) 概览
     today = local(gen).date()
@@ -590,7 +653,14 @@ def self_test():
         'gemini/gemini-y': {'input_cost_per_token': 1e-6, 'output_cost_per_token': 4e-6},
         'sample_spec': {'input_cost_per_token': 1, 'output_cost_per_token': 1},
     }
-    p = Prices(raw)
+    p = Prices(Prices.from_raw(raw))
+    # 手填单价优先，没有长上下文阶梯（审查第 2 轮第 6 条）
+    po = Prices(Prices.from_raw(raw), {'gpt-x': {'input': 4e-6, 'output': 2e-5, 'cacheRead': None, 'cacheWrite': None, 'cacheWrite1h': None}})
+    expect('手填单价优先、没有阶梯', (round(po.cost(Ev('codex', 'gpt-x', 0, 300_000, 0, 0, 0, 10)), 12), po.tier('codex', 'gpt-x')), (round(300_000 * 4e-6 + 10 * 2e-5, 12), None))
+    # TokenDock 自己的价格缓存和原始表归一后一样
+    cache = {'schemaVersion': 1, 'fetchedAt': 0, 'models': {'gpt-x': {'input': 2e-6, 'output': 1e-5, 'cacheRead': 1e-7, 'cacheWrite': None, 'cacheWrite1h': None, 'maxInputTokens': None,
+             'longContext': {'threshold': 272_000, 'input': 4e-6, 'output': 1.5e-5, 'cacheRead': None, 'cacheWrite': None, 'cacheWrite1h': None}}}}
+    expect('价格缓存和原始表归一后一样', Prices.from_cache(cache)['gpt-x'], Prices.from_raw(raw)['gpt-x'])
     expect('配单价：加前缀、去后缀', [p.key('antigravity', 'gemini-y-tiered-high'), p.key('codex', 'gpt-x-2026-01-01'), p.key('codex', 'gpt-z')], ['gemini/gemini-y', 'gpt-x', None])
     c = p.cost(Ev('claude', 'claude-x', 0, 1000, 100, 10, 10000, 50))
     expect('Claude 费用（1 小时写有单价）', round(c, 12), round(1000 * 4e-6 + 100 * 5e-6 + 10 * 8e-6 + 10000 * 2e-7 + 50 * 2e-5, 12))
@@ -623,7 +693,7 @@ def self_test():
     if failures:
         print('自测没通过：\n' + '\n'.join(failures))
         sys.exit(1)
-    print('自测通过：protobuf 白名单字段、Antigravity 跳过没带用量的行、配单价的前缀和后缀、缺单价的补法、长上下文阶梯、K 线开高低收、没单价的合计')
+    print('自测通过：protobuf 白名单字段、Antigravity 跳过没带用量的行、配单价的前缀和后缀、手填单价、价格缓存格式、缺单价的补法、长上下文阶梯、K 线开高低收、一年范围、夏令时重复的小时、没单价的合计')
 
 
 if __name__ == '__main__':

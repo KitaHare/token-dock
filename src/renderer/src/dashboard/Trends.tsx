@@ -1,6 +1,7 @@
 // 仪表盘 · 趋势（R-008）：按工具 / 按模型 × 柱状 / 波动 K 线 × 7 天 / 30 天 / 90 天 / 1 年 / 全部；图例可以只看某几项。
 // 图直接用 SVG 画（设计稿 draft-8 的样子：整根柱子顶端圆角、K 线实心 / 空心、竖排气泡），不引入图表库。
 import { useEffect, useRef, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import type { TrendRange, TrendsData, TrendsQuery } from '@shared/contracts';
 import { formatTokens, formatUsd } from '@shared/format';
 import { Seg } from './Seg';
@@ -129,6 +130,12 @@ function Chart({ data, query, colors, onTip }: { data: TrendsData; query: Trends
   );
 }
 
+/** 数据是不是按当前筛选查出来的（审查第 2 轮第 4 条：切了筛选、新数据回来前不能拿旧数据配新标签）。 */
+function sameQuery(a: TrendsQuery, b: TrendsQuery): boolean {
+  const inc = (q: TrendsQuery) => (q.include ? [...q.include].sort().join('|') : null);
+  return a.groupBy === b.groupBy && a.chart === b.chart && a.range === b.range && inc(a) === inc(b);
+}
+
 export function Trends({ data, query, onQuery, onTip, feeNote }: {
   data: TrendsData;
   query: TrendsQuery;
@@ -174,6 +181,10 @@ export function Trends({ data, query, onQuery, onTip, feeNote }: {
         <Seg label="时间范围" value={query.range} options={[['7d', '7 天'], ['30d', '30 天'], ['90d', '90 天'], ['1y', '1 年'], ['all', '全部']]} onChange={(range) => onQuery({ ...query, range })} />
       </div>
       {kHint && <div className="khint">{kHint}</div>}
+      {!sameQuery(data.query, query) ? (
+        <div className="chart chart-wait" role="status"><RefreshCw className="icon spin" aria-hidden="true" /><span>正在读取…</span></div>
+      ) : (
+        <>
       <Chart data={data} query={query} colors={colors} onTip={onTip} />
       <div className="legend-h">
         <span>{head ?? <>只看选中的 {sel!.length} 项（{query.chart === 'kline' && sel!.length > 1 ? 'K 线按合并后的用量画' : '点其他项可以加选'}） · <button className="linkbtn" onClick={showAll}>看全部</button></>}</span>
@@ -194,6 +205,8 @@ export function Trends({ data, query, onQuery, onTip, feeNote }: {
         })}
       </div>
       {feeNote(unpriced, weeklyNote)}
+        </>
+      )}
     </>
   );
 }

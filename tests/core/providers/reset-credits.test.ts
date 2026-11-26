@@ -39,6 +39,27 @@ describe('解析 Codex 的重置卡（R-021）', () => {
     expect(parseCodexResetCredits({ rateLimitResetCredits: { credits: [{ status: 'available', expiresAt: nowSec + day }] } }, now)).toEqual({ count: 1, expiresAt: [(nowSec + day) * 1000] });
   });
 
+  it('张数超出安全整数范围时，按空明细读成 0 张', () => {
+    expect(parseCodexResetCredits(codexResult([], 9_007_199_254_740_992), now)).toEqual({ count: 0, expiresAt: [] });
+  });
+
+  it('声明张数最多 1000 张，超出时回退到明细', () => {
+    expect(parseCodexResetCredits({ rateLimitResetCredits: { availableCount: 1000 } }, now)).toEqual({ count: 1000, expiresAt: [] });
+    expect(parseCodexResetCredits({ rateLimitResetCredits: { availableCount: 1001 } }, now)).toBeNull();
+    expect(parseCodexResetCredits(codexResult([{ status: 'available', expiresAt: nowSec + day }], 1001), now))
+      .toEqual({ count: 1, expiresAt: [(nowSec + day) * 1000] });
+  });
+
+  it('明细里的可用卡超过 1000 张时读不到结果', () => {
+    const card = { status: 'available' };
+    const credits = Array.from({ length: 1000 }, () => card);
+    expect(parseCodexResetCredits({ rateLimitResetCredits: { credits } }, now)).toEqual({ count: 1000, expiresAt: [] });
+
+    const oversized = [...credits, card];
+    expect(parseCodexResetCredits({ rateLimitResetCredits: { credits: oversized } }, now)).toBeNull();
+    expect(parseCodexResetCredits(codexResult(oversized, 1000), now)).toBeNull();
+  });
+
   it('离谱的过期时间：卡照算，不显示时间；入库再出数不出错（审查第 1 轮第 2 条）', async () => {
     const r = parseCodexResetCredits(codexResult([
       { status: 'available', expiresAt: 8_640_000_000_001 },

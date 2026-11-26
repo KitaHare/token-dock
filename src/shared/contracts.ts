@@ -69,8 +69,9 @@ export interface ProviderCard {
   notice: { title: string; text: string; badge: string } | null;
   updatedAt: string | null;
   /** 第一期 Gemini、DeepSeek 为 null（Gemini token 第二期接入）。 */
-  today: { tokens: number | null; costUsd: number | null };
-  month: { tokens: number | null; costUsd: number | null };
+  // unpricedModels：有用量但没单价、没算进 costUsd 的模型（审查第 2 轮第 5 条，界面写「不含 N 个没单价的模型」）
+  today: { tokens: number | null; costUsd: number | null; unpricedModels: string[] };
+  month: { tokens: number | null; costUsd: number | null; unpricedModels: string[] };
   activeSessions: number;
   /** 运行中的会话，最近活动的在前，最多 5 个（R-012）；只有 claude、codex 有。 */
   sessions: ActiveSession[];
@@ -83,6 +84,8 @@ export interface DockSnapshot {
   /** 首次启动还没读完近两天的日志时为 null，界面显示「读取中」。 */
   todayTokens: number | null;
   todayCostUsd: number | null;
+  /** 今日有用量但没单价、没算进 todayCostUsd 的模型。 */
+  todayUnpricedModels: string[];
   runningSessions: number | null;
   tokensPerSecond: number | null;
   /** 今日 token 和费用里有没有算 Gemini（Q-001 退路时为 false）。 */

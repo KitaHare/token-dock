@@ -6,7 +6,7 @@ import { formatPercent, formatTokens, formatUsd } from '@shared/format';
 import { dockLayoutKey } from '@shared/layout';
 import { Logo, Rings } from './components';
 import { api, useNow } from './state';
-import { NAMES, deepseekDockLabel, srText } from './text';
+import { NAMES, deepseekDockLabel, srText, unpricedNote } from './text';
 
 function anchorOf(el: HTMLElement): AnchorRect {
   const r = el.getBoundingClientRect();
@@ -124,7 +124,7 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
   const who = snapshot?.geminiIncluded === false ? 'Claude、GPT' : 'Claude、GPT、Gemini';
   const todayTitle = today === null
     ? '正在读取今天的用量'
-    : `今日 ${who} 合计 ${formatTokens(today)} token${cost !== null ? `，按 API 单价折算约 ${formatUsd(cost)}` : '，用到的模型都没有单价，费用算不出'}`
+    : `今日 ${who} 合计 ${formatTokens(today)} token${cost !== null ? `，按 API 单价折算约 ${formatUsd(cost)}${unpricedNote(snapshot?.todayUnpricedModels) ? `（${unpricedNote(snapshot?.todayUnpricedModels)}）` : ''}` : '，用到的模型都没有单价，费用算不出'}`
       + (snapshot?.geminiIncluded === false ? '（Gemini 暂未计入）' : '')
       + (backfill ? `；正在后台导入历史记录 ${backfill.percent}%，不影响看今天的数据` : '');
   const sessions = snapshot?.runningSessions ?? null;
