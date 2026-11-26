@@ -43,11 +43,11 @@ export function findCodexExe(env: NodeJS.ProcessEnv = process.env): string | nul
 }
 
 /** 读一次额度。没装 Codex、启动失败、超时、出错都返回 null（调用方保留上次的值）。 */
-export function readCodexRateLimits(exe: string | null = findCodexExe()): Promise<unknown | null> {
+export function readCodexRateLimits(exe: string | null = findCodexExe(), args: string[] = ['app-server'], timeoutMs = TIMEOUT_MS): Promise<unknown | null> {
   if (!exe) return Promise.resolve(null);
   return new Promise((resolve) => {
     let settled = false;
-    const child = spawn(exe, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(exe, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     const finish = (value: unknown | null) => {
       if (settled) return;
       settled = true;
@@ -59,10 +59,12 @@ export function readCodexRateLimits(exe: string | null = findCodexExe()): Promis
       }
       resolve(value);
     };
-    const timer = setTimeout(() => finish(null), TIMEOUT_MS);
+    const timer = setTimeout(() => finish(null), timeoutMs);
     child.on('error', () => finish(null));
     child.on('exit', () => finish(null));
     child.stderr.on('data', () => {});
+    // 管道断了（对方先退出）时的写入错误：没人接会变成未处理的异常，把数据核心进程带崩
+    child.stdin.on('error', () => finish(null));
 
     let nextId = 1;
     const pending = new Map<number, (msg: { result?: unknown; error?: unknown }) => void>();
@@ -87,6 +89,8 @@ export function readCodexRateLimits(exe: string | null = findCodexExe()): Promis
       } catch {
         return;
       }
+      // 一行 `null`、数字之类不是对象的：跳过（审查第 1 轮第 1 条：读属性会抛错，没人接就把数据核心带崩）
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
       if (typeof msg.id === 'number' && msg.method === undefined) {
         const done = pending.get(msg.id);
         pending.delete(msg.id);

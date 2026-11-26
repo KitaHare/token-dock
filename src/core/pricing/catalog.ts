@@ -104,7 +104,8 @@ export function validateDownload(raw: unknown): PriceEntries | null {
     valid.push(entry);
     if (reference) referenceCount++;
   }
-  return referenceCount >= 9 ? valid : null;
+  // 去掉单价不合法的条目后还要够 1000 条（审查第 1 轮第 9 条：只数原始条目时，大半坏掉的表也能把好表换掉）
+  return referenceCount >= 9 && valid.length >= 1000 ? valid : null;
 }
 
 function isStoredPrice(price: unknown): price is StoredPrice {

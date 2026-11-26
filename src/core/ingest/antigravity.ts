@@ -114,6 +114,19 @@ function readEvent(
   }
 }
 
+/** 还没带用量的生成行（正在生成）的秒级时间，读不到返回 null。 */
+function stepSeconds(metadata: Uint8Array): number | null {
+  try {
+    const timestamp = readWireFields(metadata, { bytes: [1] }).bytes.get(1);
+    return timestamp ? readWireFields(timestamp, { varints: [1] }).varints.get(1) ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 还没带用量的行最多等多久：生成几分钟就结束，过了这么久还没用量多半是中途取消的。 */
+export const PENDING_WAIT_MS = 30 * 60_000;
+
 function readConversation(db: DatabaseSync, sessionId: string, offset: number, modelNames: ReadonlyMap<number, string>): ConversationBatch {
   const steps = db.prepare('SELECT idx, metadata FROM steps WHERE step_type = 15 AND idx > ? ORDER BY idx');
   steps.setReadBigInts(true);
@@ -121,15 +134,30 @@ function readConversation(db: DatabaseSync, sessionId: string, offset: number, m
   let firstTs = Infinity;
   let latest: UsageEvent | undefined;
   let maxIndex = offset;
+  // 游标后面第一条还没带用量的行（审查第 1 轮第 3 条：它后面的行先有了用量时，游标不能越过它，否则它补上用量后再也读不到）
+  // 只等解得开、有时间、只是还没有用量的行；解不开的坏行不会自己变好，不等
+  let pending: { index: number; ts: number } | null = null;
+  const done: { index: number; ts: number }[] = [];
   for (const { idx, metadata } of steps.iterate(offset - 3)) {
     const index = typeof idx === 'bigint' ? Number(idx) : NaN;
     if (!Number.isSafeInteger(index) || !(metadata instanceof Uint8Array)) continue;
     const event = readEvent(metadata, sessionId, index, modelNames);
-    if (!event) continue;
+    if (!event) {
+      const seconds: number | null = index > offset && pending === null ? stepSeconds(metadata) : null;
+      if (seconds !== null) pending = { index, ts: seconds * 1000 };
+      continue;
+    }
     events.push(event);
+    done.push({ index, ts: event.ts });
     maxIndex = Math.max(maxIndex, index);
     firstTs = Math.min(firstTs, event.ts);
     if (!latest || event.ts >= latest.ts) latest = event;
+  }
+  if (pending && pending.index < maxIndex) {
+    const after = pending.index;
+    const later = done.filter((d) => d.index > after);
+    const newest = Math.max(...later.map((d) => d.ts));
+    if (newest - pending.ts < PENDING_WAIT_MS) maxIndex = pending.index - 1;
   }
 
   const session: SessionInfo | null = latest ? {
@@ -200,17 +228,24 @@ export class AntigravityIngest {
     const db = new DatabaseSync(path, { readOnly: true });
     result.opened++;
     let batch: ConversationBatch;
+    let names: ModelNameCache;
+    const named: [number, string][] = [];
     try {
       db.exec('PRAGMA busy_timeout = 50; PRAGMA query_only = ON; BEGIN');
-      const names = readModelNames(db, this.modelNames.get(path));
+      const before = this.modelNames.get(path);
+      names = readModelNames(db, before);
       this.modelNames.set(path, names);
-      batch = readConversation(db, sessionId, cursor?.offset ?? 0, names.names);
+      // 这次新配上的编号（启动后第一次读时是全部）：之前按占位名记的用量要改成真名
+      for (const [id, name] of names.names) if (before?.names.get(id) !== name) named.push([id, name]);
+      // 还没有游标时从 -1 起：第 0 行也可能是还在生成的行
+      batch = readConversation(db, sessionId, cursor?.offset ?? -1, names.names);
       db.exec('COMMIT');
     } finally {
       db.close();
     }
 
     result.inserted += store.transaction(() => {
+      for (const [id, name] of named) store.renameSessionModel('antigravity', sessionId, `gemini-model-${id}`, name);
       const inserted = store.upsertEvents(batch.events);
       if (batch.session) store.upsertSession(batch.session);
       const previousTs = cursor?.lastEventTs ?? null;

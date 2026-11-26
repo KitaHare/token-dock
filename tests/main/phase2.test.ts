@@ -4,8 +4,10 @@ import type { DockMetrics } from '../../src/core/analytics/dock-metrics';
 import type { ProviderState } from '../../src/core/providers/quota-service';
 import { CoreHost, type Analytics, type HostDeps, type Pricing } from '../../src/main/core-host/host';
 import { buildSnapshot } from '../../src/main/core-host/snapshot';
+import { UsageStore } from '../../src/core/storage/usage-store';
 import { DEFAULT_SETTINGS, type ActiveSession, type PricingState, type ProviderCard } from '../../src/shared/contracts';
-import { sessionMeta, sessionTitle, srText } from '../../src/renderer/src/text';
+import { resizeDash } from '../../src/main/geometry';
+import { liveResets, sessionMeta, sessionTitle, srText } from '../../src/renderer/src/text';
 
 const now = Date.parse('2026-11-26T01:00:00Z');
 const H = 3600_000;
@@ -71,6 +73,38 @@ describe('快照（第二期）', () => {
   });
 });
 
+describe('重置卡张数、没单价的费用、仪表盘拖边（审查第 1 轮第 6、12、13 条）', () => {
+  it('读数之后过期的卡从张数里减掉；没有过期时间的卡照算', () => {
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const r = { count: 2, expiresAt: [iso(now - 1000), iso(now + 5 * 24 * H)], seenAt: iso(now - 10 * 24 * H) };
+    expect(liveResets(r, now)).toEqual({ count: 1, left: [5 * 24 * H] });
+    expect(liveResets({ ...r, expiresAt: [iso(now - 2000), iso(now - 1000)] }, now)).toEqual({ count: 0, left: [] });
+    expect(liveResets({ ...r, count: 3, expiresAt: [iso(now - 1000)] }, now)).toEqual({ count: 2, left: [] });
+    // 读屏说明和悬停卡用同一个数
+    const snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states, metrics, backfillPercent: null,
+      resets: { codex: { provider: 'codex', count: 2, expiresAt: [now - 1000, now - 500], seenAt: now - 24 * H } } });
+    expect(srText(card(snap, 'codex'), now, 60)).toContain('reset 0；');
+  });
+
+  it('有用量但模型全没单价：读屏说明写明，不是空着', () => {
+    const snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states, backfillPercent: null,
+      metrics: { ...metrics, todayCostByTool: { ...metrics.todayCostByTool, codex: null }, monthCostByTool: { ...metrics.monthCostByTool, codex: null } } as DockMetrics });
+    expect(srText(card(snap, 'codex'), now, 60)).toContain('今日 144.5M token（用到的模型没有单价）');
+  });
+
+  it('拖边只动拖着的边：拖到工作区边上对边不动；在副屏上按副屏的工作区算；不小于 920×620', () => {
+    const min = { width: 920, height: 620 };
+    const primary = { x: 0, y: 0, width: 1560, height: 860 };
+    const start = { x: 240, y: 136, width: 1080, height: 720 };
+    expect(resizeDash(start, 'se', 3000, 3000, primary, min)).toEqual({ x: 240, y: 136, width: 1320, height: 724 });
+    expect(resizeDash(start, 'se', -600, -600, primary, min)).toEqual({ x: 240, y: 136, width: 920, height: 620 });
+    expect(resizeDash(start, 'nw', -3000, -3000, primary, min)).toEqual({ x: 0, y: 0, width: 1320, height: 856 });
+    expect(resizeDash(start, 'w', 600, 0, primary, min)).toEqual({ x: 400, y: 136, width: 920, height: 720 });
+    const second = { x: 1920, y: 0, width: 1920, height: 1040 };
+    expect(resizeDash({ x: 2500, y: 100, width: 1000, height: 700 }, 'e', 100, 0, second, min)).toEqual({ x: 2500, y: 100, width: 1100, height: 700 });
+  });
+});
+
 describe('数据核心的查询和价格（第二期）', () => {
   function makeHost(over: Partial<HostDeps> = {}) {
     const quotaSvc = { refresh: vi.fn(async () => {}), states: vi.fn(() => states) };
@@ -132,6 +166,36 @@ describe('数据核心的查询和价格（第二期）', () => {
     expect(pricingChanged).toHaveBeenCalledOnce();
     pricing.syncIfDue.mockRejectedValueOnce(new Error('断网'));
     await expect(host.query({ kind: 'syncPricing' })).resolves.toBeTruthy();
+  });
+
+  it('真的算出费用：启动后小条的今日费用按价格算；改了单价马上重算出新数（审查第 1 轮第 15 条）', async () => {
+    const store = UsageStore.open(':memory:');
+    store.upsertEvents([{ tool: 'claude', key: 'claude:m1:r1', sessionId: 's1', ts: now - 60_000, model: 'claude-x',
+      uncachedInput: 1000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 0, reasoning: 0 }]);
+    let rate = 1e-6;
+    const pricing = {
+      load: vi.fn(async () => {}), syncIfDue: vi.fn(async () => ({ changed: false })),
+      setOverride: vi.fn((_model: string, r: { input: number } | null) => { if (r) rate = r.input; }),
+      state: vi.fn((): PricingState => ({ source: 'litellm', lastSyncedAt: null, lastError: null, syncing: false, catalogSize: 0, rows: [] })),
+      resolve: () => null, threshold: () => null, contextLimit: () => null,
+      cost: (_tool: string, _model: string, c: { uncachedInput: number }) => c.uncachedInput * rate,
+    } satisfies Pricing;
+    const analytics = { overview: vi.fn(), trends: vi.fn(), usedModels: vi.fn(() => []), sessions: vi.fn(() => ({ total: 0, list: [] })) } as unknown as Analytics;
+    const emitted: ReturnType<typeof buildSnapshot>[] = [];
+    const logs: string[] = [];
+    const host = new CoreHost({
+      store, ingest: { runFastPass: async () => ({}), runBackfill: async () => ({}), pollActive: async () => ({}) },
+      quota: { refresh: async () => {}, states: () => states } as never, emit: (s) => emitted.push(s), log: (l) => logs.push(l), now: () => now,
+      pricing, analytics,
+    }, DEFAULT_SETTINGS);
+    await host.start();
+    host.stop();
+    expect(logs.filter((l) => l.includes('出错'))).toEqual([]);
+    expect(emitted.at(-1)?.todayTokens).toBe(1000);
+    expect(emitted.at(-1)?.todayCostUsd).toBeCloseTo(0.001, 9);
+    await host.query({ kind: 'setOverride', model: 'claude-x', per1M: { input: 3, output: 15, cacheRead: null, cacheWrite: null, cacheWrite1h: null } });
+    expect(emitted.at(-1)?.todayCostUsd).toBeCloseTo(0.003, 9);
+    expect(card(emitted.at(-1)!, 'claude').today.costUsd).toBeCloseTo(0.003, 9);
   });
 
   it('没有统计服务时查询报错（主进程显示「暂时读不到统计数据」）', async () => {

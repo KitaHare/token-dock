@@ -112,7 +112,8 @@ describe('小条数据拼装', () => {
     expect(text).toContain('Plus 套餐');
     expect(text).toContain('5 小时剩 88%');
     expect(text).toContain('一周剩 61%');
-    expect(text).toContain('今日 144.5M token，本月 3.1B token');
+    // 这份数据里费用都是 null（模型全没单价），读屏要说明白，不是空着（第二期，审查第 1 轮第 13 条）
+    expect(text).toContain('今日 144.5M token（用到的模型没有单价），本月 3.1B token（用到的模型没有单价）');
     expect(srText(card(snap, 'deepseek'), now, 60)).toContain('余额 ¥42.50；赠送 ¥0.00，充值 ¥42.50；每 1 小时查一次');
     expect(srText(card(snap, 'deepseek'), now, 60)).not.toContain('%');
   });

@@ -5,7 +5,7 @@ import type { ActiveSession, DockSnapshot, HoverState, ProviderCard, ResetCredit
 import { formatMoney, formatPercent, formatRemaining, formatTokens, formatUsd } from '@shared/format';
 import { barColor, Logo } from './components';
 import { api, useNow, useReportSize } from './state';
-import { LOADING_TEXT, NAMES, freqText, resetLine, sessionMeta, sessionTitle, updatedLine } from './text';
+import { LOADING_TEXT, NAMES, costTip, freqText, liveResets, resetLine, sessionMeta, sessionTitle, updatedLine } from './text';
 
 function WinBlock({ card, kind, now }: { card: ProviderCard; kind: 'fiveHour' | 'week'; now: number }) {
   const w = card[kind];
@@ -29,8 +29,7 @@ function WinBlock({ card, kind, now }: { card: ProviderCard; kind: 'fiveHour' | 
 /** reset 张数，右边是每张卡还剩多久过期（早的在前）；没有卡写「reset 0」；resets 为 null（读不到、这一家还没有来源）不显示（R-021）。 */
 function ResetRow({ resets, now }: { resets: ResetCredits | null; now: number }) {
   if (!resets) return null;
-  const left = resets.expiresAt.map((e) => Date.parse(e) - now).filter((ms) => ms > 0);
-  const count = Math.min(resets.count, left.length || resets.count);
+  const { count, left } = liveResets(resets, now);
   const tip = count ? `${count} 张重置卡，用一张可以把 5 小时和一周的额度都重置；右边是每张卡还剩多久过期` : '现在没有重置卡';
   return (
     <div className="reset-row" title={tip}>
@@ -94,23 +93,24 @@ function Body({ card, settings, now }: { card: ProviderCard; settings: Settings;
       </>
     );
   }
-  if (card.status === 'never') return notice;
+  // 额度从没读到时只是不画额度那两块；用量、reset、会话来源不同，照样显示（审查第 1 轮第 7 条）
+  const quota = card.status !== 'never';
   return (
     <>
       {notice}
-      <WinBlock card={card} kind="fiveHour" now={now} />
-      <WinBlock card={card} kind="week" now={now} />
+      {quota && <WinBlock card={card} kind="fiveHour" now={now} />}
+      {quota && <WinBlock card={card} kind="week" now={now} />}
       {card.today.tokens !== null && (
         <div className="totals">
           <div>
             <div className="label">今日</div>
             <div className="value num">{formatTokens(card.today.tokens)} <span className="label">token</span></div>
-            {card.today.costUsd !== null && <div className="cost num" title="按 API 单价折算">{formatUsd(card.today.costUsd)}</div>}
+            <div className="cost num" title={costTip(card.today.costUsd)}>{formatUsd(card.today.costUsd)}</div>
           </div>
           <div>
             <div className="label">本月</div>
             <div className="value num">{formatTokens(card.month.tokens ?? 0)} <span className="label">token</span></div>
-            {card.month.costUsd !== null && <div className="cost num" title="按 API 单价折算">{formatUsd(card.month.costUsd)}</div>}
+            <div className="cost num" title={costTip(card.month.costUsd)}>{formatUsd(card.month.costUsd)}</div>
           </div>
         </div>
       )}

@@ -11,38 +11,43 @@ export const RESET_FIRST_DELAY_MS = 30_000;
 export const RESET_EVERY_MS = 3_600_000;
 export const RESET_MANUAL_MIN_GAP_MS = 300_000;
 
+/** 过期时间比现在晚这么多的当成「不知道」：离谱的大数入库后转时间会出错（审查第 1 轮第 2 条）。 */
+const MAX_AHEAD_MS = 10 * 365 * 24 * 3_600_000;
+
 /**
  * 解析 Codex app-server `account/rateLimits/read` 的返回（evidence/round-05/spike-reset-credits.md）。
  * 只看 rateLimitResetCredits.availableCount 和 credits[] 里 status = available 的 expiresAt（秒）；其余字段（含账号 id）一概不碰。
- * 已经过期的卡不算。格式不认识返回 null。
+ * - 张数以 availableCount 为准。明细里的可用卡和它对得上时，才用明细：去掉已经过期的，显示其余的过期时间。
+ * - 明细缺了、是空的或对不上（审查第 1 轮第 2 条：`availableCount: 2, credits: []` 不能当成 0 张）：只报张数，不显示过期时间。
+ * - 没有 availableCount 时只看明细；两样都没有算格式不认识，返回 null（调用方保留上次的读数）。
+ * - 没写或写得离谱的过期时间：卡照样算，只是不显示时间。
  */
 export function parseCodexResetCredits(result: unknown, now: number): { count: number; expiresAt: number[] } | null {
   if (!result || typeof result !== 'object') return null;
   const rc = (result as Record<string, unknown>).rateLimitResetCredits;
   if (!rc || typeof rc !== 'object') return null;
   const { availableCount, credits } = rc as Record<string, unknown>;
-  const list = Array.isArray(credits) ? credits : null;
-  if (list) {
-    const expiresAt: number[] = [];
-    for (const c of list) {
+  const declared = typeof availableCount === 'number' && Number.isInteger(availableCount) && availableCount >= 0 ? availableCount : null;
+
+  let listed: { entries: number; live: number[] } | null = null;
+  if (Array.isArray(credits)) {
+    listed = { entries: 0, live: [] };
+    for (const c of credits) {
       if (!c || typeof c !== 'object') continue;
       const { status, expiresAt: e } = c as Record<string, unknown>;
       if (status !== 'available') continue;
-      if (typeof e === 'number' && Number.isFinite(e)) {
-        const ms = e * 1000;
-        if (ms > now) expiresAt.push(ms);
-      } else {
-        // 没写过期时间的可用卡：照样算一张，只是不显示过期时间
-        expiresAt.push(Number.POSITIVE_INFINITY);
-      }
+      listed.entries++;
+      const ms = typeof e === 'number' && Number.isFinite(e) ? e * 1000 : null;
+      if (ms !== null && ms <= now) continue; // 已经过期
+      listed.live.push(ms !== null && ms - now <= MAX_AHEAD_MS ? ms : Number.POSITIVE_INFINITY);
     }
-    expiresAt.sort((a, b) => a - b);
-    return { count: expiresAt.length, expiresAt: expiresAt.filter(Number.isFinite) };
+    listed.live.sort((a, b) => a - b);
   }
-  if (typeof availableCount === 'number' && Number.isInteger(availableCount) && availableCount >= 0) {
-    return { count: availableCount, expiresAt: [] };
-  }
-  return null;
+
+  const fromList = (l: { live: number[] }) => ({ count: l.live.length, expiresAt: l.live.filter(Number.isFinite) });
+  if (declared === null) return listed === null ? null : fromList(listed);
+  if (listed !== null && listed.entries === declared) return fromList(listed);
+  return { count: declared, expiresAt: [] };
 }
 
 export interface ResetCreditServiceDeps {

@@ -4,7 +4,7 @@ import { release } from 'node:os';
 import { BrowserWindow, Menu, nativeTheme, powerMonitor, screen, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import type { AnchorRect, DashboardAction, DockSnapshot, GlassStatus, HoverState, ProviderId, ResizeEdge, Settings, SettingsTab, ViewName } from '../shared/contracts';
 import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, DOCK_HEIGHT, DOCK_WIDTH, HOVER_HIDE_DELAY, SETTINGS_WIDTH, dockLayoutKey } from '../shared/layout';
-import { cardRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, toPx, type Rect } from './geometry';
+import { cardRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, resizeDash, toPx, type Rect } from './geometry';
 import { afterApply, decideGlass, describeGlass, windowsBuildOf } from './glass-policy';
 import type { SettingsStore } from './settings-store';
 import { trayIcon } from './tray-icon';
@@ -52,7 +52,7 @@ export class WindowManager {
   private settingsShown = false;
   private dashWin: BrowserWindow | null = null;
   private dashReady = false;
-  private dashResize: { edge: ResizeEdge; x: number; y: number; bounds: Electron.Rectangle } | null = null;
+  private dashResize: { edge: ResizeEdge; x: number; y: number; bounds: Electron.Rectangle; area: Electron.Rectangle } | null = null;
   private dashSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
   private snapshot: DockSnapshot | null = null;
@@ -629,6 +629,12 @@ export class WindowManager {
     w.on('show', () => this.scheduleGlass('仪表盘出现'));
     w.on('moved', () => this.saveDashBounds());
     w.on('resized', () => this.saveDashBounds());
+    // 关窗前马上记一次（审查第 1 轮第 12 条：拖完 300 毫秒内关掉会丢掉新大小）；最小化时也取正常状态的位置
+    w.on('close', () => {
+      if (this.dashSaveTimer) clearTimeout(this.dashSaveTimer);
+      this.dashSaveTimer = null;
+      this.deps.store.update({ dashboardBounds: w.getNormalBounds() });
+    });
     w.on('closed', () => {
       this.dashWin = null;
       this.dashReady = false;
@@ -649,7 +655,9 @@ export class WindowManager {
     const w = this.dashWin;
     if (!w || w.isDestroyed()) return;
     if (phase === 'start') {
-      this.dashResize = { edge, x, y, bounds: w.getBounds() };
+      // 用窗口所在那块屏的工作区（审查第 1 轮第 12 条：在副屏上拖不能把窗口夹回主屏）
+      const bounds = w.getBounds();
+      this.dashResize = { edge, x, y, bounds, area: screen.getDisplayMatching(bounds).workArea };
       return;
     }
     const r = this.dashResize;
@@ -659,27 +667,13 @@ export class WindowManager {
       this.saveDashBounds();
       return;
     }
-    const dx = Math.round(x - r.x);
-    const dy = Math.round(y - r.y);
-    let { x: left, y: top, width, height } = r.bounds;
-    const right = left + width;
-    const bottom = top + height;
-    if (r.edge.includes('e')) width = Math.max(DASH_MIN.width, width + dx);
-    if (r.edge.includes('s')) height = Math.max(DASH_MIN.height, height + dy);
-    if (r.edge.includes('w')) {
-      width = Math.max(DASH_MIN.width, width - dx);
-      left = right - width;
-    }
-    if (r.edge.includes('n')) {
-      height = Math.max(DASH_MIN.height, height - dy);
-      top = bottom - height;
-    }
-    w.setBounds(this.clampDash({ x: left, y: top, width, height }));
+    const next = resizeDash(r.bounds, r.edge, Math.round(x - r.x), Math.round(y - r.y), r.area, DASH_MIN);
+    w.setBounds(next);
   }
 
-  /** 夹到工作区里：不比最小尺寸小、不比工作区大，整个窗口都在工作区里。 */
+  /** 夹到窗口所在那块屏的工作区里：不比最小尺寸小、不比工作区大，整个窗口都在工作区里。 */
   private clampDash(b: { x: number; y: number; width: number; height: number }): { x: number; y: number; width: number; height: number } {
-    const wa = this.display().workArea;
+    const wa = screen.getDisplayMatching(b).workArea;
     const width = Math.min(Math.max(b.width, DASH_MIN.width), wa.width);
     const height = Math.min(Math.max(b.height, DASH_MIN.height), wa.height);
     const x = Math.min(Math.max(b.x, wa.x), wa.x + wa.width - width);
@@ -692,7 +686,7 @@ export class WindowManager {
     this.dashSaveTimer = setTimeout(() => {
       const w = this.dashWin;
       if (!w || w.isDestroyed() || w.isMinimized()) return;
-      this.deps.store.update({ dashboardBounds: w.getBounds() });
+      this.deps.store.update({ dashboardBounds: w.getNormalBounds() });
     }, 300);
   }
 

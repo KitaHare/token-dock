@@ -67,6 +67,15 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
     return () => { alive = false; off(); };
   }, []);
 
+  // 后台正在下载时每 2 秒看一次，下载结束（包括失败、沿用缓存）后按钮恢复（审查第 1 轮第 11 条：失败时没有变化通知）
+  const syncing = state?.syncing ?? false;
+  useEffect(() => {
+    if (!syncing) return;
+    let alive = true;
+    const t = setInterval(() => void api.getPricing().then((s) => { if (alive && !s.syncing) setState(s); }), 2000);
+    return () => { alive = false; clearInterval(t); };
+  }, [syncing]);
+
   // 列表重画后把焦点放回刚才那一行
   useEffect(() => {
     const sel = focusAfter.current;
@@ -102,7 +111,8 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
       }
       out[f.key] = v.value;
     }
-    const per1M: Per1M = { input: out.input!, output: out.output!, cacheRead: out.cacheRead ?? null, cacheWrite: out.cacheWrite ?? null, cacheWrite1h: null };
+    // 1 小时缓存写价界面上不改，保存时沿用原来的（审查第 1 轮第 10 条：写成 null 会让 Claude 的 1 小时写改按 5 分钟写的价算）
+    const per1M: Per1M = { input: out.input!, output: out.output!, cacheRead: out.cacheRead ?? null, cacheWrite: out.cacheWrite ?? null, cacheWrite1h: r.per1M?.cacheWrite1h ?? null };
     setState(await api.setPriceOverride(r.model, per1M));
     endEdit(r.model, '已保存，费用已按新单价重算');
   }

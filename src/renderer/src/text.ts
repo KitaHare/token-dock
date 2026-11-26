@@ -1,5 +1,5 @@
 // 界面上的文字（设计稿 draft-5 的写法）。纯函数，单元测试覆盖。
-import type { ActiveSession, DeepSeekInterval, GlassFallbackReason, ProviderCard, ProviderId, QuotaWindow } from '@shared/contracts';
+import type { ActiveSession, DeepSeekInterval, GlassFallbackReason, ProviderCard, ProviderId, QuotaWindow, ResetCredits } from '@shared/contracts';
 import { formatMoney, formatPercent, formatRemaining, formatTokens, formatUsd } from '@shared/format';
 import { agoText, resetText, updatedText } from '@shared/time-text';
 
@@ -64,6 +64,21 @@ export function deepseekDockLabel(card: ProviderCard): string {
 }
 
 /** 读屏用的完整说明：悬停卡是单独的窗口，读屏读不到，所以把内容放进按钮的描述里（Gemini 审稿第 12 条）。 */
+/**
+ * 重置卡现在还剩几张、各自还剩多久过期（早的在前）。读数之后已经过期的卡从张数里减掉（审查第 1 轮第 6 条）；
+ * 没有过期时间的卡照算。悬停卡和读屏说明共用。
+ */
+export function liveResets(r: ResetCredits, now: number): { count: number; left: number[] } {
+  const all = r.expiresAt.map((e) => Date.parse(e) - now);
+  const left = all.filter((ms) => ms > 0);
+  return { count: Math.max(0, r.count - (all.length - left.length)), left };
+}
+
+/** 悬停卡费用的提示：算不出（用到的模型都没单价）时写明原因。 */
+export function costTip(usd: number | null): string {
+  return usd === null ? '用到的模型都没有单价，可以在设置的「模型价格」里填' : '按 API 单价折算';
+}
+
 export function srText(card: ProviderCard, now: number, interval: DeepSeekInterval): string {
   if (card.status === 'loading') return LOADING_TEXT[card.id];
   const notice = card.notice ? `${card.notice.title}。${card.notice.text}` : '';
@@ -78,11 +93,10 @@ export function srText(card: ProviderCard, now: number, interval: DeepSeekInterv
   const plan = card.plan ? `${card.plan} 套餐；` : '';
   const five = `5 小时剩 ${pct(card.fiveHour)}${card.fiveHour?.isReset ? '（已重置）' : ''}，${resetLine(card, 'fiveHour', now)}`;
   const week = `一周剩 ${pct(card.week)}${card.week?.isReset ? '（已重置）' : ''}，${resetLine(card, 'week', now)}`;
-  const cost = (v: number | null) => (v === null ? '' : `（约 ${formatUsd(v)}）`);
+  const cost = (v: number | null) => (v === null ? '（用到的模型没有单价）' : `（约 ${formatUsd(v)}）`);
   const totals = card.today.tokens === null ? '' : `今日 ${formatTokens(card.today.tokens)} token${cost(card.today.costUsd)}，本月 ${formatTokens(card.month.tokens ?? 0)} token${cost(card.month.costUsd)}；`;
-  const r = card.resets;
-  const left = r ? r.expiresAt.map((e) => Date.parse(e) - now).filter((ms) => ms > 0) : [];
-  const resets = r ? `reset ${r.count}${left.length ? `（分别还有 ${left.map(formatRemaining).join('、')} 过期）` : ''}；` : '';
+  const r = card.resets ? liveResets(card.resets, now) : null;
+  const resets = r ? `reset ${r.count}${r.left.length ? `（分别还有 ${r.left.map(formatRemaining).join('、')} 过期）` : ''}；` : '';
   const sess = card.sessions.length ? `运行中的会话 ${card.activeSessions} 个；` : '';
   return `${plan}${five}；${week}；${totals}${resets}${sess}${updated}。${notice}`;
 }

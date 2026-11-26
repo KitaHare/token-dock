@@ -3,7 +3,7 @@
 // 防误截：背景窗口置顶、截图只截背景窗口那一块、保存前核对背景像素（对不上说明有别的窗口挡在前面，不保存）。
 // 用单独的数据目录（不碰用户自己的设置）；结果写进 projects/token-dock/evidence/build-1/。
 import { app, BrowserWindow, desktopCapturer, screen } from 'electron';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -97,6 +97,28 @@ const GetWindow = user32.func('intptr_t __stdcall GetWindow(intptr_t h, uint32_t
 const IsWindowVisible = user32.func('bool __stdcall IsWindowVisible(intptr_t h)');
 const GetWindowRectV = user32.func('bool __stdcall GetWindowRect(intptr_t h, _Out_ V_RECT *r)');
 const GetWindowLongPtrW = user32.func('intptr_t __stdcall GetWindowLongPtrW(intptr_t h, int idx)');
+// 压在背景上的别人窗口是谁：只记窗口类名和程序文件名，不记标题（标题可能带用户的文档名）
+const GetClassNameW = user32.func('int __stdcall GetClassNameW(intptr_t h, _Out_ uint16_t *buf, int max)');
+const GetWindowThreadProcessId = user32.func('uint32_t __stdcall GetWindowThreadProcessId(intptr_t h, _Out_ uint32_t *pid)');
+const kernel32 = koffi.load('kernel32.dll');
+const OpenProcess = kernel32.func('intptr_t __stdcall OpenProcess(uint32_t access, bool inherit, uint32_t pid)');
+const QueryFullProcessImageNameW = kernel32.func('bool __stdcall QueryFullProcessImageNameW(intptr_t h, uint32_t flags, _Out_ uint16_t *buf, _Inout_ uint32_t *size)');
+const CloseHandle = kernel32.func('bool __stdcall CloseHandle(intptr_t h)');
+function whoIs(h) {
+  const cls = new Uint16Array(128);
+  const n = GetClassNameW(h, cls, 128);
+  const pid = [0];
+  GetWindowThreadProcessId(h, pid);
+  let exe = '?';
+  const ph = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid[0]);
+  if (ph) {
+    const buf = new Uint16Array(520);
+    const size = [520];
+    if (QueryFullProcessImageNameW(ph, 0, buf, size)) exe = String.fromCharCode(...buf.slice(0, size[0])).split(/[\\/]/).pop();
+    CloseHandle(ph);
+  }
+  return { 类名: String.fromCharCode(...cls.slice(0, n)), 程序: exe };
+}
 const DwmGetWindowAttribute = dwmapi.func('int32_t __stdcall DwmGetWindowAttribute(intptr_t h, uint32_t attr, _Out_ int32_t *v, uint32_t size)');
 const hwndOf = (w) => Number(w.getNativeWindowHandle().readBigUInt64LE(0));
 
@@ -109,7 +131,7 @@ function windowsAboveBackdrop(region) {
   const r = { left: region.x * sf, top: region.y * sf, right: (region.x + region.width) * sf, bottom: (region.y + region.height) * sf };
   const ours = new Set([dockWin(), cardWin(), edgeWin(), viewWin('settings'), viewWin('dashboard')].filter(Boolean).map(hwndOf));
   const target = hwndOf(backdrop);
-  let count = 0;
+  const who = [];
   for (let h = Number(GetTopWindow(0)); h && h !== target; h = Number(GetWindow(h, 2 /* GW_HWNDNEXT */))) {
     if (ours.has(h) || !IsWindowVisible(h)) continue;
     const cloaked = [0];
@@ -118,9 +140,9 @@ function windowsAboveBackdrop(region) {
     if ((ex & 0x80000) && (ex & 0x20)) continue;
     const w = {};
     if (!GetWindowRectV(h, w) || w.right <= w.left || w.bottom <= w.top) continue;
-    if (w.left < r.right && w.right > r.left && w.top < r.bottom && w.bottom > r.top) count++;
+    if (w.left < r.right && w.right > r.left && w.top < r.bottom && w.bottom > r.top) who.push(whoIs(h));
   }
-  return count;
+  return who;
 }
 
 /** 截屏 + 背景自己的渲染（参照）。返回两张图和换算函数（屏幕逻辑像素 → 图里的实际像素）。 */
@@ -129,11 +151,12 @@ async function shoot(region) {
   backdrop.moveTop();
   for (const w of [dockWin(), edgeWin(), cardWin(), viewWin('dashboard')]) if (w?.isVisible()) w.moveTop();
   await sleep(400);
-  const above = windowsAboveBackdrop(region);
+  const aboveWho = windowsAboveBackdrop(region);
+  const above = aboveWho.length;
   const shot = await captureScreen(region);
   const ref = await backdrop.webContents.capturePage({ x: region.x - backdropBounds.x, y: region.y - backdropBounds.y, width: region.width, height: region.height });
   const sf = screen.getPrimaryDisplay().scaleFactor;
-  return { shot, above, p: pixels(shot), ref: pixels(ref.resize({ width: shot.getSize().width, height: shot.getSize().height })), toPx: (x, y) => ({ x: (x - region.x) * sf, y: (y - region.y) * sf }), sf };
+  return { shot, above, aboveWho, p: pixels(shot), ref: pixels(ref.resize({ width: shot.getSize().width, height: shot.getSize().height })), toPx: (x, y) => ({ x: (x - region.x) * sf, y: (y - region.y) * sf }), sf };
 }
 
 /**
@@ -162,7 +185,7 @@ function backdropOnTop(s, avoid) {
     }
   }
   const above = s.above ?? 0;
-  return { ok: blocks >= 8 && bad.length === 0 && above === 0, d: { 压在上面的别人窗口: above, 比了几块: blocks, 对不上: bad.slice(0, 5) } };
+  return { ok: blocks >= 8 && bad.length === 0 && above === 0, d: { 压在上面的别人窗口: above, ...(above ? { 是谁: s.aboveWho } : {}), 比了几块: blocks, 对不上: bad.slice(0, 5) } };
 }
 function save(s, name, avoid) {
   const { ok, d } = backdropOnTop(s, avoid);
@@ -531,7 +554,7 @@ async function run() {
     backdrop.moveTop();
     occ.moveTop();
     await sleep(400);
-    const above = windowsAboveBackdrop(rightRegion);
+    const above = windowsAboveBackdrop(rightRegion).length;
     const shot = await captureScreen(rightRegion);
     const ref = await backdrop.webContents.capturePage({ x: rightRegion.x - backdropBounds.x, y: rightRegion.y - backdropBounds.y, width: rightRegion.width, height: rightRegion.height });
     // 窗口检查和像素检查分开验：两条各自都要能发现遮挡
@@ -582,6 +605,36 @@ async function phase2(hook, wa, rightRegion) {
   await sleep(500);
   const claudeReset = await js(cardWin(), `!!document.querySelector('.reset-row')`);
   check('Claude 卡没有 reset 行（先留入口，读不到时不显示）', !claudeReset, {});
+
+  // 审查第 1 轮第 6、7、13 条：读数之后过期的卡要减掉；额度从没读到时照样显示用量；全没单价写「—」
+  {
+    const t = Date.now();
+    const s = phase2Snapshot(t);
+    const iso = (ms) => new Date(ms).toISOString();
+    s.todayCostUsd = null;
+    for (const p of s.providers) {
+      if (p.id === 'codex') p.resets = { count: 2, expiresAt: [iso(t - 60e3), iso(t + 5 * 24 * 3600e3)], seenAt: iso(t - 24 * 3600e3) };
+      if (p.id === 'gemini') {
+        p.status = 'never'; p.issue = 'not-running'; p.notice = { title: 'Antigravity 没开', text: '打开 Antigravity 后自动读取额度', badge: '!' };
+        p.today = { tokens: 4_100_000, costUsd: null }; p.month = { tokens: 96_300_000, costUsd: 9.87 };
+        p.fiveHour = null; p.week = null;
+      }
+    }
+    hook.setFixedSnapshot(s);
+    await sleep(500);
+    const dockCostNull = await js(dockWin(), `document.querySelector('.stat .cost')?.textContent ?? null`);
+    check('小条：有用量但模型全没单价时费用写「—」', dockCostNull === '—', { 文字: dockCostNull });
+    hook.wm.hoverEnter('codex', await anchor('codex'));
+    await sleep(500);
+    const expired = await js(cardWin(), `document.querySelector('.reset-row')?.innerText.replace(/\\n/g, ' ') ?? null`);
+    check('悬停卡：读数之后过期的那张卡从 reset 张数里减掉', /^reset\s*1\b/.test(expired ?? '') && !/reset\s*2/.test(expired ?? ''), expired);
+    hook.wm.hoverEnter('gemini', await anchor('gemini'));
+    await sleep(500);
+    const never = await js(cardWin(), `(() => ({ totals: !!document.querySelector('.totals'), costs: [...document.querySelectorAll('.totals .cost')].map((e) => e.textContent), notice: !!document.querySelector('.notice') }))()`);
+    check('悬停卡：额度从没读到时照样显示今日 / 本月用量；全没单价写「—」', never.totals && never.notice && never.costs[0] === '—' && never.costs[1] === '$9.87', never);
+    hook.setFixedSnapshot(phase2Snapshot(Date.now()));
+    await sleep(300);
+  }
   hook.wm.hoverEnter('codex', await anchor('codex'));
   await sleep(500);
   {
@@ -648,17 +701,27 @@ async function phase2(hook, wa, rightRegion) {
   await sleep(800);
   await shootDash('doc', 'dash-trends-kline.png');
   const kline = await js(dash, `(() => ({ hollow: document.querySelectorAll('.chart rect[fill="none"]').length, solid: [...document.querySelectorAll('.chart .bar-g rect:not(.hit)')].filter((r) => r.getAttribute('fill') !== 'none').length, hint: document.querySelector('.khint')?.textContent.slice(0, 12) }))()`);
-  check('K 线有实心也有真正空心的柱子，带说明', kline.hint && kline.hollow + kline.solid > 0, kline);
+  check('K 线有实心也有真正空心的柱子，带说明（审查第 1 轮第 16 条：两种都要有）', kline.hint && kline.hollow > 0 && kline.solid > 0, kline);
 
-  // 7) 拖边框改大小：缩不到 920×620 以下，放不出工作区；最小化再还原后还是磨砂
+  // 7) 拖边框改大小：从界面右下角的拖动区真的按下、拖动、松开（审查第 1 轮第 16 条：不直接调窗口管理器，界面和转发坏了要能发现）
+  //    缩不到 920×620 以下；往右下拖出工作区时只停在工作区边上，左上角不动（第 12 条）
   const b = dash.getBounds();
-  hook.wm.dashboardResize('se', 'start', b.x + b.width, b.y + b.height);
-  hook.wm.dashboardResize('se', 'move', b.x + b.width - 600, b.y + b.height - 600);
+  const at = (dx, dy) => ({ x: b.width - 4 + dx, y: b.height - 4 + dy, globalX: b.x + b.width - 4 + dx, globalY: b.y + b.height - 4 + dy });
+  dash.webContents.sendInputEvent({ type: 'mouseMove', ...at(0, 0) });
+  await sleep(100);
+  dash.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...at(0, 0) });
+  await sleep(150);
+  dash.webContents.sendInputEvent({ type: 'mouseMove', modifiers: ['leftButtonDown'], ...at(-600, -600) });
+  await sleep(400);
   const small = dash.getBounds();
-  hook.wm.dashboardResize('se', 'move', b.x + b.width + 3000, b.y + b.height + 3000);
+  dash.webContents.sendInputEvent({ type: 'mouseMove', modifiers: ['leftButtonDown'], ...at(3000, 3000) });
+  await sleep(400);
   const big = dash.getBounds();
-  hook.wm.dashboardResize('se', 'end', b.x + b.width + 3000, b.y + b.height + 3000);
-  check('拖边框改大小：最小 920×620，最大不出工作区（用户 1B）', small.width === 920 && small.height === 620 && big.x + big.width <= wa.x + wa.width && big.y + big.height <= wa.y + wa.height, { small, big, workArea: wa });
+  dash.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...at(3000, 3000) });
+  await sleep(200);
+  check('拖界面的边框改大小：最小 920×620，最大停在工作区边上、左上角不动（用户 1B）',
+    small.width === 920 && small.height === 620 && big.x === b.x && big.y === b.y && big.x + big.width === wa.x + wa.width && big.y + big.height === wa.y + wa.height,
+    { small, big, start: b, workArea: wa });
   dash.setBounds(b);
   await sleep(300);
   dash.minimize();
@@ -677,11 +740,31 @@ async function phase2(hook, wa, rightRegion) {
     check('设置直接打开到模型价格页，列出用过的模型（R-010、R-011）', info.tab === 'pricing' && info.rows > 0 && info.foot === '保存后立即重算费用', info);
     const img = await sw.webContents.capturePage();
     writeFileSync(join(OUT, 'settings-pricing.png'), img.toPNG());
+    // 审查第 1 轮第 5 条：从价格页切回「常规」后拖透明度滑块，松手要存下来
+    const settingsFile = () => JSON.parse(readFileSync(join(process.env.TOKENDOCK_DATA_DIR, 'settings.json'), 'utf8'));
+    const before = settingsFile().glassTransparency;
+    const target = before === 55 ? 65 : 55;
+    const setSlider = (v) => js(sw, `(() => { const el = document.querySelector('input[type="range"]'); if (!el) return false; el.value = '${Number(v)}'; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    await js(sw, `document.querySelector('[data-stab="general"]').click()`);
+    await sleep(500);
+    const moved = await setSlider(target);
+    await sleep(800);
+    const saved = settingsFile().glassTransparency;
+    check('切过页签后拖透明度滑块，松手照样保存', moved && saved === target, { 原来: before, 拖到: target, 存下: saved });
+    await setSlider(before);
+    await sleep(800);
   } else check('设置直接打开到模型价格页', false, {});
   hook.wm.closeSettings();
+  await sleep(300);
+
+  // 审查第 1 轮第 12 条：改了大小马上关掉（不到 300 毫秒），下次打开还是新大小
+  const nb = { x: b.x + 10, y: b.y + 10, width: 1000, height: 680 };
+  dash.setBounds(nb);
   hook.wm.dashboardAction('close');
   await sleep(500);
   check('关掉仪表盘后窗口销毁（释放内存）', !viewWin('dashboard'), {});
+  const kept = JSON.parse(readFileSync(join(process.env.TOKENDOCK_DATA_DIR, 'settings.json'), 'utf8')).dashboardBounds;
+  check('改了大小马上关掉，新大小也记下了', kept && kept.width === nb.width && kept.height === nb.height && kept.x === nb.x && kept.y === nb.y, { 设成: nb, 记下: kept });
 }
 
 function finish() {

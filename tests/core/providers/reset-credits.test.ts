@@ -31,6 +31,31 @@ describe('解析 Codex 的重置卡（R-021）', () => {
     expect(parseCodexResetCredits({ rateLimitResetCredits: { availableCount: 3 } }, now)).toEqual({ count: 3, expiresAt: [] });
   });
 
+  it('明细空了或和张数对不上：照张数、不显示过期时间（审查第 1 轮第 2 条）', () => {
+    expect(parseCodexResetCredits(codexResult([], 2), now)).toEqual({ count: 2, expiresAt: [] });
+    expect(parseCodexResetCredits(codexResult([{ status: 'available', expiresAt: nowSec + day }], 2), now)).toEqual({ count: 2, expiresAt: [] });
+    expect(parseCodexResetCredits(codexResult([{ status: 'available', expiresAt: nowSec + day }], 0), now)).toEqual({ count: 0, expiresAt: [] });
+    // 没有 availableCount 时只看明细
+    expect(parseCodexResetCredits({ rateLimitResetCredits: { credits: [{ status: 'available', expiresAt: nowSec + day }] } }, now)).toEqual({ count: 1, expiresAt: [(nowSec + day) * 1000] });
+  });
+
+  it('离谱的过期时间：卡照算，不显示时间；入库再出数不出错（审查第 1 轮第 2 条）', async () => {
+    const r = parseCodexResetCredits(codexResult([
+      { status: 'available', expiresAt: 8_640_000_000_001 },
+      { status: 'available', expiresAt: nowSec + day },
+    ]), now);
+    expect(r).toEqual({ count: 2, expiresAt: [(nowSec + day) * 1000] });
+    // 以前的版本可能已经把坏值存进库：读出来时跳过
+    const store = UsageStore.open(':memory:');
+    store.saveResetCredits({ provider: 'codex', count: 1, expiresAt: [8_640_000_000_001_000], seenAt: now });
+    expect(store.latestResetCredits('codex')).toEqual({ provider: 'codex', count: 1, expiresAt: [], seenAt: now });
+    const { buildSnapshot } = await import('../../../src/main/core-host/snapshot');
+    const { DEFAULT_SETTINGS } = await import('../../../src/shared/contracts');
+    const snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: [], metrics: null, backfillPercent: null,
+      resets: { codex: { provider: 'codex', count: 1, expiresAt: [Number.MAX_VALUE, now + 1000], seenAt: now } } });
+    expect(snap.providers.find((p) => p.id === 'codex')?.resets?.expiresAt).toEqual([new Date(now + 1000).toISOString()]);
+  });
+
   it('格式不认识就是读不到', () => {
     for (const bad of [null, 'x', {}, { rateLimitResetCredits: null }, { rateLimitResetCredits: { availableCount: -1 } }, { rateLimitResetCredits: { availableCount: 1.5 } }]) {
       expect(parseCodexResetCredits(bad, now)).toBeNull();

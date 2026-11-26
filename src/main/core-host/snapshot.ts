@@ -45,7 +45,9 @@ export interface SnapshotInput {
 
 function resetCredits(r: ResetCreditsReading | null | undefined): ResetCredits | null {
   if (!r) return null;
-  return { count: r.count, expiresAt: r.expiresAt.map((ms) => new Date(ms).toISOString()), seenAt: new Date(r.seenAt).toISOString() };
+  // 转不成时间的过期时间跳过（审查第 1 轮第 2 条：一个坏值会让每次出数都抛错）
+  const times = r.expiresAt.filter((ms) => Number.isFinite(ms) && Math.abs(ms) <= 8.64e15);
+  return { count: r.count, expiresAt: times.map((ms) => new Date(ms).toISOString()), seenAt: new Date(r.seenAt).toISOString() };
 }
 
 const iso = (ms: number | null | undefined): string | null => (ms === null || ms === undefined ? null : new Date(ms).toISOString());

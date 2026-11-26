@@ -249,6 +249,9 @@ describe('价格表更新', () => {
     ['锚点价格单位变大', () => ok({
       ...fullTable(), 'gpt-6.2-sol': { ...sample['gpt-6.2-sol'], input_cost_per_token: 2 },
     }), '价格表格式不对'],
+    ['去掉单价不合法的条目后不到 1000 条（审查第 1 轮第 9 条）', () => ok(Object.fromEntries(Object.entries(fullTable()).map(
+      ([model, price]) => [model, model.startsWith('test-model-') ? { ...(price as object), input_cost_per_token: 2 } : price],
+    ))), '价格表格式不对'],
     ['锚点阶梯缓存价不合法', () => ok({
       ...fullTable(), 'gpt-6.2-sol': { ...sample['gpt-6.2-sol'], cache_read_input_token_cost_above_272k_tokens: 1 },
     }), '价格表格式不对'],

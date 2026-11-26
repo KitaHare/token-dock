@@ -1,5 +1,5 @@
 // 窗口摆放的几何计算（逻辑像素）。纯函数，单元测试覆盖；主进程拿结果去摆窗口。
-import type { AnchorRect, DockOrientation } from '../shared/contracts';
+import type { AnchorRect, DockOrientation, ResizeEdge } from '../shared/contracts';
 import { EDGE_LINE_LENGTH, EDGE_LINE_THICKNESS, GAP } from '../shared/layout';
 
 export interface Rect { x: number; y: number; width: number; height: number }
@@ -85,4 +85,17 @@ export function toPx(r: Rect, scale: number): Rect {
 
 export function toDip(r: Rect, scale: number): Rect {
   return { x: r.x / scale, y: r.y / scale, width: r.width / scale, height: r.height / scale };
+}
+
+/**
+ * 拖边改仪表盘大小：只动拖着的那条（或两条）边，对边不动；拖着的边不出工作区，窗口不小于最小尺寸
+ * （审查第 1 轮第 12 条：以前整个窗口一起夹，拖到工作区边上时对边也会跟着挪）。
+ */
+export function resizeDash(start: Rect, edge: ResizeEdge, dx: number, dy: number, area: Rect, min: { width: number; height: number }): Rect {
+  let left = start.x, top = start.y, right = start.x + start.width, bottom = start.y + start.height;
+  if (edge.includes('e')) right = Math.max(left + min.width, Math.min(right + dx, area.x + area.width));
+  if (edge.includes('w')) left = Math.min(right - min.width, Math.max(left + dx, area.x));
+  if (edge.includes('s')) bottom = Math.max(top + min.height, Math.min(bottom + dy, area.y + area.height));
+  if (edge.includes('n')) top = Math.min(bottom - min.height, Math.max(top + dy, area.y));
+  return { x: Math.round(left), y: Math.round(top), width: Math.round(right - left), height: Math.round(bottom - top) };
 }

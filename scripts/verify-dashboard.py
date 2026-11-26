@@ -14,6 +14,7 @@
 - 单价：原名 → 按工具加 anthropic/、openai/、gemini/ → 依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试；配不上就没单价。
   缺的单价：缓存读 → 输入；缓存写 → 输入；1 小时缓存写 → 缓存写。输入侧超过 *_above_<N>k_tokens 门槛的那次请求整次用阶梯价。
 - 天 = 本机时区的日历日；周一开头；K 线一根 = 一天（槽 = 小时）或一周（槽 = 天），开收 = 第一个、最后一个有用量的槽，高低 = 有用量的槽里最多、最少。
+- 只核对没有手填单价的情况：真机核对用的是全新的临时数据目录，里面没有手填；手填覆盖由单元测试管（审查第 1 轮第 14 条）。
 - 导出时日志还在写：每项都在「概览生成前 3 分钟」和「导出时刻」两个截止点各算一次，TokenDock 的数要落在两者之间；已经过完的日子两者相等，必须一模一样。
 用法：python -I scripts/verify-dashboard.py --prices <LiteLLM 原始 JSON> [--data 导出文件] [--out 结果文件]；--self-test 只跑自测
 只读；不打印对话内容，只打印数字、日期和模型名。
@@ -365,27 +366,31 @@ def overview(events, costs, today):
 
 def trend(events, costs, group_by, chart, rng, today, first_day):
     weekly = rng in ('1y', 'all') or (chart == 'kline' and rng == '90d')
-    if rng in ('7d', '30d', '90d'):
-        start = today - dt.timedelta(days=int(rng[:-1]) - 1)
-    elif rng == '1y':
-        start = monday(today) - dt.timedelta(weeks=52)
+    # 范围 = 最近 7 / 30 / 90 / 365 个本地日（含今天）或从第一条记录那天起；按周分桶时第一周只算落在范围里的天（派活单 06 第 5 条）
+    if rng == 'all':
+        start = first_day
     else:
-        start = monday(first_day)
+        start = today - dt.timedelta(days={'7d': 7, '30d': 30, '90d': 90, '1y': 365}[rng] - 1)
     bucket_of = (lambda d: monday(d)) if weekly else (lambda d: d)
-    slot_of = (lambda t: t.date()) if weekly else (lambda t: t.replace(minute=0, second=0, microsecond=0))
+    # 小时槽带上时区偏移：秋季重复的那个小时按实际先后算两个槽（审查第 1 轮第 14 条）
+    slot_of = (lambda t: t.date()) if weekly else (lambda t: (t.date(), t.hour, t.utcoffset()))
     series_of = (lambda e: TOOL_ID[e.tool]) if group_by == 'tool' else (lambda e: e.model)
     sel = [(e, c) for e, c in zip(events, costs) if start <= local(e.ts).date() <= today]
     evs, cs = [e for e, _ in sel], [c for _, c in sel]
     buckets = group(evs, cs, lambda e: bucket_of(local(e.ts).date()))
     per_series = group(evs, cs, lambda e: (bucket_of(local(e.ts).date()), series_of(e)))
-    slots = group(evs, cs, lambda e: (bucket_of(local(e.ts).date()), slot_of(local(e.ts))))
+    slots = group(evs, cs, lambda e: (bucket_of(local(e.ts).date()), slot_of(local(e.ts).astimezone())))
+    slot_first = {}
+    for e in evs:
+        k = (bucket_of(local(e.ts).date()), slot_of(local(e.ts).astimezone()))
+        slot_first[k] = min(slot_first.get(k, e.ts), e.ts)
     out = {'series': group(evs, cs, series_of), 'buckets': {}}
     b = bucket_of(start)
     while b <= today:
         t = buckets.get(b, Tot())
         row = {'totalTokens': t.tokens, 'costUsd': t.cost,
                'bySeries': {s: v.tokens for (bb, s), v in per_series.items() if bb == b and v.tokens > 0}}
-        active = [v.tokens for (bb, _), v in sorted(slots.items()) if bb == b and v.tokens > 0]
+        active = [v.tokens for k, v in sorted(slots.items(), key=lambda kv: slot_first[kv[0]]) if k[0] == b and v.tokens > 0]
         row.update({'open': active[0] if active else 0, 'close': active[-1] if active else 0,
                     'high': max(active, default=0), 'low': min(active, default=0), 'activeSlots': len(active)})
         out['buckets'][b.isoformat()] = row
@@ -603,6 +608,16 @@ def self_test():
     expect('K 线：开高低收取有用量的小时（10、35、20），低是 10', {k: tr['buckets']['2026-11-23'][k] for k in ('open', 'high', 'low', 'close', 'activeSlots')},
            {'open': 10, 'high': 35, 'low': 10, 'close': 20, 'activeSlots': 3})
     expect('K 线：一部分没单价时只加有单价的', round(tr['buckets']['2026-11-23']['costUsd'], 12), round(60 * 4e-6, 12))
+    # 一年：只算最近 365 个本地日，第一周里范围外的那几天不算
+    old = Ev('claude', 'claude-x', int(dt.datetime(2025, 11, 24, 12).timestamp() * 1000), 99, 0, 0, 0, 0)
+    year = trend([old] + evs, [p.cost(old)] + cs, 'tool', 'kline', '1y', dt.date(2026, 11, 26), dt.date(2025, 11, 24))
+    expect('一年：第一周从周一开始，范围外的天不算', (next(iter(year['buckets'])), year['buckets']['2025-11-24']['totalTokens'], len(year['buckets'])), ('2025-11-24', 0, 53))
+    # 秋季重复的 1 点：两个小时各一个槽
+    fall = int(dt.datetime(2026, 11, 1, 5, 15, tzinfo=dt.timezone.utc).timestamp() * 1000)
+    dst = [Ev('claude', 'claude-x', fall, 10, 0, 0, 0, 0), Ev('claude', 'claude-x', fall + hour, 20, 0, 0, 0, 0)]
+    tz_has_dst = local(fall).hour == local(fall + hour).hour
+    k = trend(dst, [p.cost(x) for x in dst], 'tool', 'kline', '30d', dt.date(2026, 11, 1), dt.date(2026, 11, 1))['buckets']['2026-11-01']
+    expect('夏令时结束那天重复的小时分成两个槽（本机没有夏令时就跳过）', (k['activeSlots'], k['open'], k['close']) if tz_has_dst else (2, 10, 20), (2, 10, 20))
     ov = overview(evs, cs, dt.date(2026, 11, 26))
     expect('概览：没单价的模型名单、连续天数（今天没用量从昨天数起）', (ov['unpriced'], ov['currentStreakDays'], ov['activeDays']), (['gpt-z'], 1, 2))
     if failures:

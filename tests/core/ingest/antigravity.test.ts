@@ -2,7 +2,7 @@ import { mkdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AntigravityIngest } from '../../../src/core/ingest/antigravity';
+import { AntigravityIngest, PENDING_WAIT_MS } from '../../../src/core/ingest/antigravity';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import { makeTempDirectory, removeTempDirectory } from '../../fixtures/usage/fixtures';
 
@@ -183,6 +183,47 @@ describe('AntigravityIngest', () => {
       { key: 'antigravity:later-model:0', model },
       { key: 'antigravity:later-model:1', model: 'gemini-3.8-flash-n' },
     ]);
+  });
+
+  it('中间一行还在生成、后面几行先有了用量：游标停在它前面，它补上用量后照样导入（审查第 1 轮第 3 条）', async () => {
+    const db = createConversation('pending');
+    insertModel(db, modelId, model);
+    insertStep(db, 0, stepMetadata(1, { 1: modelId, 2: 10, 3: 1 }));
+    insertStep(db, 1, stepMetadata(2)); // 还在生成
+    for (let i = 2; i <= 7; i++) insertStep(db, i, stepMetadata(i + 1, { 1: modelId, 2: 1, 3: 1 }));
+    await ingest.poll();
+    expect(store.getCursor(sourcePath('pending'))?.offset).toBe(0);
+    expect(sums()).toMatchObject({ events: 7, total: 11 + 6 * 2 });
+
+    db.prepare('UPDATE steps SET metadata = ? WHERE idx = 1').run(stepMetadata(2, { 1: modelId, 2: 20, 3: 5 }));
+    await ingest.poll();
+    expect(sums()).toMatchObject({ events: 8, total: 11 + 6 * 2 + 25 });
+    expect(store.getCursor(sourcePath('pending'))?.offset).toBe(7);
+  });
+
+  it('没带用量的行等了 30 分钟（按后面的行的时间）还没用量，就不再等', async () => {
+    const db = createConversation('abandoned');
+    insertModel(db, modelId, model);
+    insertStep(db, 0, stepMetadata(1)); // 中途取消、永远不会有用量
+    insertStep(db, 1, stepMetadata(5, { 1: modelId, 2: 1, 3: 1 }));
+    await ingest.poll();
+    expect(store.getCursor(sourcePath('abandoned'))?.offset).toBe(-1);
+    insertStep(db, 2, stepMetadata(1 + PENDING_WAIT_MS / 1000, { 1: modelId, 2: 1, 3: 1 }));
+    await ingest.poll();
+    expect(store.getCursor(sourcePath('abandoned'))?.offset).toBe(2);
+  });
+
+  it('模型名比用量晚到：先记成占位名，配上名字后改成真名，会话的模型也改（审查第 1 轮第 4 条）', async () => {
+    const db = createConversation('late-name');
+    insertStep(db, 0, stepMetadata(1, { 1: 1318, 2: 10, 3: 1 }));
+    await ingest.poll();
+    const modelOf = () => readUsage((usage) => usage.prepare("SELECT model FROM usage_events WHERE key = 'antigravity:late-name:0'").get());
+    expect(modelOf()).toEqual({ model: 'gemini-model-1318' });
+
+    insertModel(db, 1318, 'gemini-3.8-flash-n');
+    await ingest.poll();
+    expect(modelOf()).toEqual({ model: 'gemini-3.8-flash-n' });
+    expect(store.sessionsActiveSince(start)[0]?.lastModel).toBe('gemini-3.8-flash-n');
   });
 
   it('识别 WAL 和 SHM 的变化，尾部重读会补全用量且不重复计数', async () => {

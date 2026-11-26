@@ -124,7 +124,7 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
   const who = snapshot?.geminiIncluded === false ? 'Claude、GPT' : 'Claude、GPT、Gemini';
   const todayTitle = today === null
     ? '正在读取今天的用量'
-    : `今日 ${who} 合计 ${formatTokens(today)} token${cost !== null ? `，按 API 单价折算约 ${formatUsd(cost)}` : ''}`
+    : `今日 ${who} 合计 ${formatTokens(today)} token${cost !== null ? `，按 API 单价折算约 ${formatUsd(cost)}` : '，用到的模型都没有单价，费用算不出'}`
       + (snapshot?.geminiIncluded === false ? '（Gemini 暂未计入）' : '')
       + (backfill ? `；正在后台导入历史记录 ${backfill.percent}%，不影响看今天的数据` : '');
   const sessions = snapshot?.runningSessions ?? null;
@@ -140,7 +140,8 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
         <div className="stat" title={todayTitle}>
           <div className="label" aria-hidden="true">今日</div>
           <div className="value num" aria-hidden="true">{today === null ? <span className="muted">读取中</span> : formatTokens(today)}</div>
-          {today !== null && cost !== null && <div className="cost num" aria-hidden="true">{formatUsd(cost)}</div>}
+          {/* 有用量但模型全没单价时写「—」（第 04 轮方案；审查第 1 轮第 13 条） */}
+          {today !== null && <div className="cost num" aria-hidden="true">{formatUsd(cost)}</div>}
           {backfill && <div className="progress" aria-hidden="true"><i style={{ width: `${backfill.percent}%` }} /></div>}
           <span className="sr-only">{todayTitle}</span>
         </div>

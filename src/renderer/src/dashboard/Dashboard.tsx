@@ -53,39 +53,46 @@ export function Dashboard() {
   const [live, setLive] = useState('');
   const [now, setNow] = useState(Date.now());
 
-  const fetchAll = useCallback(async (q: TrendsQuery) => {
+  // 查询带序号，只认最后发出的那次（审查第 1 轮第 8 条：刷新途中切了筛选，旧结果不能回来盖掉新图）；
+  // 不传筛选时用当前的筛选（刷新、定时重查、价格变了）
+  const seq = useRef(0);
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  const fetchAll = useCallback(async (q?: TrendsQuery) => {
+    const mine = ++seq.current;
     // 超过 200 毫秒还没回来才显示「正在读取」，免得一闪
-    const t = setTimeout(() => setShowSpinner(true), 200);
+    const t = setTimeout(() => { if (mine === seq.current) setShowSpinner(true); }, 200);
     try {
-      const [o, tr] = await Promise.all([api.getOverview(), api.getTrends(q)]);
+      const [o, tr] = await Promise.all([api.getOverview(), api.getTrends(q ?? queryRef.current)]);
+      if (mine !== seq.current) return true;
       setOverview(o);
       setTrends(tr);
       setLoad('ready');
       setUpdatedAt(Date.now());
       return true;
     } catch {
-      setLoad('error');
+      if (mine === seq.current) setLoad('error');
       return false;
     } finally {
       clearTimeout(t);
-      setShowSpinner(false);
+      if (mine === seq.current) setShowSpinner(false);
     }
   }, []);
 
   useEffect(() => { void fetchAll(query); }, [fetchAll, query]);
   // 开着时每分钟重查；价格表或手填单价变了也重查
   useEffect(() => {
-    const every = setInterval(() => void fetchAll(query), 60_000);
+    const every = setInterval(() => void fetchAll(), 60_000);
     const tick = setInterval(() => setNow(Date.now()), 30_000);
-    const off = api.onPricingChanged(() => void fetchAll(query));
+    const off = api.onPricingChanged(() => void fetchAll());
     return () => { clearInterval(every); clearInterval(tick); off(); };
-  }, [fetchAll, query]);
+  }, [fetchAll]);
 
   async function refresh() {
     if (refreshing !== 'idle') return;
     setRefreshing('busy');
     await api.refreshNow();
-    const ok = await fetchAll(query);
+    const ok = await fetchAll();
     setRefreshing('done');
     setLive(ok ? '仪表盘数据已刷新' : '仪表盘这次没读到数据');
     rootRef.current?.querySelector<HTMLElement>('[data-act="refresh"]')?.focus();

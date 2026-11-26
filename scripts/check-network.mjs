@@ -13,6 +13,9 @@ const forbidden = [
   ['EventSource'],
 ];
 const networkModule = /^(['"`])(?:node:)?(?:https?|net)\1$/;
+// 启动别的程序也只许在一处：数据核心里问本机 Codex 要重置卡的那个文件（第 05 轮 PLAN.md 2.2；审查第 1 轮第 17 条）
+const processModule = /^(['"`])(?:node:)?child_process\1$/;
+const PROCESS_ENTRY = 'main/core-host/codex-appserver.ts';
 
 function* sourceFiles(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -72,7 +75,7 @@ function* codeTokens(source) {
   }
 }
 
-function* violations(source) {
+function* violations(source, mayStartProcess = false) {
   const tokens = [...codeTokens(source)];
   for (let i = 0; i < tokens.length; i += 1) {
     const { value, index } = tokens[i];
@@ -87,6 +90,7 @@ function* violations(source) {
     const callee = tokens[i - 2]?.value;
     const isImport = prev === 'from' || prev === 'import' || (prev === '(' && (callee === 'import' || callee === 'require'));
     if (isImport && networkModule.test(value)) yield index;
+    if (isImport && !mayStartProcess && processModule.test(value)) yield { index, kind: 'process' };
   }
 }
 
@@ -104,11 +108,16 @@ function* rawViolations(source) {
 let passed = true;
 for (const file of sourceFiles(sourceRoot)) {
   const source = readFileSync(file, 'utf8');
-  const found = new Set(violations(source));
-  if (file.endsWith('.tsx')) for (const index of rawViolations(source)) found.add(index);
-  for (const index of [...found].sort((a, b) => a - b)) {
+  const name = relative(sourceRoot, file).split(sep).join('/');
+  const found = new Map();
+  for (const v of violations(source, name === PROCESS_ENTRY)) {
+    if (typeof v === 'number') found.set(v, '发现白名单入口外的联网代码');
+    else found.set(v.index, '发现白名单入口外启动其他程序的代码（child_process）');
+  }
+  if (file.endsWith('.tsx')) for (const index of rawViolations(source)) found.set(index, found.get(index) ?? '发现白名单入口外的联网代码');
+  for (const [index, what] of [...found].sort((a, b) => a[0] - b[0])) {
     const line = source.slice(0, index).split(/\r\n|[\r\n\u2028\u2029]/).length;
-    console.error(relative(process.cwd(), file).split(sep).join('/') + ':' + line + ' 发现白名单入口外的联网代码');
+    console.error(relative(process.cwd(), file).split(sep).join('/') + ':' + line + ' ' + what);
     passed = false;
   }
 }

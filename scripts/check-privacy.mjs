@@ -11,6 +11,8 @@ const appDir = resolve(import.meta.dirname, '..');
 const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}/u;
 // 这些字段名是各家日志里的账号信息，界面和主进程代码都不该去读（数据核心的导入器里按规矩丢弃，不算）
 const ACCOUNT_FIELDS = /\b(?:accountUuid|organizationUuid|emailAddress|session-owner|account_id|user_email)\b/;
+// 账号 id 的形状（UUID）。会话 id 也是这个形状，所以只在日志和重置卡表里查（第 05 轮 PLAN.md 2.2；审查第 1 轮第 17 条）
+const ACCOUNT_ID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 const problems = [];
 
 function* files(dir, exts) {
@@ -22,10 +24,11 @@ function* files(dir, exts) {
   }
 }
 
-function scanText(path, text, { fields }) {
+function scanText(path, text, { fields, ids = false }) {
   text.split(/\r?\n/).forEach((line, i) => {
     if (EMAIL.test(line)) problems.push(`${relative(appDir, path)}:${i + 1} 有邮箱样式的文字`);
     if (fields && ACCOUNT_FIELDS.test(line)) problems.push(`${relative(appDir, path)}:${i + 1} 读了账号字段`);
+    if (ids && ACCOUNT_ID.test(line)) problems.push(`${relative(appDir, path)}:${i + 1} 有账号 id 形状的文字`);
   });
 }
 
@@ -45,7 +48,7 @@ if (process.argv.includes('--runtime')) {
   // 第二期多了价格表缓存（只该有模型名和单价）
   for (const name of ['app.log', 'app.log.1', 'settings.json', 'pricing-cache.json']) {
     const path = join(dataDir, name);
-    if (existsSync(path)) scanText(path, readFileSync(path, 'utf8'), { fields: true });
+    if (existsSync(path)) scanText(path, readFileSync(path, 'utf8'), { fields: true, ids: name.startsWith('app.log') });
   }
   const db = join(dataDir, 'tokendock.db');
   if (existsSync(db)) {
@@ -59,6 +62,7 @@ if (process.argv.includes('--runtime')) {
         for (const c of cols) {
           const v = row[c];
           if (typeof v === 'string' && (EMAIL.test(v) || ACCOUNT_FIELDS.test(v))) problems.push(`tokendock.db 表 ${name} 列 ${c} 有邮箱或账号字段`);
+          if (name === 'reset_credits' && typeof v === 'string' && ACCOUNT_ID.test(v)) problems.push(`tokendock.db 表 reset_credits 列 ${c} 有账号 id 形状的文字`);
         }
       }
     }

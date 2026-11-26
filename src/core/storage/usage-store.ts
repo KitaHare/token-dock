@@ -42,8 +42,8 @@ interface UsageBucket extends UsageModel, TokenCounts {
 const inputTokens = '(uncachedInput + cacheWrite5m + cacheWrite1h + cacheRead)';
 
 function usageRange(geminiIncluded: boolean, fullHistory = false): string {
-  // 扫历史时直接按表的主键读，避免从时间索引逐条查回用量和模型。
-  const scan = fullHistory ? ' INDEXED BY sqlite_autoindex_usage_events_1' : '';
+  // 扫全部历史时按 (工具, 模型, 时间) 的覆盖索引读：分组前的排序快三成（30 万行压测，审查第 1 轮后加）
+  const scan = fullHistory ? ' INDEXED BY usage_events_model_ts' : '';
   const filter = geminiIncluded ? '' : " AND tool != 'antigravity'";
   return `FROM usage_events${scan} WHERE ts >= :from AND ts < :to${filter}`;
 }
@@ -142,6 +142,9 @@ const sessionMerge = ['title', 'lastModel', 'contextTokens', 'contextLimit'].map
  * - Claude 子代理以后单独记一行会话（派活单 06）。旧库里子代理的数据混在父会话那一行，
  *   所以清掉 Claude 的会话行和读取进度，下次启动时全部重读：用量记录按去重键合并，不会重复。
  */
+/** 扫全部历史用的覆盖索引（概览、全部柱状；30 万行时分组快三成）。 */
+const modelTsIndex = 'CREATE INDEX IF NOT EXISTS usage_events_model_ts ON usage_events(tool, model, ts, uncachedInput, cacheWrite5m, cacheWrite1h, cacheRead, output);';
+
 const schemaV4 = `
   CREATE INDEX IF NOT EXISTS usage_events_tool_ts ON usage_events(tool, ts);
   CREATE INDEX IF NOT EXISTS usage_events_session ON usage_events(tool, sessionId, ts);
@@ -266,6 +269,8 @@ export class UsageStore implements QuotaStore {
         version = 4;
       }
       if (version !== 4) throw new Error(`Unsupported usage database version: ${version}`);
+      // 第 4 版发布前后加的覆盖索引：开发时建的第 4 版库没有它，查全部历史时 INDEXED BY 会报错，所以每次打开都补
+      db.exec(modelTsIndex);
       db.exec('COMMIT');
       return new UsageStore(db);
     } catch (error) {
@@ -337,6 +342,16 @@ export class UsageStore implements QuotaStore {
       INSERT INTO sessions (tool, sessionId, title) VALUES (?, ?, ?)
       ON CONFLICT (tool, sessionId) DO UPDATE SET title = excluded.title
     `).run(tool, sessionId, title);
+  }
+
+  /**
+   * 同一个会话里先记成占位名的用量和会话改成真名（Antigravity 的模型名比用量晚到，审查第 1 轮第 4 条）。
+   * 返回改了几行用量。
+   */
+  renameSessionModel(tool: Tool, sessionId: string, from: string, to: string): number {
+    const changed = this.db.prepare('UPDATE usage_events SET model = ? WHERE tool = ? AND sessionId = ? AND model = ?').run(to, tool, sessionId, from);
+    this.db.prepare('UPDATE sessions SET lastModel = ? WHERE tool = ? AND sessionId = ? AND lastModel = ?').run(to, tool, sessionId, from);
+    return Number(changed.changes);
   }
 
   getCursor(path: string): FileCursor | null {
@@ -444,7 +459,7 @@ export class UsageStore implements QuotaStore {
 
     return this.db.prepare(`
       SELECT ${bucket} AS bucket, tool, model, ${tier} AS longContext, ${billableTokenSums}, COUNT(*) AS events
-      ${usageRange(geminiIncluded, fullHistory)} GROUP BY bucket, tool, model, longContext
+      ${usageRange(geminiIncluded, fullHistory)} GROUP BY tool, model, bucket, longContext
     `).all(params) as unknown as UsageBucket[];
   }
 
@@ -615,7 +630,8 @@ export class UsageStore implements QuotaStore {
     let expiresAt: number[] = [];
     try {
       const parsed: unknown = JSON.parse(row.expiresAt);
-      if (Array.isArray(parsed)) expiresAt = parsed.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+      // 只要能转成时间的数（JavaScript 日期上限 ±8.64e15 毫秒），以前存进来的离谱值不让快照出错（审查第 1 轮第 2 条）
+      if (Array.isArray(parsed)) expiresAt = parsed.filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 8.64e15);
     } catch {
       // 坏了就当没有过期时间
     }

@@ -72,14 +72,14 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
     setSettings(await api.updateSettings(patch));
   }
 
-  // 拖滑块：实时预览，松手才保存
+  // 拖滑块：实时预览，松手才保存。切页签时滑块会重建，要跟着重新绑（审查第 1 轮第 5 条）
   useEffect(() => {
     const el = sliderRef.current;
     if (!el) return;
     const commit = () => void update({ glassTransparency: Number(el.value) });
     el.addEventListener('change', commit);
     return () => el.removeEventListener('change', commit);
-  }, []);
+  }, [tab]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
