@@ -27,7 +27,7 @@ const DASH_MIN = { width: 920, height: 620 };
 
 export interface WindowManagerDeps {
   preload: string;
-  load(win: BrowserWindow, view: ViewName): void;
+  load(win: BrowserWindow, view: ViewName, query?: Record<string, string>): void;
   store: SettingsStore;
   /** 设置改了以后通知数据核心、开机自启等。 */
   onSettingsChanged(next: Settings, prev: Settings): void;
@@ -50,7 +50,6 @@ export class WindowManager {
   private edge!: BrowserWindow;
   private settingsWin: BrowserWindow | null = null;
   private settingsShown = false;
-  private pendingSettingsTab: SettingsTab | null = null;
   private dashWin: BrowserWindow | null = null;
   private dashReady = false;
   private dashResize: { edge: ResizeEdge; x: number; y: number; bounds: Electron.Rectangle } | null = null;
@@ -517,7 +516,6 @@ export class WindowManager {
       this.settingsWin.focus();
       return;
     }
-    this.pendingSettingsTab = tab ?? null;
     const w = new BrowserWindow({
       width: SETTINGS_WIDTH,
       height: 560,
@@ -534,13 +532,9 @@ export class WindowManager {
     this.settingsWin = w;
     this.settingsShown = false;
     this.guard(w.webContents);
-    this.deps.load(w, 'settings');
+    // 从仪表盘的「去设置里填单价」打开时，地址里带上 tab，界面一挂上就是模型价格页
+    this.deps.load(w, 'settings', tab ? { tab } : undefined);
     w.once('ready-to-show', () => setCorners(hwndOf(w), true));
-    // 从仪表盘的「去设置里填单价」打开时，直接切到模型价格页
-    w.webContents.once('did-finish-load', () => {
-      if (this.pendingSettingsTab) w.webContents.send(IPC.settingsTab, this.pendingSettingsTab);
-      this.pendingSettingsTab = null;
-    });
     // 界面报告高度后再显示；万一没报告，半秒后照样显示
     setTimeout(() => this.showSettings(), 500);
     w.on('closed', () => {

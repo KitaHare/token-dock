@@ -115,10 +115,10 @@ function queryCore<T extends CoreQueryResult>(query: CoreQuery): Promise<T> {
 
 // ---------- 窗口 ----------
 
-function load(win: BrowserWindow, view: ViewName): void {
+function load(win: BrowserWindow, view: ViewName, query: Record<string, string> = {}): void {
   const dev = process.env['ELECTRON_RENDERER_URL'];
-  if (dev) void win.loadURL(`${dev}?view=${view}`);
-  else void win.loadFile(join(__dirname, '../renderer/index.html'), { query: { view } });
+  if (dev) void win.loadURL(`${dev}?${new URLSearchParams({ view, ...query })}`);
+  else void win.loadFile(join(__dirname, '../renderer/index.html'), { query: { view, ...query } });
 }
 
 function applyAutostart(on: boolean): void {

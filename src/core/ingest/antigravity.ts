@@ -178,7 +178,8 @@ export class AntigravityIngest {
       }
     }
 
-    if (result.opened > 0 || result.skipped > 0) {
+    // 30 秒读一次：只在有新用量或有库打不开时记一行，免得日志里每天几千行「inserted=0」
+    if (result.inserted > 0 || result.skipped > 0) {
       try {
         this.options.log?.(`Antigravity: inserted=${result.inserted} opened=${result.opened} skipped=${result.skipped}`);
       } catch {

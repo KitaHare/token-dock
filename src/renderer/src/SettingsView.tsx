@@ -22,7 +22,8 @@ const ORIENTS: Array<{ value: Settings['orientation']; label: string }> = [
 export function SettingsView({ settings: initial, glass }: { settings: Settings; glass: GlassStatus }) {
   const [settings, setSettings] = useState(initial);
   const [glassValue, setGlassValue] = useState(initial.glassTransparency);
-  const [tab, setTab] = useState<SettingsTab>('general');
+  // 从仪表盘的「去设置里填单价」打开时，地址里带 tab=pricing，直接到模型价格页（不靠消息：界面挂上之前发的消息会丢）
+  const [tab, setTab] = useState<SettingsTab>(() => (new URLSearchParams(location.search).get('tab') === 'pricing' ? 'pricing' : 'general'));
   const [live, setLive] = useState('');
   const focusAfter = useRef<string | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);

@@ -1,0 +1,618 @@
+"""独立核对仪表盘（第 04 轮 PLAN.md「概览」「趋势分桶」「费用公式」「模型名配单价」；R-008、R-010、R-020）。
+不用 TokenDock 的代码：直接扫本机日志和 Antigravity 对话库，按 LiteLLM 的原始价格表自己算 token 和费用，
+再和真机核对导出的 dashboard-data.json（scripts/verify-glass.mjs 第 5 步，用临时数据目录从头导入）比。
+
+口径（按 PLAN.md 的文字自己写一遍，不照抄 TypeScript）：
+- Claude、Codex 的读法和去重同 verify-totals.py（复用它的逐行读取），另外记下模型和各项 token：
+  Claude：未缓存输入 = input_tokens，缓存写 = cache_creation 的 5 分钟 / 1 小时（没有细分时全算 5 分钟），缓存读，输出。
+  Codex：未缓存输入 = input_tokens − cached_input_tokens，缓存读 = cached_input_tokens，缓存写 = cache_write_input_tokens，输出；
+  模型取这一行之前最近的 turn_context.model，没有就是 unknown。
+- Gemini（Antigravity）：~/.gemini/antigravity/conversations/*.db 只读打开，steps 里 step_type = 15 的行：
+  metadata 的 1.1 是秒级时间，9 是用量（9.2 未缓存输入、9.5 缓存读、9.3 输出、9.1 模型编号）；
+  模型名从 gen_metadata.data 的 1.4.1（编号）→ 1.19（名字，要过白名单正则）配，配不上记 gemini-model-<编号>。只解这几个字段号。
+- 总 token = 未缓存输入 + 缓存写 + 缓存读 + 输出（推理已含在输出里，不另加）。
+- 单价：原名 → 按工具加 anthropic/、openai/、gemini/ → 依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试；配不上就没单价。
+  缺的单价：缓存读 → 输入；缓存写 → 输入；1 小时缓存写 → 缓存写。输入侧超过 *_above_<N>k_tokens 门槛的那次请求整次用阶梯价。
+- 天 = 本机时区的日历日；周一开头；K 线一根 = 一天（槽 = 小时）或一周（槽 = 天），开收 = 第一个、最后一个有用量的槽，高低 = 有用量的槽里最多、最少。
+- 导出时日志还在写：每项都在「概览生成前 3 分钟」和「导出时刻」两个截止点各算一次，TokenDock 的数要落在两者之间；已经过完的日子两者相等，必须一模一样。
+用法：python -I scripts/verify-dashboard.py --prices <LiteLLM 原始 JSON> [--data 导出文件] [--out 结果文件]；--self-test 只跑自测
+只读；不打印对话内容，只打印数字、日期和模型名。
+"""
+import argparse
+import datetime as dt
+import glob
+import importlib.util
+import json
+import os
+import re
+import sqlite3
+import sys
+import tempfile
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_spec = importlib.util.spec_from_file_location('verify_totals', os.path.join(HERE, 'verify-totals.py'))
+vt = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(vt)
+num, parse_ts, read_rows = vt.num, vt.parse_ts, vt.read_rows
+
+HOME = os.path.expanduser('~')
+TOOL_ID = {'claude': 'claude', 'codex': 'codex', 'antigravity': 'gemini'}
+PREFIX = {'claude': 'anthropic/', 'codex': 'openai/', 'antigravity': 'gemini/'}
+SUFFIXES = [r'-tiered-(?:low|medium|high)$', r'-(?:n|low|medium|high|minimal|thinking|preview|latest)$', r'-(?:\d{8}|\d{4}-\d{2}-\d{2})$']
+MODEL_NAME = re.compile(r'[A-Za-z0-9._:/-]{1,80}')
+LAG_MS = 180_000
+
+
+class Ev:
+    __slots__ = ('tool', 'model', 'ts', 'unc', 'w5', 'w1', 'rd', 'out')
+
+    def __init__(self, tool, model, ts, unc, w5, w1, rd, out):
+        self.tool, self.model, self.ts, self.unc, self.w5, self.w1, self.rd, self.out = tool, model, ts, unc, w5, w1, rd, out
+
+    @property
+    def tokens(self):
+        return self.unc + self.w5 + self.w1 + self.rd + self.out
+
+    @property
+    def input_side(self):
+        return self.unc + self.w5 + self.w1 + self.rd
+
+
+# ---------- 读日志 ----------
+
+def claude_events(root, cutoff):
+    best = {}
+    main_files = [(p, None) for p in glob.glob(os.path.join(root, 'projects', '*', '*.jsonl'))]
+    agent_files = [(p, os.path.basename(os.path.dirname(os.path.dirname(p))))
+                   for p in glob.glob(os.path.join(root, 'projects', '*', '*', 'subagents', '*.jsonl'))]
+    for path, folder_session in main_files + agent_files:
+        for o in read_rows(path, ('"assistant"',)):
+            m = o.get('message')
+            if o.get('type') != 'assistant' or not isinstance(m, dict):
+                continue
+            u, model = m.get('usage'), m.get('model')
+            if not isinstance(u, dict) or not m.get('id') or not isinstance(model, str) or not model or model == '<synthetic>':
+                continue
+            ts = parse_ts(o.get('timestamp'))
+            if ts is None or ts >= cutoff or not (o.get('sessionId') or folder_session):
+                continue
+            cc = u.get('cache_creation')
+            w5, w1 = (num(cc.get('ephemeral_5m_input_tokens')), num(cc.get('ephemeral_1h_input_tokens'))) if isinstance(cc, dict) else (num(u.get('cache_creation_input_tokens')), 0)
+            parts = [num(u.get('input_tokens')), w5, w1, num(u.get('cache_read_input_tokens')), num(u.get('output_tokens'))]
+            key = (m['id'], o.get('requestId') or '')
+            prev = best.get(key)
+            if prev is None:
+                best[key] = [ts, model, *parts]
+            else:
+                prev[0] = min(prev[0], ts)
+                for i, v in enumerate(parts):
+                    prev[2 + i] = max(prev[2 + i], v)
+    return [Ev('claude', e[1], e[0], *e[2:]) for e in best.values()]
+
+
+def codex_usage(model, ts, u):
+    inp, cached = num(u.get('input_tokens')), num(u.get('cached_input_tokens'))
+    return Ev('codex', model or 'unknown', ts, max(0, inp - cached), num(u.get('cache_write_input_tokens')), 0, cached, num(u.get('output_tokens')))
+
+
+def codex_events(root, cutoff):
+    files = glob.glob(os.path.join(root, 'sessions', '*', '*', '*', 'rollout-*.jsonl')) + glob.glob(os.path.join(root, 'archived_sessions', 'rollout-*.jsonl'))
+    markers = ('"session_meta"', '"token_usage_record"', '"token_count"', '"turn_context"')
+    by_name = {}
+    for path in sorted(files):
+        by_name.setdefault(os.path.basename(path), []).append(path)
+
+    def has_records(path):
+        with open(path, encoding='utf-8', errors='replace') as f:
+            return any('"token_usage_record"' in line for line in f)
+
+    records, fallback = {}, {}
+    for name, paths in by_name.items():
+        use_records = any(has_records(p) for p in paths)
+        for path in paths:
+            thread = parent = baseline = last = model = None
+            first = True
+            for o in read_rows(path, markers):
+                kind, p = o.get('type'), o.get('payload')
+                if not isinstance(p, dict):
+                    continue
+                if kind == 'session_meta':
+                    thread, parent = p.get('id'), p.get('parent_thread_id')
+                    continue
+                if kind == 'turn_context':
+                    if isinstance(p.get('model'), str) and p['model']:
+                        model = p['model']
+                    continue
+                ts = parse_ts(o.get('timestamp'))
+                if use_records:
+                    u, rid = p.get('usage'), p.get('response_id')
+                    if kind != 'token_usage_record' or not isinstance(u, dict) or not rid or ts is None or ts >= cutoff:
+                        continue
+                    if not (thread or p.get('thread_id') or p.get('session_id')):
+                        continue
+                    records.setdefault(rid, codex_usage(model, ts, u))
+                    continue
+                if kind != 'event_msg' or p.get('type') != 'token_count' or not thread:
+                    continue
+                info = p.get('info') or {}
+                tot = (info.get('total_token_usage') or {}).get('total_tokens')
+                if not isinstance(tot, int) or tot == last or tot == baseline:
+                    continue
+                if parent and first:
+                    first, baseline = False, tot
+                    continue
+                first, last = False, tot
+                lu = info.get('last_token_usage')
+                if ts is None or not isinstance(lu, dict) or ts >= cutoff:
+                    continue
+                fallback.setdefault((thread, tot), codex_usage(model, ts, lu))
+    return list(records.values()) + list(fallback.values())
+
+
+def varint(b, i):
+    x = shift = 0
+    while True:
+        c = b[i]
+        i += 1
+        x |= (c & 0x7F) << shift
+        if c < 0x80:
+            return x, i
+        shift += 7
+        if shift > 63:
+            raise ValueError('varint 太长')
+
+
+def wire(b, varints=(), blobs=()):
+    """只取白名单字段号；同号出现多次按 protobuf 的规矩取最后一个。其他字节块按长度跳过，不转成文字。"""
+    vs, bs, i = {}, {}, 0
+    b = bytes(b)
+    while i < len(b):
+        key, i = varint(b, i)
+        field, wt = key >> 3, key & 7
+        if wt == 0:
+            v, i = varint(b, i)
+            if field in varints:
+                vs[field] = v
+        elif wt == 1:
+            i += 8
+        elif wt == 2:
+            n, i = varint(b, i)
+            if field in blobs:
+                bs[field] = b[i:i + n]
+            i += n
+        elif wt == 5:
+            i += 4
+        else:
+            raise ValueError('不认识的 wire type')
+        if i > len(b):
+            raise ValueError('越界')
+    return vs, bs
+
+
+def antigravity_events(folder, cutoff):
+    events = []
+    for path in sorted(glob.glob(os.path.join(folder, '*.db'))):
+        con = sqlite3.connect('file:' + urllib.request.pathname2url(path) + '?mode=ro', uri=True)
+        try:
+            con.execute('PRAGMA busy_timeout = 2000')
+            names = {}
+            for (data,) in con.execute('SELECT data FROM gen_metadata'):
+                if data is None:
+                    continue
+                try:
+                    gen = wire(data, blobs=(1,))[1].get(1)
+                    if gen is None:
+                        continue
+                    g = wire(gen, blobs=(4, 19))[1]
+                    mid = wire(g[4], varints=(1,))[0].get(1) if 4 in g else None
+                    name = g[19].decode('ascii') if 19 in g else None
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if mid is not None and name and MODEL_NAME.fullmatch(name):
+                    names[mid] = name
+            for (meta,) in con.execute('SELECT metadata FROM steps WHERE step_type = 15'):
+                if meta is None:
+                    continue
+                try:
+                    mb = wire(meta, blobs=(1, 9))[1]
+                    if 1 not in mb or 9 not in mb:
+                        continue
+                    sec = wire(mb[1], varints=(1,))[0].get(1)
+                    u = wire(mb[9], varints=(1, 2, 3, 5))[0]
+                except ValueError:
+                    continue
+                if sec is None or 2 not in u or sec * 1000 >= cutoff:
+                    continue
+                mid = u.get(1, 0)
+                events.append(Ev('antigravity', names.get(mid, f'gemini-model-{mid}'), sec * 1000, u[2], 0, 0, u.get(5, 0), u.get(3, 0)))
+        finally:
+            con.close()
+    return events
+
+
+# ---------- 单价 ----------
+
+def isnum(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+class Prices:
+    def __init__(self, raw):
+        self.cat = {k: v for k, v in raw.items() if k != 'sample_spec' and isinstance(v, dict)
+                    and isnum(v.get('input_cost_per_token')) and isnum(v.get('output_cost_per_token'))}
+        self._key = {}
+
+    def key(self, tool, model):
+        if (tool, model) not in self._key:
+            def match(n):
+                return n if n in self.cat else (PREFIX[tool] + n if PREFIX[tool] + n in self.cat else None)
+            name, found = model, match(model)
+            for suffix in SUFFIXES:
+                if found:
+                    break
+                short = re.sub(suffix, '', name)
+                if short != name:
+                    name, found = short, match(short)
+            self._key[(tool, model)] = found
+        return self._key[(tool, model)]
+
+    def tier(self, tool, model):
+        """(门槛, 'N') 或 None：取最小的 input_cost_per_token_above_<N>k_tokens，且同档要有输出价。"""
+        k = self.key(tool, model)
+        if k is None:
+            return None
+        e = self.cat[k]
+        tiers = sorted(int(m.group(1)) for f, v in e.items() if isnum(v) for m in [re.fullmatch(r'input_cost_per_token_above_(\d+)k_tokens', f)] if m)
+        for n in tiers[:1]:
+            if isnum(e.get(f'output_cost_per_token_above_{n}k_tokens')):
+                return n * 1000, str(n)
+        return None
+
+    def rates(self, tool, model, long):
+        """(输入, 输出, 缓存读, 缓存写, 1 小时缓存写)，每 token 美元；没单价返回 None。"""
+        k = self.key(tool, model)
+        if k is None:
+            return None
+        e = self.cat[k]
+        g = lambda f: e[f] if isnum(e.get(f)) else None
+        t = self.tier(tool, model) if long else None
+        if t:
+            s = f'_above_{t[1]}k_tokens'
+            inp, out, rd, w, w1 = g('input_cost_per_token' + s), g('output_cost_per_token' + s), g('cache_read_input_token_cost' + s), g('cache_creation_input_token_cost' + s), None
+        else:
+            inp, out, rd, w, w1 = e['input_cost_per_token'], e['output_cost_per_token'], g('cache_read_input_token_cost'), g('cache_creation_input_token_cost'), g('cache_creation_input_token_cost_above_1hr')
+        rd = inp if rd is None else rd
+        w = inp if w is None else w
+        w1 = w if w1 is None else w1
+        return inp, out, rd, w, w1
+
+    def is_long(self, ev):
+        t = self.tier(ev.tool, ev.model)
+        return t is not None and ev.input_side > t[0]
+
+    def cost(self, ev):
+        r = self.rates(ev.tool, ev.model, self.is_long(ev))
+        if r is None:
+            return None
+        inp, out, rd, w, w1 = r
+        return ev.unc * inp + ev.w5 * w + ev.w1 * w1 + ev.rd * rd + ev.out * out
+
+
+# ---------- 汇总 ----------
+
+def local(ts):
+    return dt.datetime.fromtimestamp(ts / 1000)
+
+
+def monday(d):
+    return d - dt.timedelta(days=d.weekday())
+
+
+class Tot:
+    __slots__ = ('tokens', 'usd', 'unpriced', 'events')
+
+    def __init__(self):
+        self.tokens, self.usd, self.unpriced, self.events = 0, None, set(), 0
+
+    def add(self, ev, c):
+        self.tokens += ev.tokens
+        self.events += 1
+        if ev.tokens == 0:
+            return
+        if c is None:
+            self.unpriced.add(ev.model)
+        else:
+            self.usd = (self.usd or 0.0) + c
+
+    @property
+    def cost(self):
+        return 0 if self.tokens == 0 else self.usd
+
+
+def group(events, costs, keyfn):
+    out = {}
+    for ev, c in zip(events, costs):
+        k = keyfn(ev)
+        if k is None:
+            continue
+        out.setdefault(k, Tot()).add(ev, c)
+    return out
+
+
+def overview(events, costs, today):
+    total = group(events, costs, lambda e: 0).get(0, Tot())
+    days = group(events, costs, lambda e: local(e.ts).date())
+    active = sorted(d for d, t in days.items() if t.tokens > 0)
+    peak = max(active, key=lambda d: (days[d].tokens, -d.toordinal())) if active else None
+    streak, d = 0, today if days.get(today, Tot()).tokens > 0 else today - dt.timedelta(days=1)
+    while days.get(d, Tot()).tokens > 0:
+        streak, d = streak + 1, d - dt.timedelta(days=1)
+    ts = sorted(e.ts for e in events)
+    active_ms = sum(b - a for a, b in zip(ts, ts[1:]) if b - a <= 300_000)
+    models = group(events, costs, lambda e: e.model)
+    top = max(models.items(), key=lambda kv: kv[1].tokens)[0] if models else None
+    heat_start = monday(today) - dt.timedelta(weeks=52)
+    heat = [(heat_start + dt.timedelta(days=i)) for i in range((today - heat_start).days + 1)]
+    return {
+        'totalTokens': total.tokens, 'totalCost': total.cost, 'unpriced': sorted(total.unpriced), 'messages': total.events,
+        'activeDays': len(active), 'peakDay': (peak.isoformat(), days[peak].tokens) if peak else None, 'currentStreakDays': streak,
+        'activeMinutes': active_ms // 60_000, 'topModel': top,
+        'heatmap': {d.isoformat(): (days.get(d, Tot()).tokens, days.get(d, Tot()).cost) for d in heat},
+        'byTool': group(events, costs, lambda e: TOOL_ID[e.tool]), 'byModel': models,
+    }
+
+
+def trend(events, costs, group_by, chart, rng, today, first_day):
+    weekly = rng in ('1y', 'all') or (chart == 'kline' and rng == '90d')
+    if rng in ('7d', '30d', '90d'):
+        start = today - dt.timedelta(days=int(rng[:-1]) - 1)
+    elif rng == '1y':
+        start = monday(today) - dt.timedelta(weeks=52)
+    else:
+        start = monday(first_day)
+    bucket_of = (lambda d: monday(d)) if weekly else (lambda d: d)
+    slot_of = (lambda t: t.date()) if weekly else (lambda t: t.replace(minute=0, second=0, microsecond=0))
+    series_of = (lambda e: TOOL_ID[e.tool]) if group_by == 'tool' else (lambda e: e.model)
+    sel = [(e, c) for e, c in zip(events, costs) if start <= local(e.ts).date() <= today]
+    evs, cs = [e for e, _ in sel], [c for _, c in sel]
+    buckets = group(evs, cs, lambda e: bucket_of(local(e.ts).date()))
+    per_series = group(evs, cs, lambda e: (bucket_of(local(e.ts).date()), series_of(e)))
+    slots = group(evs, cs, lambda e: (bucket_of(local(e.ts).date()), slot_of(local(e.ts))))
+    out = {'series': group(evs, cs, series_of), 'buckets': {}}
+    b = bucket_of(start)
+    while b <= today:
+        t = buckets.get(b, Tot())
+        row = {'totalTokens': t.tokens, 'costUsd': t.cost,
+               'bySeries': {s: v.tokens for (bb, s), v in per_series.items() if bb == b and v.tokens > 0}}
+        active = [v.tokens for (bb, _), v in sorted(slots.items()) if bb == b and v.tokens > 0]
+        row.update({'open': active[0] if active else 0, 'close': active[-1] if active else 0,
+                    'high': max(active, default=0), 'low': min(active, default=0), 'activeSlots': len(active)})
+        out['buckets'][b.isoformat()] = row
+        b += dt.timedelta(weeks=1) if weekly else dt.timedelta(days=1)
+    return out
+
+
+# ---------- 比较 ----------
+
+results = []
+
+
+def check(name, ok, detail=None):
+    results.append({'name': name, 'pass': bool(ok), 'detail': detail})
+    print(('通过    ' if ok else '不通过  ') + name + ('' if ok or detail is None else '  ' + json.dumps(detail, ensure_ascii=False, default=str)[:600]))
+
+
+def within(app, lo, hi):
+    """TokenDock 的数要落在两个截止点算出的数之间（整数严格；金额允许 1e-9 的相对误差）。"""
+    vals = [v for v in (lo, hi) if v is not None]
+    if app is None or not vals:
+        return app is None and (lo is None or hi is None)
+    a, b = min(vals), max(vals)
+    tol = 1e-9 * max(1.0, abs(b)) if any(isinstance(v, float) for v in (app, a, b)) else 0
+    return a - tol <= app <= b + tol
+
+
+def compare_tots(label, app_items, lo, hi):
+    bad = []
+    ids = {i['id'] for i in app_items}
+    want = {k for k, t in hi.items() if t.tokens > 0}
+    if ids != want:
+        bad.append({'多出': sorted(ids - want), '缺少': sorted(want - ids)})
+    for item in app_items:
+        L, H = lo.get(item['id'], Tot()), hi.get(item['id'], Tot())
+        if not within(item['tokens'], L.tokens, H.tokens) or not within(item['costUsd'], L.cost, H.cost) or set(item['unpricedModels']) not in (L.unpriced, H.unpriced):
+            bad.append({'id': item['id'], 'TokenDock': [item['tokens'], item['costUsd'], item['unpricedModels']], '核对': [[L.tokens, L.cost], [H.tokens, H.cost], sorted(H.unpriced)]})
+    check(label, not bad, bad[:5] or {'条数': len(app_items)})
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--prices', required=True)
+    ap.add_argument('--data', default=os.path.join(HERE, '..', '..', 'evidence', 'build-2', 'dashboard-data.json'))
+    ap.add_argument('--out', default=os.path.join(HERE, '..', '..', 'evidence', 'build-2', 'verify-dashboard.json'))
+    args = ap.parse_args()
+    sys.stdout.reconfigure(encoding='utf-8')
+    with open(args.data, encoding='utf-8') as f:
+        data = json.load(f)
+    with open(args.prices, encoding='utf-8') as f:
+        prices = Prices(json.load(f))
+    ov_app = data['overview']
+    gen = int(dt.datetime.fromisoformat(ov_app['generatedAt'].replace('Z', '+00:00')).timestamp() * 1000)
+    hi_cut, lo_cut = data['exportedAt'], gen - LAG_MS
+
+    claude_root = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(HOME, '.claude')
+    codex_root = os.environ.get('CODEX_HOME') or os.path.join(HOME, '.codex')
+    events = claude_events(claude_root, hi_cut) + codex_events(codex_root, hi_cut) + antigravity_events(os.path.join(HOME, '.gemini', 'antigravity', 'conversations'), hi_cut)
+    costs = [prices.cost(e) for e in events]
+    lo_sel = [(e, c) for e, c in zip(events, costs) if e.ts < lo_cut]
+    lo_ev, lo_cs = [e for e, _ in lo_sel], [c for _, c in lo_sel]
+    print(f'读到 {len(events)} 次用量（Claude {sum(e.tool == "claude" for e in events)}、GPT {sum(e.tool == "codex" for e in events)}、Gemini {sum(e.tool == "antigravity" for e in events)}）')
+
+    # 1) 价格页：每个用过的模型配到的条目和单价
+    bad = []
+    for row in data['pricing']['rows']:
+        tool = 'antigravity' if row['tool'] == 'gemini' else row['tool']
+        k = prices.key(tool, row['model'])
+        r = prices.rates(tool, row['model'], False)
+        t = prices.tier(tool, row['model'])
+        ok = k == row['matchedKey'] and (row['source'] == 'missing') == (k is None)
+        if ok and r:
+            p = row['per1M']
+            ok = all(abs(a - b * 1e6) < 1e-9 for a, b in [(p['input'], r[0]), (p['output'], r[1])])
+            ok = ok and (row['longContext'] or {}).get('threshold') == (t[0] if t else None)
+        if not ok:
+            bad.append({'model': row['model'], 'TokenDock': row['matchedKey'], '核对': k})
+    check('价格页：每个用过的模型配到的价格表条目、单价、长上下文门槛和原始价格表一致', not bad, bad or {'模型数': len(data['pricing']['rows'])})
+
+    # 2) 概览
+    today = local(gen).date()
+    L, H = overview(lo_ev, lo_cs, today), overview(events, costs, today)
+    check('概览 · 总 token', within(ov_app['totalTokens'], L['totalTokens'], H['totalTokens']), [ov_app['totalTokens'], L['totalTokens'], H['totalTokens']])
+    check('概览 · 总费用和没单价的模型', within(ov_app['totalCost']['usd'], L['totalCost'], H['totalCost']) and ov_app['totalCost']['unpricedModels'] == H['unpriced'],
+          [ov_app['totalCost'], L['totalCost'], H['totalCost'], H['unpriced']])
+    for k in ('messages', 'activeDays', 'currentStreakDays'):
+        check(f'概览 · {k}', within(ov_app[k], L[k], H[k]), [ov_app[k], L[k], H[k]])
+    check('概览 · 活跃时长（分钟，允许差 1）', min(L['activeMinutes'], H['activeMinutes']) - 1 <= ov_app['activeMinutes'] <= max(L['activeMinutes'], H['activeMinutes']) + 1, [ov_app['activeMinutes'], L['activeMinutes'], H['activeMinutes']])
+    peak = ov_app['peakDay']
+    check('概览 · 峰值日', peak and [peak['date'], peak['tokens']] == list(H['peakDay']), [peak, H['peakDay']])
+    check('概览 · 最常用模型', ov_app['topModel']['model'] == H['topModel'], [ov_app['topModel'], H['topModel']])
+    heat_bad = [h for h in ov_app['heatmap'] if h['date'] not in H['heatmap']
+                or not within(h['tokens'], L['heatmap'][h['date']][0], H['heatmap'][h['date']][0])
+                or not within(h['costUsd'], L['heatmap'][h['date']][1], H['heatmap'][h['date']][1])]
+    check('概览 · 热力图每一天的 token 和费用（过完的日子一模一样）', not heat_bad and len(ov_app['heatmap']) == len(H['heatmap']), {'天数': [len(ov_app['heatmap']), len(H['heatmap'])], '对不上': heat_bad[:5]})
+    compare_tots('概览 · 按工具（token、费用、没单价的模型）', ov_app['byTool'], L['byTool'], H['byTool'])
+    compare_tots('概览 · 按模型（token、费用、没单价的模型）', ov_app['byModel'], L['byModel'], H['byModel'])
+
+    # 3) 趋势
+    first_day = local(min(e.ts for e in events)).date()
+    t_today = local(hi_cut).date()
+    for key, t_app in data['trends'].items():
+        q = t_app['query']
+        TL = trend(lo_ev, lo_cs, q['groupBy'], q['chart'], q['range'], t_today, first_day)
+        TH = trend(events, costs, q['groupBy'], q['chart'], q['range'], t_today, first_day)
+        compare_tots(f'趋势 {key} · 图例（每组 token、费用）', t_app['series'], TL['series'], TH['series'])
+        rows = t_app['bars'] if q['chart'] == 'bars' else t_app['kline']
+        fields = ['totalTokens', 'costUsd'] + (['open', 'high', 'low', 'close', 'activeSlots'] if q['chart'] == 'kline' else [])
+        bad = []
+        if [r['start'] for r in rows] != list(TH['buckets']):
+            bad.append({'TokenDock 的分桶': [rows[0]['start'], rows[-1]['start'], len(rows)], '核对': [next(iter(TH['buckets'])), list(TH['buckets'])[-1], len(TH['buckets'])]})
+        for r in rows:
+            l, h = TL['buckets'].get(r['start']), TH['buckets'].get(r['start'])
+            if h is None:
+                continue
+            wrong = [f for f in fields if not within(r[f], l[f], h[f])]
+            if q['chart'] == 'bars':
+                ser = set(r['bySeries']) | set(h['bySeries'])
+                if any(not within(r['bySeries'].get(s, 0), l['bySeries'].get(s, 0), h['bySeries'].get(s, 0)) for s in ser):
+                    wrong.append('bySeries')
+            if wrong:
+                bad.append({'start': r['start'], '字段': wrong, 'TokenDock': {f: r[f] for f in fields}, '核对': {f: h[f] for f in fields}})
+        check(f'趋势 {key} · 每根{"柱子" if q["chart"] == "bars" else " K 线"}（{"、".join(fields)}）', not bad, bad[:4] or {'根数': len(rows)})
+
+    # 4) 手算三个模型：先按「过没过门槛」分组求和，再乘单价（和上面逐次相乘是两条路）
+    hand = []
+    for tool, model in (('claude', 'claude-opus-5-5'), ('codex', 'gpt-6.2-sol'), ('antigravity', 'gemini-3.8-flash-n')):
+        app_item = next((i for i in ov_app['byModel'] if i['id'] == model), None)
+        sums = {}
+        for e in events:
+            if e.tool == tool and e.model == model:
+                s = sums.setdefault(prices.is_long(e), [0, 0, 0, 0, 0])
+                for i, v in enumerate((e.unc, e.w5, e.w1, e.rd, e.out)):
+                    s[i] += v
+        usd = 0.0
+        parts = []
+        for long, s in sorted(sums.items()):
+            r = prices.rates(tool, model, long)
+            inp, out, rd, w, w1 = r
+            usd += s[0] * inp + s[1] * w + s[2] * w1 + s[3] * rd + s[4] * out
+            parts.append({'过门槛': long, '未缓存输入': s[0], '缓存写5分钟': s[1], '缓存写1小时': s[2], '缓存读': s[3], '输出': s[4],
+                          '单价/百万（输入、输出、缓存读、缓存写、1小时写）': [round(x * 1e6, 4) for x in r]})
+        lo_usd = sum(c for e, c in zip(lo_ev, lo_cs) if e.tool == tool and e.model == model and c is not None)
+        hand.append({'模型': model, '配到': prices.key(tool, model), '分组': parts, '手算费用': round(usd, 6), 'TokenDock': app_item and app_item['costUsd']})
+        check(f'手算 {model} 的费用', app_item is not None and within(app_item['costUsd'], lo_usd, usd), hand[-1])
+
+    passed = sum(r['pass'] for r in results)
+    with open(args.out, 'w', encoding='utf-8') as f:
+        json.dump({'ranAt': dt.datetime.now().isoformat(timespec='seconds'), 'data': os.path.basename(args.data), 'events': len(events),
+                   'pass': passed, 'total': len(results), 'results': results, 'hand': hand}, f, ensure_ascii=False, indent=1, default=str)
+    print(f'\n{passed}/{len(results)} 通过')
+    sys.exit(0 if passed == len(results) else 1)
+
+
+# ---------- 自测（不碰真实数据） ----------
+
+def self_test():
+    sys.stdout.reconfigure(encoding='utf-8')
+    failures = []
+
+    def expect(name, got, want):
+        if got != want:
+            failures.append(f'{name}：算出 {got}，应为 {want}')
+
+    def vint(n):
+        out = bytearray()
+        while True:
+            b = n & 0x7F
+            n >>= 7
+            out.append(b | (0x80 if n else 0))
+            if not n:
+                return bytes(out)
+
+    field = lambda f, v: vint(f << 3) + vint(v)
+    blob = lambda f, b: vint(f << 3 | 2) + vint(len(b)) + b
+    usage = field(1, 1318) + field(2, 1000) + field(3, 300) + field(5, 4000) + field(9, 100) + field(10, 200)
+    meta = blob(1, field(1, 1795600000) + field(2, 5)) + blob(4, b'\x01\x02') + field(7, 15) + blob(9, usage)
+    gen = blob(1, blob(4, field(1, 1318)) + blob(19, b'gemini-3.8-flash-n') + blob(20, b'skip me'))
+    with tempfile.TemporaryDirectory() as tmp:
+        con = sqlite3.connect(os.path.join(tmp, 'c1.db'))
+        con.execute('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)')
+        con.execute('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER)')
+        con.executemany('INSERT INTO steps (step_type, metadata) VALUES (?, ?)', [(15, meta), (15, blob(1, field(1, 1795600100))), (3, meta)])
+        con.execute('INSERT INTO gen_metadata (data, size) VALUES (?, 0)', (gen,))
+        con.commit()
+        con.close()
+        evs = antigravity_events(tmp, 10 ** 15)
+    expect('Antigravity：只算带用量的 step 15', len(evs), 1)
+    e = evs[0]
+    expect('Antigravity：字段（时间、模型、未缓存、缓存读、输出）', (e.ts, e.model, e.unc, e.rd, e.out), (1795600000000, 'gemini-3.8-flash-n', 1000, 4000, 300))
+    expect('Antigravity：总 token = 2 + 5 + 3', e.tokens, 5300)
+
+    raw = {
+        'claude-x': {'input_cost_per_token': 4e-6, 'output_cost_per_token': 2e-5, 'cache_read_input_token_cost': 2e-7, 'cache_creation_input_token_cost': 5e-6, 'cache_creation_input_token_cost_above_1hr': 8e-6},
+        'gpt-x': {'input_cost_per_token': 2e-6, 'output_cost_per_token': 1e-5, 'cache_read_input_token_cost': 1e-7,
+                  'input_cost_per_token_above_272k_tokens': 4e-6, 'output_cost_per_token_above_272k_tokens': 1.5e-5},
+        'gemini/gemini-y': {'input_cost_per_token': 1e-6, 'output_cost_per_token': 4e-6},
+        'sample_spec': {'input_cost_per_token': 1, 'output_cost_per_token': 1},
+    }
+    p = Prices(raw)
+    expect('配单价：加前缀、去后缀', [p.key('antigravity', 'gemini-y-tiered-high'), p.key('codex', 'gpt-x-2026-01-01'), p.key('codex', 'gpt-z')], ['gemini/gemini-y', 'gpt-x', None])
+    c = p.cost(Ev('claude', 'claude-x', 0, 1000, 100, 10, 10000, 50))
+    expect('Claude 费用（1 小时写有单价）', round(c, 12), round(1000 * 4e-6 + 100 * 5e-6 + 10 * 8e-6 + 10000 * 2e-7 + 50 * 2e-5, 12))
+    short = p.cost(Ev('codex', 'gpt-x', 0, 200_000, 0, 0, 72_000, 10))
+    long = p.cost(Ev('codex', 'gpt-x', 0, 200_000, 0, 0, 72_001, 10))
+    expect('GPT 门槛以下用基础价（缓存写缺 → 输入价）', round(short, 12), round(200_000 * 2e-6 + 72_000 * 1e-7 + 10 * 1e-5, 12))
+    expect('GPT 超过 272K 整次用阶梯价（阶梯缺缓存读 → 阶梯输入价）', round(long, 12), round(200_000 * 4e-6 + 72_001 * 4e-6 + 10 * 1.5e-5, 12))
+
+    t0 = int(dt.datetime(2026, 11, 23, 9, 0).timestamp() * 1000)
+    hour = 3_600_000
+    evs = [Ev('claude', 'claude-x', t0, 10, 0, 0, 0, 0), Ev('claude', 'claude-x', t0 + hour, 30, 0, 0, 0, 0), Ev('codex', 'gpt-z', t0 + hour + 60_000, 5, 0, 0, 0, 0),
+           Ev('claude', 'claude-x', t0 + 3 * hour, 20, 0, 0, 0, 0), Ev('claude', 'claude-x', t0 + 2 * 24 * hour, 7, 0, 0, 0, 0)]
+    cs = [p.cost(x) for x in evs]
+    tr = trend(evs, cs, 'tool', 'kline', '7d', dt.date(2026, 11, 25), dt.date(2026, 11, 23))
+    expect('K 线：开高低收取有用量的小时（10、35、20），低是 10', {k: tr['buckets']['2026-11-23'][k] for k in ('open', 'high', 'low', 'close', 'activeSlots')},
+           {'open': 10, 'high': 35, 'low': 10, 'close': 20, 'activeSlots': 3})
+    expect('K 线：一部分没单价时只加有单价的', round(tr['buckets']['2026-11-23']['costUsd'], 12), round(60 * 4e-6, 12))
+    ov = overview(evs, cs, dt.date(2026, 11, 26))
+    expect('概览：没单价的模型名单、连续天数（今天没用量从昨天数起）', (ov['unpriced'], ov['currentStreakDays'], ov['activeDays']), (['gpt-z'], 1, 2))
+    if failures:
+        print('自测没通过：\n' + '\n'.join(failures))
+        sys.exit(1)
+    print('自测通过：protobuf 白名单字段、Antigravity 跳过没带用量的行、配单价的前缀和后缀、缺单价的补法、长上下文阶梯、K 线开高低收、没单价的合计')
+
+
+if __name__ == '__main__':
+    if '--self-test' in sys.argv:
+        self_test()
+    else:
+        main()

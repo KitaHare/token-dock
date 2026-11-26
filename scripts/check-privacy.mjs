@@ -42,7 +42,8 @@ for (const path of files(join(appDir, 'out', 'renderer'), ['.js', '.css', '.html
 // 3) 运行数据
 if (process.argv.includes('--runtime')) {
   const dataDir = process.env.TOKENDOCK_DATA_DIR || join(homedir(), '.token-dock');
-  for (const name of ['app.log', 'app.log.1', 'settings.json']) {
+  // 第二期多了价格表缓存（只该有模型名和单价）
+  for (const name of ['app.log', 'app.log.1', 'settings.json', 'pricing-cache.json']) {
     const path = join(dataDir, name);
     if (existsSync(path)) scanText(path, readFileSync(path, 'utf8'), { fields: true });
   }
@@ -62,7 +63,7 @@ if (process.argv.includes('--runtime')) {
       }
     }
     conn.close();
-    console.log(`运行数据：扫了日志、设置和数据库 ${rows} 行（${statSync(db).size} 字节）`);
+    console.log(`运行数据：扫了日志、设置、价格表缓存和数据库 ${rows} 行（${statSync(db).size} 字节）`);
   }
 }
 

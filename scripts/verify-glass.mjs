@@ -107,7 +107,7 @@ const hwndOf = (w) => Number(w.getNativeWindowHandle().readBigUInt64LE(0));
 function windowsAboveBackdrop(region) {
   const sf = screen.getPrimaryDisplay().scaleFactor;
   const r = { left: region.x * sf, top: region.y * sf, right: (region.x + region.width) * sf, bottom: (region.y + region.height) * sf };
-  const ours = new Set([dockWin(), cardWin(), edgeWin(), viewWin('settings')].filter(Boolean).map(hwndOf));
+  const ours = new Set([dockWin(), cardWin(), edgeWin(), viewWin('settings'), viewWin('dashboard')].filter(Boolean).map(hwndOf));
   const target = hwndOf(backdrop);
   let count = 0;
   for (let h = Number(GetTopWindow(0)); h && h !== target; h = Number(GetWindow(h, 2 /* GW_HWNDNEXT */))) {
@@ -127,7 +127,7 @@ function windowsAboveBackdrop(region) {
 async function shoot(region) {
   // 背景提到最前（压住用户自己的置顶小窗），再把小条、悬停卡提到背景前面
   backdrop.moveTop();
-  for (const w of [dockWin(), edgeWin(), cardWin()]) if (w?.isVisible()) w.moveTop();
+  for (const w of [dockWin(), edgeWin(), cardWin(), viewWin('dashboard')]) if (w?.isVisible()) w.moveTop();
   await sleep(400);
   const above = windowsAboveBackdrop(region);
   const shot = await captureScreen(region);
@@ -209,6 +209,28 @@ function fixedSnapshot(now) {
       { ...base, id: 'deepseek', displayName: 'DeepSeek', plan: null, balance: { amount: 12345.67, currency: 'CNY', isLow: false, granted: 0, toppedUp: 12345.67 }, status: 'error', issue: 'network', notice: { title: '这次没查到 DeepSeek 余额', text: '显示的是上次查到的余额。', badge: '这次没查到，悬停看详情' }, today: { tokens: null, costUsd: null }, month: { tokens: null, costUsd: null } },
     ],
   };
+}
+
+// ---------- 固定数据：第二期（费用、reset、运行中会话） ----------
+function phase2Snapshot(now) {
+  const s = fixedSnapshot(now);
+  const iso = (ms) => new Date(ms).toISOString();
+  s.todayCostUsd = 1234.56;
+  s.geminiIncluded = true;
+  const sess = (t, sub, models, ctx) => ({ sessionId: `s-${t ?? 'x'}`, title: t, startedAt: iso(now - 3600e3), modelsCount: models, primaryModel: 'gpt-6.2-sol', subagents: sub, lastActiveAt: iso(now - 20e3), isRunning: true, totalTokens: 31_500_000, contextPercent: ctx });
+  for (const p of s.providers) {
+    p.resets = null;
+    if (p.id === 'codex' || p.id === 'claude') {
+      p.status = 'live'; p.issue = null; p.notice = null;
+      p.today = { tokens: 140_400_000, costUsd: 67.38 }; p.month = { tokens: 3_080_000_000, costUsd: 401.95 };
+    }
+    if (p.id === 'codex') {
+      p.resets = { count: 2, expiresAt: [iso(now + (5 * 24 + 18) * 3600e3 + 120e3), iso(now + (16 * 24 + 17) * 3600e3 + 120e3)], seenAt: iso(now) };
+      p.sessions = [sess('修复小条自动隐藏的边角问题', 2, 2, 71), sess(null, 0, 1, 9)];
+      p.activeSessions = 7;
+    }
+  }
+  return s;
 }
 
 // ---------- 主流程 ----------
@@ -495,6 +517,9 @@ async function run() {
   const restored = screen.getPrimaryDisplay();
   check('换回「一直在最上面」后工作区还给系统', restored.workArea.width === wa.width, { before: wa, after: restored.workArea });
 
+  // ================= 第二期（第 04、05 轮）：费用、reset、会话、仪表盘、模型价格 =================
+  await phase2(hook, wa, rightRegion);
+
   // 防误截自检：故意在背景中间放一个别的窗口（带字的白底小窗、一块纯色小窗），核对必须判「不通过」（审查第 2 轮第 7 条）
   for (const kind of ['doc', 'flat', 'strip']) {
     await showBackdrop('wall', rightRegion);
@@ -520,6 +545,143 @@ async function run() {
   }
 
   finish();
+}
+
+async function phase2(hook, wa, rightRegion) {
+  // 1) 等后台把真实日志导完（数据目录是临时的，从头导；Antigravity 30 秒读一次）
+  const done = await waitFor(() => hook.wm.getSnapshot()?.backfill === null && hook.wm.getSnapshot()?.todayTokens !== null, 600_000);
+  check('真实日志导完（临时数据目录）', Boolean(done), { todayTokens: hook.wm.getSnapshot()?.todayTokens });
+  await sleep(35_000); // 等 Antigravity 读一轮、价格表读完缓存
+  const snap = hook.wm.getSnapshot();
+  check('小条有今日费用（R-010），Gemini 计入（R-020）', snap?.todayCostUsd !== null && snap?.geminiIncluded === true, { todayCostUsd: snap?.todayCostUsd, geminiIncluded: snap?.geminiIncluded });
+
+  // 2) 小条的今日费用：12 号、比 token 小、灰色
+  const dockCost = await js(dockWin(), `(() => { const c = document.querySelector('.stat .cost'), v = document.querySelector('.stat .value'); if (!c) return null; const cs = getComputedStyle(c), vs = getComputedStyle(v); return { text: c.textContent, size: cs.fontSize, valueSize: vs.fontSize, color: cs.color }; })()`);
+  check('小条今日费用比 token 小、用更次要的灰字（DESIGN.md 第 2 节）', dockCost && parseFloat(dockCost.size) < parseFloat(dockCost.valueSize) && /^\$/.test(dockCost.text) && /0\.78\)/.test(dockCost.color), dockCost);
+  const dashBtn = await js(dockWin(), `!!document.querySelector('button[aria-label="打开仪表盘"]')`);
+  check('小条有「打开仪表盘」按钮（R-005）', dashBtn, {});
+
+  // 3) 悬停卡：费用小字灰色、reset、运行中会话（固定数据）
+  hook.setFixedSnapshot(phase2Snapshot(Date.now()));
+  await sleep(500);
+  hook.wm.hoverEnter('codex', await anchor('codex'));
+  await sleep(600);
+  const cardInfo = await js(cardWin(), `(() => {
+    const cost = document.querySelector('.totals .cost'), val = document.querySelector('.totals .value');
+    const reset = document.querySelector('.reset-row'), sess = document.querySelectorAll('.sess .srow2');
+    const order = [...document.querySelector('.card-inner').children].map((e) => e.className);
+    return { cost: cost && { text: cost.textContent, size: getComputedStyle(cost).fontSize, color: getComputedStyle(cost).color }, valueSize: val && getComputedStyle(val).fontSize,
+      reset: reset && reset.innerText.replace(/\\n/g, ' '), sessions: sess.length, more: document.querySelector('.sess .more')?.textContent ?? null, order };
+  })()`);
+  check('悬停卡费用比 token 小、灰色', cardInfo.cost && parseFloat(cardInfo.cost.size) < parseFloat(cardInfo.valueSize) && /0\.78\)/.test(cardInfo.cost.color), cardInfo.cost);
+  check('GPT 卡有 reset 行：「reset 2」和两张卡的过期时间（R-021）', /^reset\s*2\b/.test(cardInfo.reset ?? '') && /5天18小时 · 16天17小时/.test(cardInfo.reset ?? ''), cardInfo.reset);
+  const iTotals = cardInfo.order.indexOf('totals'), iReset = cardInfo.order.indexOf('reset-row'), iSess = cardInfo.order.indexOf('sess');
+  check('reset 在今日 / 本月和运行中的会话之间', iTotals >= 0 && iTotals < iReset && iReset < iSess, cardInfo.order);
+  check('运行中的会话列出来了，多出来的写「另有 N 个运行中」（R-012）', cardInfo.sessions === 2 && cardInfo.more === '另有 5 个运行中', { sessions: cardInfo.sessions, more: cardInfo.more });
+  hook.wm.hoverEnter('claude', await anchor('claude'));
+  await sleep(500);
+  const claudeReset = await js(cardWin(), `!!document.querySelector('.reset-row')`);
+  check('Claude 卡没有 reset 行（先留入口，读不到时不显示）', !claudeReset, {});
+  hook.wm.hoverEnter('codex', await anchor('codex'));
+  await sleep(500);
+  {
+    await showBackdrop('wall', rightRegion);
+    const s = await shoot(rightRegion);
+    save(s, 'phase2-hover-codex.png', [pxRect(s, cardWin().getBounds()), pxRect(s, dockWin().getBounds())]);
+  }
+  hook.wm.unpin();
+  hook.wm.hoverLeave();
+  hook.setFixedSnapshot(null);
+  await sleep(500);
+
+  // 4) 仪表盘：大小、磨砂、固定叠色、不跟滑块
+  hook.wm.openDashboard();
+  const dash = await waitFor(() => viewWin('dashboard')?.isVisible() && viewWin('dashboard'), 15_000);
+  check('仪表盘窗口打开了（R-005）', Boolean(dash), dash?.getBounds());
+  if (!dash) return;
+  const db0 = dash.getBounds();
+  check('默认 1080×720，在工作区里', db0.width === 1080 && db0.height === 720 && db0.x >= wa.x && db0.y >= wa.y && db0.x + db0.width <= wa.x + wa.width, { bounds: db0, workArea: wa });
+  await waitFor(() => js(dash, `!!document.querySelector('.dstats')`), 60_000);
+  const tintOf = () => js(dash, `getComputedStyle(document.querySelector('.dash')).getPropertyValue('--tint').trim()`);
+  const tint0 = await tintOf();
+  hook.wm.previewSettings({ glassTransparency: 40 });
+  await sleep(400);
+  const tint1 = await tintOf();
+  hook.wm.previewSettings({ glassTransparency: 80 });
+  check('仪表盘叠色固定 0.54，拖透明度滑块不变（R-019）', tint0 === '0.54' && tint1 === '0.54' && hook.wm.getGlass().mode === 'frosted', { tint0, tint1, glass: hook.wm.getGlass() });
+
+  // 5) 把真实数据算出来的概览、趋势、价格页导出来，交给 Python 独立核对（scripts/verify-dashboard.py）
+  const overview = await js(dash, 'window.tokendock.getOverview()');
+  const trends = {};
+  for (const [groupBy, chart, range] of [['tool', 'bars', '30d'], ['model', 'bars', '90d'], ['tool', 'bars', 'all'], ['tool', 'kline', '30d'], ['model', 'kline', '1y']]) {
+    trends[`${groupBy}-${chart}-${range}`] = await js(dash, `window.tokendock.getTrends(${JSON.stringify({ groupBy, chart, range, include: null })})`);
+  }
+  const pricing = await js(dash, 'window.tokendock.getPricing()');
+  writeFileSync(join(OUT, 'dashboard-data.json'), JSON.stringify({ exportedAt: Date.now(), overview, trends, pricing }, null, 1), 'utf8');
+  check('概览、趋势、价格页都读得到', overview?.totalTokens > 0 && Object.values(trends).every((t) => t?.series?.length > 0) && pricing?.rows?.length > 0,
+    { totalTokens: overview?.totalTokens, cost: overview?.totalCost, trends: Object.keys(trends).length, pricingRows: pricing?.rows?.length, source: pricing?.source });
+
+  // 6) 截图：白色文档、彩色壁纸上的概览；趋势柱状、K 线
+  // 四周多截 160：窗口阴影那一圈（80 像素）不比，外面还要留出能和背景比的小块
+  const pad = 160;
+  const rx0 = Math.max(wa.x, db0.x - pad), ry0 = Math.max(wa.y, db0.y - pad);
+  const rx1 = Math.min(wa.x + wa.width, db0.x + db0.width + pad), ry1 = Math.min(wa.y + wa.height, db0.y + db0.height + pad);
+  const dashRegion = { x: rx0, y: ry0, width: rx1 - rx0, height: ry1 - ry0 };
+  const shootDash = async (bg, name) => {
+    await showBackdrop(bg, dashRegion);
+    // 仪表盘是普通窗口，背景是置顶的：截图那一下临时置顶，免得被背景盖住
+    dash.setAlwaysOnTop(true);
+    const s = await shoot(dashRegion);
+    dash.setAlwaysOnTop(false);
+    const r = pxRect(s, dash.getBounds());
+    const inner = { x: r.x + 40, y: r.y + 40, w: r.w - 80, h: r.h - 80 };
+    const seen = diff(stats(s.p, inner).rgb, stats(s.ref, inner).rgb);
+    check(`截图 ${name} 里仪表盘在背景前面`, seen >= 30, { 和背景的色差: Math.round(seen) });
+    save(s, name, [r, pxRect(s, dockWin().getBounds())]);
+  };
+  await shootDash('doc', 'dash-overview-doc.png');
+  await shootDash('wall', 'dash-overview-wall.png');
+  await js(dash, `document.querySelector('[data-tab="trends"]').click()`);
+  await sleep(800);
+  await shootDash('wall', 'dash-trends-bars.png');
+  await js(dash, `document.querySelector('[data-v="kline"]').click()`);
+  await sleep(800);
+  await shootDash('doc', 'dash-trends-kline.png');
+  const kline = await js(dash, `(() => ({ hollow: document.querySelectorAll('.chart rect[fill="none"]').length, solid: [...document.querySelectorAll('.chart .bar-g rect:not(.hit)')].filter((r) => r.getAttribute('fill') !== 'none').length, hint: document.querySelector('.khint')?.textContent.slice(0, 12) }))()`);
+  check('K 线有实心也有真正空心的柱子，带说明', kline.hint && kline.hollow + kline.solid > 0, kline);
+
+  // 7) 拖边框改大小：缩不到 920×620 以下，放不出工作区；最小化再还原后还是磨砂
+  const b = dash.getBounds();
+  hook.wm.dashboardResize('se', 'start', b.x + b.width, b.y + b.height);
+  hook.wm.dashboardResize('se', 'move', b.x + b.width - 600, b.y + b.height - 600);
+  const small = dash.getBounds();
+  hook.wm.dashboardResize('se', 'move', b.x + b.width + 3000, b.y + b.height + 3000);
+  const big = dash.getBounds();
+  hook.wm.dashboardResize('se', 'end', b.x + b.width + 3000, b.y + b.height + 3000);
+  check('拖边框改大小：最小 920×620，最大不出工作区（用户 1B）', small.width === 920 && small.height === 620 && big.x + big.width <= wa.x + wa.width && big.y + big.height <= wa.y + wa.height, { small, big, workArea: wa });
+  dash.setBounds(b);
+  await sleep(300);
+  dash.minimize();
+  await sleep(600);
+  dash.restore();
+  await sleep(800);
+  check('最小化再还原后仍是磨砂', dash.isVisible() && hook.wm.getGlass().mode === 'frosted', hook.wm.getGlass());
+  await shootDash('wall', 'dash-after-restore.png');
+
+  // 8) 设置 · 模型价格（从仪表盘的「去设置里填单价」进来时直接到这一页）
+  hook.wm.openSettings('pricing');
+  const sw = await waitFor(() => viewWin('settings')?.isVisible() && viewWin('settings'), 8000);
+  await sleep(1200);
+  if (sw) {
+    const info = await js(sw, `(() => ({ tab: document.querySelector('[data-stab][aria-selected="true"]')?.dataset.stab, rows: document.querySelectorAll('.mlist li').length, missing: [...document.querySelectorAll('.mlist .warn')].length, foot: document.querySelector('footer .hint')?.textContent }))()`);
+    check('设置直接打开到模型价格页，列出用过的模型（R-010、R-011）', info.tab === 'pricing' && info.rows > 0 && info.foot === '保存后立即重算费用', info);
+    const img = await sw.webContents.capturePage();
+    writeFileSync(join(OUT, 'settings-pricing.png'), img.toPNG());
+  } else check('设置直接打开到模型价格页', false, {});
+  hook.wm.closeSettings();
+  hook.wm.dashboardAction('close');
+  await sleep(500);
+  check('关掉仪表盘后窗口销毁（释放内存）', !viewWin('dashboard'), {});
 }
 
 function finish() {
