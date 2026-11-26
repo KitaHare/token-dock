@@ -2,6 +2,7 @@ import { mkdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getActiveSessions, runningRoots } from '../../../src/core/analytics/sessions';
 import { AntigravityIngest, PENDING_WAIT_MS } from '../../../src/core/ingest/antigravity';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import { makeTempDirectory, removeTempDirectory } from '../../fixtures/usage/fixtures';
@@ -46,8 +47,8 @@ function generationMetadata(id: number, name: string, otherFields: Buffer[] = []
   return Buffer.concat([bytesField(1, [tokens, bytesField(19, name), ...otherFields]), ...otherFields]);
 }
 
-function insertStep(db: DatabaseSync, idx: number, metadata: Buffer, type = 15): void {
-  db.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)').run(idx, type, metadata);
+function insertStep(db: DatabaseSync, idx: number, metadata: Buffer, type = 15, status = 3): void {
+  db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)').run(idx, type, status, metadata);
 }
 
 function insertModel(db: DatabaseSync, id: number, name: string, otherFields?: Buffer[]): void {
@@ -71,6 +72,7 @@ describe('AntigravityIngest', () => {
   let ingest: AntigravityIngest;
   let writers: DatabaseSync[];
   let logs: string[];
+  let clock: number;
 
   function sourcePath(name: string): string {
     return join(conversations, `${name}.db`);
@@ -88,7 +90,7 @@ describe('AntigravityIngest', () => {
     db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA wal_autocheckpoint = 0;
-      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
       CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER NOT NULL DEFAULT 0);
     `);
     return db;
@@ -115,7 +117,8 @@ describe('AntigravityIngest', () => {
     store = UsageStore.open(usagePath);
     writers = [];
     logs = [];
-    ingest = new AntigravityIngest({ store, dir: conversations, log: (line) => logs.push(line) });
+    clock = start + 13_000;
+    ingest = new AntigravityIngest({ store, dir: conversations, now: () => clock, log: (line) => logs.push(line) });
   });
 
   afterEach(() => {
@@ -135,9 +138,9 @@ describe('AntigravityIngest', () => {
     insertStep(db, 3, stepMetadata(11, { 1: modelId, 2: 300, 3: 100 }), 14);
     insertStep(db, 4, stepMetadata(12, { 1: modelId, 3: 100 }));
     insertStep(db, 5, stepMetadata(13));
-    const fingerprint = { db: stamp(path), wal: stamp(`${path}-wal`), shm: stamp(`${path}-shm`) };
+    const fingerprint = { db: stamp(path), wal: stamp(`${path}-wal`) };
 
-    expect(await ingest.poll()).toEqual({ inserted: 3, opened: 1, skipped: 0 });
+    expect(await ingest.poll()).toEqual({ inserted: 3, opened: 1, skipped: 0, activityChanged: true });
     const rows = readUsage((usage) => usage.prepare(`
       SELECT tool, key, sessionId, ts, model, uncachedInput, output, cacheRead, reasoning, cacheWrite5m, cacheWrite1h
       FROM usage_events ORDER BY key
@@ -159,7 +162,7 @@ describe('AntigravityIngest', () => {
     expect(sums()).toMatchObject({ events: 3, total: 609, reasoning: 19 });
     expect(store.sessionsActiveSince(start)).toEqual([{
       tool: 'antigravity', sessionId: 'conversation', parentSessionId: null, title: null,
-      firstTs: start + 2_000, lastTs: start + 10_000, lastModel: model, contextTokens: 527, contextLimit: null,
+      firstTs: start + 2_000, lastTs: start + 13_000, lastModel: model, contextTokens: 527, contextLimit: null,
     }]);
     const cursor = store.getCursor(path);
     expect(cursor).toMatchObject({
@@ -265,19 +268,19 @@ describe('AntigravityIngest', () => {
       throw new Error('Synthetic cursor failure');
     });
     try {
-      expect(await ingest.poll()).toEqual({ inserted: 0, opened: 1, skipped: 1 });
+      expect(await ingest.poll()).toEqual({ inserted: 0, opened: 1, skipped: 1, activityChanged: false });
     } finally {
       setCursor.mockRestore();
     }
     expect(models()).toEqual([placeholder, placeholder]);
     expect(store.sessionsActiveSince(start)[0]?.lastModel).toBe(placeholder);
 
-    expect(await ingest.poll()).toEqual({ inserted: 0, opened: 1, skipped: 0 });
+    expect(await ingest.poll()).toEqual({ inserted: 0, opened: 1, skipped: 0, activityChanged: false });
     expect(models()).toEqual([model, model]);
     expect(store.sessionsActiveSince(start)[0]?.lastModel).toBe(model);
   });
 
-  it('识别 WAL 和 SHM 的变化，尾部重读会补全用量且不重复计数', async () => {
+  it('识别 WAL 的变化并忽略 SHM，尾部重读会补全用量且不重复计数', async () => {
     const db = createConversation('active');
     const path = sourcePath('active');
     insertModel(db, modelId, model);
@@ -285,9 +288,12 @@ describe('AntigravityIngest', () => {
     insertStep(db, 11, stepMetadata(11, { 1: modelId, 3: 3 }));
     insertStep(db, 12, stepMetadata(12, { 1: modelId, 2: 10, 3: 5 }));
     const polls = await Promise.all([ingest.poll(), ingest.poll()]);
-    expect(polls).toEqual([{ inserted: 2, opened: 1, skipped: 0 }, { inserted: 0, opened: 0, skipped: 0 }]);
+    expect(polls).toEqual([
+      { inserted: 2, opened: 1, skipped: 0, activityChanged: true },
+      { inserted: 0, opened: 0, skipped: 0, activityChanged: false },
+    ]);
     expect(await new AntigravityIngest({ store, dir: conversations }).poll()).toEqual({
-      inserted: 0, opened: 0, skipped: 0,
+      inserted: 0, opened: 0, skipped: 0, activityChanged: false,
     });
 
     const mainBefore = stamp(path);
@@ -296,7 +302,7 @@ describe('AntigravityIngest', () => {
     insertStep(db, 13, stepMetadata(13, { 1: modelId, 2: 20, 3: 5 }));
     expect(stamp(path)).toEqual(mainBefore);
     expect(stamp(walPath).size).toBeGreaterThan(walBefore.size);
-    expect(await ingest.poll()).toEqual({ inserted: 1, opened: 1, skipped: 0 });
+    expect(await ingest.poll()).toEqual({ inserted: 1, opened: 1, skipped: 0, activityChanged: true });
     expect(sums()).toMatchObject({ events: 3, total: 55 });
 
     const beforeReread = sums();
@@ -306,16 +312,16 @@ describe('AntigravityIngest', () => {
     utimesSync(shmPath, shm.atimeMs / 1000, (shm.mtimeMs - 60_000) / 1000);
     expect(stamp(path)).toEqual(mainBefore);
     expect(stamp(walPath)).toEqual(walAfter);
-    expect(await ingest.poll()).toEqual({ inserted: 0, opened: 1, skipped: 0 });
+    expect(await ingest.poll()).toEqual({ inserted: 0, opened: 0, skipped: 0, activityChanged: false });
     expect(sums()).toEqual(beforeReread);
 
     const update = db.prepare('UPDATE steps SET metadata = ? WHERE idx = ?');
     update.run(stepMetadata(11, { 1: modelId, 2: 7, 3: 3, 5: 5, 9: 1 }), 11);
-    expect(await ingest.poll()).toEqual({ inserted: 1, opened: 1, skipped: 0 });
+    expect(await ingest.poll()).toEqual({ inserted: 1, opened: 1, skipped: 0, activityChanged: true });
     expect(sums()).toMatchObject({ events: 4, total: 70 });
 
     update.run(stepMetadata(13, { 1: modelId, 2: 20, 3: 8 }), 13);
-    expect(await ingest.poll()).toEqual({ inserted: 0, opened: 1, skipped: 0 });
+    expect(await ingest.poll()).toEqual({ inserted: 0, opened: 1, skipped: 0, activityChanged: false });
     expect(sums()).toMatchObject({ events: 4, total: 73 });
     expect(store.sessionsActiveSince(start)).toMatchObject([{
       firstTs: start + 10_000, lastTs: start + 13_000, lastModel: model, contextTokens: 20,
@@ -335,7 +341,7 @@ describe('AntigravityIngest', () => {
 
     db.exec('COMMIT');
     db.close();
-    expect(await ingest.poll()).toEqual({ inserted: 1, opened: 1, skipped: 0 });
+    expect(await ingest.poll()).toEqual({ inserted: 1, opened: 1, skipped: 0, activityChanged: true });
     expect(sums()).toMatchObject({ events: 1, total: 10 });
   });
 
@@ -345,7 +351,7 @@ describe('AntigravityIngest', () => {
     insertModel(db, modelId, model, otherFields);
     insertStep(db, 1, stepMetadata(1, { 1: modelId, 2: 9, 3: 1 }, otherFields));
 
-    expect(await ingest.poll()).toEqual({ inserted: 1, opened: 1, skipped: 0 });
+    expect(await ingest.poll()).toEqual({ inserted: 1, opened: 1, skipped: 0, activityChanged: true });
     expect(store.sessionsActiveSince(start)[0]?.lastModel).toBe(model);
     const text = readUsage((usage) => usage.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all()
       .flatMap(({ name }) => {
@@ -396,23 +402,173 @@ describe('AntigravityIngest', () => {
       throw new Error('Synthetic cursor failure');
     });
 
-    expect(await ingest.poll()).toEqual({ inserted: 0, opened: 1, skipped: 1 });
+    expect(await ingest.poll()).toEqual({ inserted: 0, opened: 1, skipped: 1, activityChanged: false });
     setCursor.mockRestore();
     expect(store.getCursor(path)).toEqual(cursor);
     expect(store.sessionsActiveSince(start)).toEqual(sessions);
     expect(sums()).toEqual(totals);
-    expect(await ingest.poll()).toEqual({ inserted: 1, opened: 1, skipped: 0 });
+    expect(ingest.recentOutput(clock)).toBe(0);
+    expect(await ingest.poll()).toEqual({ inserted: 1, opened: 1, skipped: 0, activityChanged: true });
     expect(sums()).toMatchObject({ events: 2, total: 30 });
+    expect(ingest.recentOutput(clock)).toBe(2);
   });
 
   it('源库移除后轮询正常，已导入的用量仍可查询', async () => {
     const db = createConversation('removed');
     insertStep(db, 1, stepMetadata(1, { 1: modelId, 2: 9, 3: 1 }));
-    expect(await ingest.poll()).toEqual({ inserted: 1, opened: 1, skipped: 0 });
+    expect(await ingest.poll()).toEqual({ inserted: 1, opened: 1, skipped: 0, activityChanged: true });
     db.close();
     unlinkSync(sourcePath('removed'));
 
-    expect(await ingest.poll()).toEqual({ inserted: 0, opened: 0, skipped: 0 });
+    expect(await ingest.poll()).toEqual({ inserted: 0, opened: 0, skipped: 0, activityChanged: false });
     expect(sums()).toMatchObject({ events: 1, total: 10 });
+  });
+
+  it('实时识别非用量步骤和进行中的 WAL 更新，忽略已结束步骤的 WAL 更新', async () => {
+    const db = createConversation('activity');
+    insertStep(db, 1, stepMetadata(3, { 1: modelId, 2: 70, 3: 1, 5: 30 }));
+    await ingest.poll();
+
+    clock = start + 20_000;
+    insertStep(db, 2, stepMetadata(16), 14, 9);
+    let result = await ingest.poll();
+    expect(store.sessionsActiveSince(start)[0]?.lastTs).toBe(clock);
+    expect(result).toMatchObject({ inserted: 0, opened: 1, activityChanged: true });
+
+    clock = start + 26_000;
+    insertStep(db, 3, stepMetadata(21), 14, 8);
+    await ingest.poll();
+    clock = start + 32_000;
+    db.prepare('UPDATE steps SET metadata = ? WHERE idx = 3').run(stepMetadata(21, undefined, [bytesField(41, 'tick')]));
+    result = await ingest.poll();
+    expect(store.sessionsActiveSince(start)[0]?.lastTs).toBe(clock);
+    expect(result).toMatchObject({ inserted: 0, opened: 1, activityChanged: true });
+
+    clock = start + 38_000;
+    db.exec('UPDATE steps SET status = 3');
+    result = await ingest.poll();
+    expect(store.sessionsActiveSince(start)[0]).toMatchObject({ lastTs: start + 32_000, contextTokens: 100 });
+    expect(result).toMatchObject({ inserted: 0, opened: 1, activityChanged: false });
+  });
+
+  it('启动时按游标跳过的旧对话，之后文件变了但步骤都已结束：不算运行中；有进行中的步骤才算', async () => {
+    const db = createConversation('old-touched');
+    insertStep(db, 1, stepMetadata(3, { 1: modelId, 2: 70, 3: 1, 5: 30 }));
+    await ingest.poll();
+    clock = start + 6_000;
+    await ingest.poll();
+    const recordedTs = store.sessionsActiveSince(start)[0]?.lastTs;
+
+    // TokenDock 重启：新的导入器，游标还在、文件没变，第一次轮询（追平）跳过它
+    const restarted = new AntigravityIngest({ store, dir: conversations, now: () => clock });
+    clock = start + 600_000;
+    expect((await restarted.poll()).opened).toBe(0);
+
+    // Antigravity 碰了一下这个旧对话（合并 WAL 之类），没有新步骤、全部已结束
+    clock = start + 606_000;
+    db.prepare('UPDATE steps SET metadata = ? WHERE idx = 1').run(stepMetadata(3, { 1: modelId, 2: 70, 3: 1, 5: 30 }, [bytesField(41, 'touch')]));
+    const touched = await restarted.poll();
+    expect(touched).toMatchObject({ opened: 1, inserted: 0, activityChanged: false });
+    expect(store.sessionsActiveSince(start)[0]?.lastTs).toBe(recordedTs);
+    expect(runningRoots(store, 'antigravity', clock)).toEqual([]);
+
+    // 用户在这个旧对话里接着问：最后一步在生成中（状态 8）
+    clock = start + 612_000;
+    insertStep(db, 2, stepMetadata(610), 15, 8);
+    expect((await restarted.poll()).activityChanged).toBe(true);
+    expect(runningRoots(store, 'antigravity', clock)).toHaveLength(1);
+  });
+
+  it('仅数据库或 WAL 的变化才会重开对话库', async () => {
+    const db = createConversation('fingerprint');
+    insertStep(db, 0, stepMetadata(1), 14);
+    expect((await ingest.poll()).opened).toBe(1);
+    expect((await ingest.poll()).opened).toBe(0);
+
+    const shmPath = `${sourcePath('fingerprint')}-shm`;
+    const shm = statSync(shmPath);
+    utimesSync(shmPath, shm.atime, new Date(shm.mtimeMs - 60_000));
+    expect((await ingest.poll()).opened).toBe(0);
+
+    insertStep(db, 1, stepMetadata(2), 14);
+    expect((await ingest.poll()).opened).toBe(1);
+  });
+
+  it('启动和唤醒只用记录时间，取最后一步与最新用量较晚的一笔', async () => {
+    clock = start + 300_000;
+    const db = createConversation('catch-up');
+    insertStep(db, 0, stepMetadata(2), 14);
+    insertStep(db, 1, stepMetadata(20, { 1: modelId, 2: 1, 3: 1 }));
+    insertStep(db, 2, stepMetadata(19), 14, 8);
+    await ingest.poll();
+    expect(store.sessionsActiveSince(start)[0]).toMatchObject({ firstTs: start + 2_000, lastTs: start + 20_000 });
+    expect(runningRoots(store, 'antigravity', clock)).toEqual([]);
+
+    clock += 120_001;
+    insertStep(db, 3, stepMetadata(350), 14, 8);
+    const result = await ingest.poll();
+    expect(store.sessionsActiveSince(start)[0]?.lastTs).toBe(start + 350_000);
+    expect(result.activityChanged).toBe(false);
+  });
+
+  it('新对话只有步骤时也进入运行列表，从第一步开始计时', async () => {
+    await ingest.poll();
+    clock = start + 19_000;
+    const db = createConversation('no-reply');
+    insertStep(db, 0, stepMetadata(15), 14);
+    insertStep(db, 1, stepMetadata(17), 15, 8);
+    const result = await ingest.poll();
+    expect(runningRoots(store, 'antigravity', clock)).toEqual([{ sessionId: 'no-reply', lastActiveAt: clock }]);
+    expect(store.sessionsActiveSince(start)[0]).toMatchObject({
+      firstTs: start + 15_000, lastTs: clock, title: null, lastModel: null, contextTokens: null,
+    });
+    expect(getActiveSessions(store, null, 'antigravity', clock)).toMatchObject({
+      total: 1, list: [{ sessionId: 'no-reply', modelsCount: 0, primaryModel: 'unknown', totalTokens: 0, contextPercent: null }],
+    });
+    expect(result).toMatchObject({ inserted: 0, activityChanged: true });
+  });
+
+  it.each([
+    { seconds: 180, output: 18_000, samples: [[0, 6000], [30, 3000], [60, 0]] },
+    { seconds: 6, output: 600, samples: [[0, 600], [57, 300], [60, 0]] },
+  ])('将 $seconds 秒生成的输出按时间摊开', async ({ seconds, output, samples }) => {
+    const seenAt = start + 600_000;
+    clock = seenAt - 6_000;
+    const db = createConversation('output');
+    await ingest.poll();
+    clock = seenAt;
+    insertStep(db, 0, stepMetadata(600 - seconds, { 1: modelId, 2: 1, 3: output, 9: 100 }));
+    await ingest.poll();
+    expect(ingest.recentOutput(seenAt - 1)).toBe(0);
+    for (const [delay, tokens] of samples) expect(ingest.recentOutput(seenAt + delay! * 1_000)).toBe(tokens);
+  });
+
+  it('输出排除启动、唤醒、过旧、过早到达和重复合并的用量，并累加实时插入', async () => {
+    const db = createConversation('output-filters');
+    clock = start + 1_000_000;
+    insertStep(db, 0, stepMetadata(999, { 2: 1, 3: 800 }));
+    await ingest.poll();
+    expect(ingest.recentOutput(clock)).toBe(0);
+
+    clock += 121_000;
+    insertStep(db, 1, stepMetadata(1120, { 2: 1, 3: 800 }));
+    expect((await ingest.poll()).inserted).toBe(1);
+    expect(ingest.recentOutput(clock)).toBe(0);
+
+    clock += 6_000;
+    insertStep(db, 2, stepMetadata(526, { 2: 1, 3: 800 })); // 早于 10 分钟
+    insertStep(db, 3, stepMetadata(1188, { 2: 1, 3: 800 })); // 晚于 1 分钟
+    db.prepare('UPDATE steps SET metadata = ? WHERE idx = 1').run(stepMetadata(1120, { 2: 1, 3: 1000 }));
+    expect((await ingest.poll()).inserted).toBe(2);
+    expect(ingest.recentOutput(clock)).toBe(0);
+
+    clock += 6_000;
+    insertStep(db, 4, stepMetadata(533, { 2: 1, 3: 2000 })); // 恰好早 10 分钟，60 秒内占十分之一
+    insertStep(db, 5, stepMetadata(1133, { 2: 1, 3: 600 }));
+    insertStep(db, 6, stepMetadata(1193, { 2: 1, 3: 300 })); // 恰好晚 1 分钟，在看到时整笔计入
+    expect((await ingest.poll()).inserted).toBe(3);
+    expect(ingest.recentOutput(clock)).toBe(1100);
+    expect(ingest.recentOutput(clock, 30_000)).toBe(1000);
+    expect(ingest.recentOutput(clock + 60_000)).toBe(0);
   });
 });

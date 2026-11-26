@@ -1,5 +1,5 @@
 // 数据核心进程里的调度：先导近两天的日志和读额度（小条马上出数），再在后台补历史；之后定时轮询。
-// 第二期：价格表（启动读缓存、到点下载）、Antigravity 导入（30 秒）、Codex 标题、重置卡（每小时）、仪表盘和价格页的查询。
+// 第二期：价格表（启动读缓存、到点下载）、Antigravity 导入（5 秒）、Codex 标题（30 秒）、重置卡（每小时）、仪表盘和价格页的查询。
 // 不 import electron，依赖全部注入，方便测试。
 import { getDockMetrics, type DockMetrics } from '../../core/analytics/dock-metrics';
 import type { QuotaService } from '../../core/providers/quota-service';
@@ -31,7 +31,7 @@ export interface Analytics {
   overview(): OverviewData;
   trends(query: TrendsQuery): TrendsData;
   usedModels(): { tool: Tool; model: string; tokens: number }[];
-  sessions(tool: 'claude' | 'codex', now: number): { total: number; list: ActiveSession[] };
+  sessions(tool: Tool, now: number): { total: number; list: ActiveSession[] };
 }
 
 export interface HostDeps {
@@ -44,21 +44,23 @@ export interface HostDeps {
   // ---- 第二期，都可以不给（一期的测试照旧） ----
   pricing?: Pricing;
   analytics?: Analytics;
-  antigravity?: { poll(): Promise<unknown> };
+  antigravity?: { poll(): Promise<unknown>; recentOutput?(now: number): number };
+  antigravitySummaries?: { sync(): Promise<unknown> };
   codexTitles?: { sync(): Promise<number> };
   resets?: Pick<ResetCreditService, 'tick' | 'latest'>;
   /** 价格表或手填单价变了（主进程转告仪表盘、设置重查）。 */
   pricingChanged?: () => void;
   /** Q-001 退路的开关；实测 A 通过，默认计入。 */
   geminiIncluded?: boolean;
+  geminiSessions?: boolean;
 }
 
-/** Antigravity 导入、Codex 标题多久读一次。 */
-export const ANTIGRAVITY_EVERY_MS = 30_000;
+export const ANTIGRAVITY_EVERY_MS = 5_000;
+export const CODEX_TITLES_EVERY_MS = 30_000;
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
-/** 有会话在跑时每 3 秒读一次新日志（每秒 token 数要跟得上），没在跑时 15 秒一次。 */
+/** Claude 或 Codex 有运行中的会话时每 3 秒读一次新日志，空闲时每 15 秒一次。 */
 export const POLL_BUSY_MS = 3 * SECOND;
 export const POLL_IDLE_MS = 15 * SECOND;
 /** 额度多久查一次：本地文件便宜，15 秒；Antigravity 本机服务 60 秒；DeepSeek 按设置。 */
@@ -86,8 +88,10 @@ export class CoreHost {
   private lastProgressEmit = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastAntigravity = 0;
-  private sideReads: Promise<void> | null = null;
-  private sessions: Partial<Record<'claude' | 'codex', { total: number; list: ActiveSession[] }>> = {};
+  private lastCodexTitles = 0;
+  private antigravityReading: Promise<void> | null = null;
+  private codexTitlesReading: Promise<void> | null = null;
+  private sessions: Partial<Record<Tool, { total: number; list: ActiveSession[] }>> = {};
 
   constructor(private readonly deps: HostDeps, private settings: Settings) {}
 
@@ -124,7 +128,8 @@ export class CoreHost {
       this.fastDone = true;
       this.computeMetrics();
       this.emit();
-      void this.readSideSources();
+      void this.readAntigravity();
+      void this.readCodexTitles();
       this.timer ??= setInterval(() => void this.tick(), TICK_MS);
       this.backfillDone = this.backfill();
     });
@@ -170,7 +175,9 @@ export class CoreHost {
 
   /** 立即刷新：读新日志 + 查所有显示的家（含 DeepSeek）。ok=false 表示有的这次没读到。 */
   async refreshNow(): Promise<boolean> {
-    await Promise.all([this.poll(), this.refreshQuota(this.shownProviders()), this.readSideSources(), this.deps.resets?.tick(true)]);
+    await Promise.all([
+      this.poll(), this.refreshQuota(this.shownProviders()), this.readAntigravity(), this.readCodexTitles(), this.deps.resets?.tick(true),
+    ]);
     this.computeMetrics();
     this.emit();
     const shown = new Set(this.shownProviders());
@@ -185,7 +192,8 @@ export class CoreHost {
     if (due.length > 0) void this.refreshQuota(due);
     void this.refreshPlans();
     const coldDue = this.deps.ingest.nextColdCheckAt?.() ?? Infinity;
-    if (now - this.lastAntigravity >= ANTIGRAVITY_EVERY_MS) void this.readSideSources().then(() => { this.computeMetrics(); this.emit(); });
+    if (now - this.lastAntigravity >= ANTIGRAVITY_EVERY_MS) void this.readAntigravity();
+    if (now - this.lastCodexTitles >= CODEX_TITLES_EVERY_MS) void this.readCodexTitles();
     void this.syncPricing(false);
     if (this.deps.resets) void this.deps.resets.tick().then((changed) => { if (changed) this.emit(); });
     if (now >= this.nextPoll || now >= coldDue) await this.poll();
@@ -193,16 +201,39 @@ export class CoreHost {
     this.emit();
   }
 
-  /** Antigravity 的 Gemini token（R-020）和 Codex 的会话标题：30 秒一次，点刷新也读；同一时间只跑一份。 */
-  private readSideSources(): Promise<void> {
-    if (!this.fastDone) return Promise.resolve();
-    if (!this.deps.antigravity && !this.deps.codexTitles) return Promise.resolve();
+  /** 先归并摘要库的上级和标题，再导入活动及用量；定时和手动刷新共用一次读取。 */
+  private readAntigravity(): Promise<void> {
+    const { antigravity } = this.deps;
+    const summaries = this.deps.geminiSessions === true ? this.deps.antigravitySummaries : undefined;
+    if (!this.fastDone || (!antigravity && !summaries)) return Promise.resolve();
+    if (this.antigravityReading) return this.antigravityReading;
     this.lastAntigravity = this.now();
-    this.sideReads ??= Promise.all([
-      this.deps.antigravity?.poll().catch((err: unknown) => this.deps.log(`读 Antigravity 用量出错：${errorName(err)}`)),
-      this.deps.codexTitles?.sync().catch((err: unknown) => this.deps.log(`读 Codex 标题出错：${errorName(err)}`)),
-    ]).then(() => undefined).finally(() => { this.sideReads = null; });
-    return this.sideReads;
+    this.antigravityReading = (async () => {
+      const synced = await summaries?.sync().catch((err: unknown) => this.deps.log(`读 Antigravity 标题出错：${errorName(err)}`));
+      const polled = await antigravity?.poll().catch((err: unknown) => this.deps.log(`读 Antigravity 用量出错：${errorName(err)}`));
+      const updated = typeof synced === 'object' && synced !== null && 'updated' in synced ? synced.updated : 0;
+      const activityChanged = typeof polled === 'object' && polled !== null && 'activityChanged' in polled && polled.activityChanged === true;
+      if (activityChanged || (typeof updated === 'number' && updated > 0)) {
+        this.computeMetrics();
+        this.emit();
+      }
+    })().finally(() => { this.antigravityReading = null; });
+    return this.antigravityReading;
+  }
+
+  private readCodexTitles(): Promise<void> {
+    const { codexTitles } = this.deps;
+    if (!this.fastDone || !codexTitles) return Promise.resolve();
+    if (this.codexTitlesReading) return this.codexTitlesReading;
+    this.lastCodexTitles = this.now();
+    this.codexTitlesReading = codexTitles.sync().then((updated) => {
+      if (updated > 0) {
+        this.computeMetrics();
+        this.emit();
+      }
+    }, (err: unknown) => this.deps.log(`读 Codex 标题出错：${errorName(err)}`))
+      .finally(() => { this.codexTitlesReading = null; });
+    return this.codexTitlesReading;
   }
 
   /** 价格表到点就下载（R-011）；换了新表：重算费用、出数、通知仪表盘和设置。 */
@@ -262,7 +293,8 @@ export class CoreHost {
     ).finally(() => {
       this.polling = null;
       this.computeMetrics();
-      const busy = (this.metrics?.activeSessions.total ?? 0) > 0;
+      const byTool = this.metrics?.activeSessions.byTool;
+      const busy = (byTool?.claude ?? 0) + (byTool?.codex ?? 0) > 0;
       this.nextPoll = this.now() + (busy ? POLL_BUSY_MS : POLL_IDLE_MS);
     });
     return this.polling;
@@ -299,13 +331,21 @@ export class CoreHost {
   private computeMetrics(): void {
     if (!this.fastDone) return;
     const now = this.now();
+    const geminiIncluded = this.deps.geminiIncluded !== false;
+    const geminiSessions = this.deps.geminiSessions === true;
     try {
       this.metrics = getDockMetrics(this.deps.store as UsageStore, { now, todayStart: dayStart(now), monthStart: monthStart(now) }, {
         pricing: this.deps.pricing ?? null,
-        geminiIncluded: this.deps.geminiIncluded !== false,
+        geminiIncluded,
+        geminiSessions,
+        geminiRecentOutput: this.deps.antigravity?.recentOutput?.(now),
       });
       const { analytics } = this.deps;
-      if (analytics) this.sessions = { claude: analytics.sessions('claude', now), codex: analytics.sessions('codex', now) };
+      if (analytics) this.sessions = {
+        claude: analytics.sessions('claude', now),
+        codex: analytics.sessions('codex', now),
+        antigravity: geminiSessions && geminiIncluded ? analytics.sessions('antigravity', now) : undefined,
+      };
     } catch (err) {
       this.deps.log(`统计出错：${errorName(err)}`);
     }
@@ -321,6 +361,7 @@ export class CoreHost {
       sessions: this.sessions,
       resets: this.resetReadings(),
       geminiIncluded: this.deps.geminiIncluded !== false,
+      geminiSessionsIncluded: this.deps.geminiSessions === true,
     });
   }
 

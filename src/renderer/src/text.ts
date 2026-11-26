@@ -123,6 +123,7 @@ export function sessionTitle(s: ActiveSession): string {
 /** 会话第二行：最后活动、子代理在前，模型名放最后（太长只截模型名）：「刚刚 · 3 子代理 · gpt-6.2-sol +1 模型」。 */
 export function sessionMeta(s: ActiveSession, now: number): string {
   const sub = s.subagents ? ` · ${s.subagents} 子代理` : '';
-  const models = s.modelsCount > 1 ? `${s.primaryModel} +${s.modelsCount - 1} 模型` : s.primaryModel;
+  // 第 06 轮：Gemini 的对话有动静、还没回复时没有模型（modelsCount 为 0）
+  const models = s.modelsCount === 0 ? '等待首条回复' : s.modelsCount > 1 ? `${s.primaryModel} +${s.modelsCount - 1} 模型` : s.primaryModel;
   return `${agoText(Date.parse(s.lastActiveAt), now)}${sub} · ${models}`;
 }

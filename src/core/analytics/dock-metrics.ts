@@ -44,7 +44,7 @@ function byTool(rows: ReturnType<typeof priceUsageBuckets>, pricingAvailable: bo
 export function getDockMetrics(
   store: UsageStore,
   t: { now: number; todayStart: number; monthStart: number },
-  opts: { pricing: PricingLookup | null; geminiIncluded: boolean },
+  opts: { pricing: PricingLookup | null; geminiIncluded: boolean; geminiSessions?: boolean; geminiRecentOutput?: number },
 ): DockMetrics {
   const { now, todayStart, monthStart } = t;
   const pricing = opts?.pricing ?? null;
@@ -57,17 +57,20 @@ export function getDockMetrics(
   const todayTools = byTool(todayRows, pricing !== null);
   const monthTools = byTool(monthRows, pricing !== null);
   const active = {
-    claude: runningRoots(store, 'claude', now).length, codex: runningRoots(store, 'codex', now).length, antigravity: 0,
+    claude: runningRoots(store, 'claude', now).length,
+    codex: runningRoots(store, 'codex', now).length,
+    antigravity: geminiIncluded && opts?.geminiSessions ? runningRoots(store, 'antigravity', now).length : 0,
   };
   const recent = store.sumByTool(now - 60_000, now);
+  const geminiOutput = geminiIncluded ? (opts?.geminiRecentOutput ?? 0) : 0;
 
   return {
     todayTokens: today.tokens, todayByTool: todayTools.tokens, monthByTool: monthTools.tokens,
     todayCost: pricing === null ? { usd: null, unpricedModels: [] } : today.cost,
     todayCostByTool: todayTools.costs, monthCostByTool: monthTools.costs,
     todayUnpricedByTool: todayTools.unpricedModels, monthUnpricedByTool: monthTools.unpricedModels,
-    activeSessions: { total: active.claude + active.codex, byTool: active },
+    activeSessions: { total: active.claude + active.codex + active.antigravity, byTool: active },
     // 小条上显示整数（一期就是取整的；主控审派活单 06 时补回）
-    tokensPerSecond: Math.round((recent.claude.output + recent.codex.output) / 60),
+    tokensPerSecond: Math.round((recent.claude.output + recent.codex.output + geminiOutput) / 60),
   };
 }

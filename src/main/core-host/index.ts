@@ -3,6 +3,7 @@
 import { getOverview, getTrends, usedModels } from '../../core/analytics/dashboard';
 import { getActiveSessions } from '../../core/analytics/sessions';
 import { AntigravityIngest } from '../../core/ingest/antigravity';
+import { AntigravitySummaries } from '../../core/ingest/antigravity-summaries';
 import { CodexTitles } from '../../core/ingest/codex-titles';
 import { IngestEngine } from '../../core/ingest/engine';
 import { createGuardedHttp } from '../../core/net/guarded-fetch';
@@ -18,6 +19,9 @@ import { readDeepSeekKey } from '../win32/registry';
 import { readCodexRateLimits } from './codex-appserver';
 import { CoreHost } from './host';
 import type { FromCore, ToCore } from './protocol';
+
+// 第 06 轮实测通过（evidence/round-06/spike-report.md）；以后发现标题不可靠，改成 false 就关掉 R-022。
+const GEMINI_SESSIONS = true;
 
 const port = process.parentPort;
 let host: CoreHost | null = null;
@@ -67,6 +71,7 @@ port.on('message', (e: { data: ToCore }) => {
           sessions: (tool, now) => getActiveSessions(s, pricing, tool, now),
         },
         antigravity: new AntigravityIngest({ store: s, dir: paths.antigravityConversations, log }),
+        antigravitySummaries: GEMINI_SESSIONS ? new AntigravitySummaries({ store: s, file: paths.antigravitySummaries, log }) : undefined,
         codexTitles: new CodexTitles({ store: s, file: paths.codexSessionIndex, log }),
         // 重置卡（R-021）：这次只接 GPT（本机 Codex 的 app-server）；Claude、Gemini 先留入口
         resets: new ResetCreditService({
@@ -84,6 +89,7 @@ port.on('message', (e: { data: ToCore }) => {
         }),
         pricingChanged: () => send({ type: 'pricingChanged' }),
         geminiIncluded: gemini.included,
+        geminiSessions: GEMINI_SESSIONS,
       },
       settings,
     );

@@ -2,7 +2,7 @@
 // 纯函数：不碰文件、不碰 Electron，方便测试。
 import type { DockMetrics } from '../../core/analytics/dock-metrics';
 import type { ProviderState } from '../../core/providers/quota-service';
-import type { BalanceReading, QuotaProvider, QuotaReading, QuotaWindowReading, ResetCreditsReading } from '../../core/types';
+import type { BalanceReading, QuotaProvider, QuotaReading, QuotaWindowReading, ResetCreditsReading, Tool } from '../../core/types';
 import type { ActiveSession, CardStatus, DockSnapshot, ProviderCard, ProviderId, ProviderIssue, QuotaWindow, ResetCredits, Settings } from '../../shared/contracts';
 
 /** 超过 30 分钟没更新就算旧数据（Claude Code / Codex 最近没在用）。 */
@@ -35,8 +35,8 @@ export interface SnapshotInput {
   /** 近两天的日志还没读完时为 null。 */
   metrics: DockMetrics | null;
   backfillPercent: number | null;
-  /** 第二期：运行中的会话（R-012），只有 claude、codex。 */
-  sessions?: Partial<Record<'claude' | 'codex', { total: number; list: ActiveSession[] }>>;
+  /** 运行中的会话（R-012、R-022）。 */
+  sessions?: Partial<Record<Tool, { total: number; list: ActiveSession[] }>>;
   /** 第二期：重置卡（R-021），没有来源或从没读到过的家是 null。 */
   resets?: Partial<Record<QuotaProvider, ResetCreditsReading | null>>;
   /** 第二期：Gemini 的 token 算没算进统计（Q-001 退路时 false）。 */
@@ -142,7 +142,9 @@ export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {
   const state = input.states.find((s) => s.provider === id);
   // 第二期：Gemini 的 token 从 Antigravity 导入（R-020）；Q-001 退路时不算
   const tool = id === 'claude' || id === 'codex' ? id : id === 'gemini' && input.geminiIncluded !== false ? 'antigravity' : null;
-  const sess = id === 'claude' || id === 'codex' ? input.sessions?.[id] : undefined;
+  const sessionTool = tool === 'antigravity' && input.geminiSessionsIncluded !== true ? null : tool;
+  const sess = sessionTool ? input.sessions?.[sessionTool] : undefined;
+  const logSessionCount = id === 'claude' || id === 'codex' ? metrics?.activeSessions.byTool[id] : undefined;
   const base = {
     id,
     displayName: DISPLAY_NAMES[id],
@@ -154,8 +156,8 @@ export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {
       tokens: tool && metrics ? metrics.monthByTool[tool] : null, costUsd: tool && metrics ? metrics.monthCostByTool[tool] : null,
       unpricedModels: tool && metrics ? metrics.monthUnpricedByTool[tool] : [],
     },
-    activeSessions: sess ? sess.total : tool && metrics ? metrics.activeSessions.byTool[tool] : 0,
-    sessions: sess ? sess.list : [],
+    activeSessions: sess?.total ?? logSessionCount ?? 0,
+    sessions: sess?.list ?? [],
     resets: id === 'deepseek' ? null : resetCredits(input.resets?.[id]),
   };
 
