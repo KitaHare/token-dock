@@ -133,6 +133,7 @@ export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {
     month: { tokens: tool && metrics ? metrics.monthByTool[tool] : null, costUsd: null },
     activeSessions: tool && metrics ? metrics.activeSessions.byTool[tool] : 0,
     sessions: [],
+    resets: null,
   };
 
   if (id === 'deepseek') {

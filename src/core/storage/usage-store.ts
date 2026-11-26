@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { sanitizeTitle } from '../ingest/title';
-import type { BalanceReading, QuotaProvider, QuotaReading, QuotaStore, SessionInfo, Tool, UsageEvent } from '../types';
+import type { BalanceReading, PriceOverride, PriceRates, QuotaProvider, QuotaReading, QuotaStore, ResetCreditsReading, SessionInfo, Tool, UsageEvent } from '../types';
 
 export interface FileCursor {
   path: string;
@@ -108,6 +108,37 @@ const sessionMerge = ['title', 'lastModel', 'contextTokens', 'contextLimit'].map
  * - 已存的标题按新规则（任何字母表的邮箱）重新去隐私。
  * 只在这一次升级里做；新建的库直接走到第 2 版，删除对空表没有影响。
  */
+/**
+ * 第 4 版（第二期，plan/04-dashboard/PLAN.md 2.2；plan/05-reset-count/PLAN.md 2.2）：
+ * - 两条索引：按工具 + 时间、按工具 + 会话 + 时间（趋势按工具筛、运行中会话求和用）。
+ * - price_overrides：用户手填的单价（美元 / token）。
+ * - reset_credits：重置卡读数，数字变了才写一行。
+ * - Claude 子代理以后单独记一行会话（派活单 06）。旧库里子代理的数据混在父会话那一行，
+ *   所以清掉 Claude 的会话行和读取进度，下次启动时全部重读：用量记录按去重键合并，不会重复。
+ */
+const schemaV4 = `
+  CREATE INDEX IF NOT EXISTS usage_events_tool_ts ON usage_events(tool, ts);
+  CREATE INDEX IF NOT EXISTS usage_events_session ON usage_events(tool, sessionId, ts);
+  CREATE TABLE IF NOT EXISTS price_overrides (
+    model TEXT PRIMARY KEY, input REAL NOT NULL, output REAL NOT NULL,
+    cacheRead REAL, cacheWrite REAL, cacheWrite1h REAL, updatedAt INTEGER NOT NULL
+  ) STRICT, WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS reset_credits (
+    id INTEGER PRIMARY KEY, provider TEXT NOT NULL, count INTEGER NOT NULL,
+    expiresAt TEXT NOT NULL, seenAt INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS reset_credits_latest ON reset_credits(provider, seenAt DESC, id DESC);
+`;
+
+function migrateToV4(db: DatabaseSync): void {
+  db.exec(schemaV4);
+  db.exec(`
+    DELETE FROM sessions WHERE tool = 'claude';
+    DELETE FROM file_cursors WHERE tool = 'claude';
+    PRAGMA user_version = 4;
+  `);
+}
+
 function migrateToV2(db: DatabaseSync): void {
   db.exec(`
     DELETE FROM usage_events WHERE tool = 'codex' AND key LIKE 'codex:%:%';
@@ -204,7 +235,11 @@ export class UsageStore implements QuotaStore {
         db.exec('PRAGMA user_version = 3;');
         version = 3;
       }
-      if (version !== 3) throw new Error(`Unsupported usage database version: ${version}`);
+      if (version === 3) {
+        migrateToV4(db);
+        version = 4;
+      }
+      if (version !== 4) throw new Error(`Unsupported usage database version: ${version}`);
       db.exec('COMMIT');
       return new UsageStore(db);
     } catch (error) {
@@ -377,6 +412,67 @@ export class UsageStore implements QuotaStore {
 
   private balanceRow(): BalanceRow | undefined {
     return this.statements.latestBalance.get() as unknown as BalanceRow | undefined;
+  }
+
+  // ---------- 第二期：手填单价（派活单 04 调用） ----------
+
+  listPriceOverrides(): PriceOverride[] {
+    type Row = PriceRates & { model: string; updatedAt: number };
+    return (this.db.prepare('SELECT * FROM price_overrides ORDER BY model').all() as unknown as Row[])
+      .map(({ model, updatedAt, input, output, cacheRead, cacheWrite, cacheWrite1h }) => ({
+        model, updatedAt, rates: { input, output, cacheRead, cacheWrite, cacheWrite1h },
+      }));
+  }
+
+  /** rates 为 null 时删掉这个模型的手填单价。 */
+  setPriceOverride(model: string, rates: PriceRates | null, now: number): void {
+    if (rates === null) {
+      this.db.prepare('DELETE FROM price_overrides WHERE model = ?').run(model);
+      return;
+    }
+    this.db.prepare(`
+      INSERT INTO price_overrides (model, input, output, cacheRead, cacheWrite, cacheWrite1h, updatedAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (model) DO UPDATE SET input = excluded.input, output = excluded.output,
+        cacheRead = excluded.cacheRead, cacheWrite = excluded.cacheWrite,
+        cacheWrite1h = excluded.cacheWrite1h, updatedAt = excluded.updatedAt
+    `).run(model, rates.input, rates.output, rates.cacheRead, rates.cacheWrite, rates.cacheWrite1h, now);
+  }
+
+  // ---------- 第二期：重置卡（第 05 轮） ----------
+
+  /** 数字（张数、过期时间）没变时只更新读数时间；比库里最新的还旧就不写。 */
+  saveResetCredits(reading: ResetCreditsReading): void {
+    this.transaction(() => {
+      const latest = this.latestResetCredits(reading.provider);
+      if (latest && reading.seenAt < latest.seenAt) return;
+      const expiresAt = JSON.stringify(reading.expiresAt);
+      if (latest && latest.count === reading.count && JSON.stringify(latest.expiresAt) === expiresAt) {
+        this.db.prepare(`
+          UPDATE reset_credits SET seenAt = ? WHERE id = (
+            SELECT id FROM reset_credits WHERE provider = ? ORDER BY seenAt DESC, id DESC LIMIT 1
+          )
+        `).run(reading.seenAt, reading.provider);
+        return;
+      }
+      this.db.prepare('INSERT INTO reset_credits (provider, count, expiresAt, seenAt) VALUES (?, ?, ?, ?)')
+        .run(reading.provider, reading.count, expiresAt, reading.seenAt);
+    });
+  }
+
+  latestResetCredits(provider: QuotaProvider): ResetCreditsReading | null {
+    const row = this.db.prepare(
+      'SELECT count, expiresAt, seenAt FROM reset_credits WHERE provider = ? ORDER BY seenAt DESC, id DESC LIMIT 1',
+    ).get(provider) as { count: number; expiresAt: string; seenAt: number } | undefined;
+    if (!row) return null;
+    let expiresAt: number[] = [];
+    try {
+      const parsed: unknown = JSON.parse(row.expiresAt);
+      if (Array.isArray(parsed)) expiresAt = parsed.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    } catch {
+      // 坏了就当没有过期时间
+    }
+    return { provider, count: row.count, expiresAt, seenAt: row.seenAt };
   }
 
   /** @internal The rollout keeps its identity when it is moved to the archive. */

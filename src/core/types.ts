@@ -105,3 +105,75 @@ export interface QuotaStore {
   saveBalance(r: BalanceReading): void;
   latestBalance(): BalanceReading | null;
 }
+
+// ---------------- 第二期（第 04、05 轮）----------------
+// 方案：plan/04-dashboard/PLAN.md 2.2、2.3；plan/05-reset-count/PLAN.md 2.2、2.3。由主控定死，派活的 Codex 只能照着实现。
+
+/** 一个模型某一档的单价，单位是「美元 / token」（LiteLLM 原始单位）。缺的项是 null，按 PLAN.md 2.2 的补法补。 */
+export interface PriceRates {
+  input: number;
+  output: number;
+  cacheRead: number | null;
+  /** 5 分钟缓存写（Codex 不分档，也用这个）。 */
+  cacheWrite: number | null;
+  cacheWrite1h: number | null;
+}
+
+/** 一个模型的价格：基础单价 + 可选的长上下文阶梯（一次请求的输入侧超过 threshold token 时，整次用 rates）。 */
+export interface ModelPrice {
+  base: PriceRates;
+  longContext: { threshold: number; rates: PriceRates } | null;
+  /** LiteLLM 的 max_input_tokens，用来算 Claude 的上下文占用；没有就是 null。 */
+  maxInputTokens: number | null;
+}
+
+export type PriceSource = 'override' | 'litellm' | 'bundled';
+
+export interface ResolvedPrice {
+  price: ModelPrice;
+  source: PriceSource;
+  /** 配到的价格表条目名（如 gemini/gemini-4-neon）；手填的是 null。 */
+  matchedKey: string | null;
+}
+
+/** 五类计费 token（推理已含在输出里，不单独计费）。 */
+export interface TokenCounts {
+  uncachedInput: number;
+  cacheWrite5m: number;
+  cacheWrite1h: number;
+  cacheRead: number;
+  output: number;
+}
+
+/**
+ * 统计（派活单 06）只通过这个接口拿单价、算费用；价格（派活单 04）实现它。
+ * 费用 = Σ 各类 token × 单价（补法见 PLAN.md 2.2），不在这里四舍五入。
+ */
+export interface PricingLookup {
+  /** 配不上就是 null（这个模型没有单价）。 */
+  resolve(tool: Tool, model: string): ResolvedPrice | null;
+  /** 长上下文阶梯的门槛（token）；这个模型没有阶梯或没有单价就是 null。 */
+  threshold(tool: Tool, model: string): number | null;
+  /**
+   * 一组 token 的费用（美元）。longContext = 这组 token 全部来自「输入侧超过门槛」的请求，用阶梯单价算。
+   * 没有单价返回 null。
+   */
+  cost(tool: Tool, model: string, counts: TokenCounts, longContext: boolean): number | null;
+  /** 上下文上限（max_input_tokens）；查不到是 null。 */
+  contextLimit(tool: Tool, model: string): number | null;
+}
+
+/** 用户手填的单价（覆盖价格表），单位同 PriceRates。 */
+export interface PriceOverride {
+  model: string;
+  rates: PriceRates;
+  updatedAt: number;
+}
+
+/** 重置卡的一次读数（第 05 轮）。expiresAt 是可用的卡的过期时间，UTC 毫秒，早的在前。 */
+export interface ResetCreditsReading {
+  provider: QuotaProvider;
+  count: number;
+  expiresAt: number[];
+  seenAt: number;
+}

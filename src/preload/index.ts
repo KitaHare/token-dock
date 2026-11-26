@@ -3,7 +3,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import { IPC, type TokenDockApi, type ViewName } from '../shared/contracts';
 
-const VIEWS: ViewName[] = ['dock', 'card', 'settings', 'edge'];
+const VIEWS: ViewName[] = ['dock', 'card', 'settings', 'edge', 'dashboard'];
 const raw = new URLSearchParams(location.search).get('view');
 const view: ViewName = VIEWS.includes(raw as ViewName) ? (raw as ViewName) : 'dock';
 
@@ -24,8 +24,17 @@ const api: TokenDockApi = {
   updateSettings: (patch) => ipcRenderer.invoke(IPC.updateSettings, patch),
   previewSettings: (patch) => ipcRenderer.send(IPC.previewSettings, patch),
   reportContentSize: (size) => ipcRenderer.send(IPC.reportContentSize, size),
-  openSettings: () => ipcRenderer.send(IPC.openSettings),
+  openSettings: (tab) => ipcRenderer.send(IPC.openSettings, tab),
   closeSettings: () => ipcRenderer.send(IPC.closeSettings),
+  openDashboard: () => ipcRenderer.send(IPC.openDashboard),
+  dashboardAction: (action) => ipcRenderer.send(IPC.dashboardAction, action),
+  getOverview: () => ipcRenderer.invoke(IPC.getOverview),
+  getTrends: (query) => ipcRenderer.invoke(IPC.getTrends, query),
+  getPricing: () => ipcRenderer.invoke(IPC.getPricing),
+  syncPricing: () => ipcRenderer.invoke(IPC.syncPricing),
+  setPriceOverride: (model, per1M) => ipcRenderer.invoke(IPC.setPriceOverride, model, per1M),
+  onPricingChanged: (cb) => subscribe(IPC.pricingChanged, cb),
+  onSettingsTab: (cb) => subscribe(IPC.settingsTab, cb),
   hoverEnter: (id, rect) => ipcRenderer.send(IPC.hoverEnter, id, rect),
   hoverLeave: () => ipcRenderer.send(IPC.hoverLeave),
   togglePin: (id, rect) => ipcRenderer.send(IPC.togglePin, id, rect),

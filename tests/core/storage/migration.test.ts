@@ -11,7 +11,7 @@ const event = (key: string, sessionId: string): UsageEvent => ({
   tool: 'codex', key, sessionId, ts, model: 'gpt-fake', uncachedInput: 10, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 5, reasoning: 0,
 });
 
-it('旧版（第 1 版）的库打开时升级：删旧键的 Codex 老格式记录、清 Codex 读取进度、标题重新去邮箱（审查第 1 轮跟进）', async () => {
+it('旧版（第 1 版）的库打开时一路升到第 4 版：删旧键的 Codex 老格式记录、清 Codex 和 Claude 的读取进度（审查第 1 轮跟进；第二期）', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-migrate-'));
   const file = join(dir.path, 'usage.db');
   const old = UsageStore.open(file);
@@ -27,15 +27,43 @@ it('旧版（第 1 版）的库打开时升级：删旧键的 Codex 老格式记
 
   const store = UsageStore.open(file);
   expect(store.sumByTool(0, ts + 1).codex).toMatchObject({ total: 15, events: 1 });
-  expect(store.listCursors().map((c) => c.tool)).toEqual(['claude']);
+  // 第 2 版清了 Codex 的进度，第 4 版清了 Claude 的进度（Claude 子代理要重读）
+  expect(store.listCursors()).toEqual([]);
   store.close();
 
   const check = new DatabaseSync(file, { readOnly: true });
-  expect((check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(3);
-  const title = (check.prepare("SELECT title FROM sessions WHERE sessionId = 'claude-s1'").get() as { title: string }).title;
-  expect(title).not.toContain('@');
-  expect(title).toContain('修');
+  expect((check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(4);
+  // 第 2 版去过邮箱的 Claude 标题，在第 4 版随 Claude 会话行一起清掉，下次导入时从日志重读（重读时同样去邮箱）
+  expect(check.prepare("SELECT COUNT(*) AS n FROM sessions WHERE tool = 'claude'").get()).toEqual({ n: 0 });
   check.close();
+});
+
+it('第 3 版的库升到第 4 版：只清 Claude 的会话和读取进度，Codex 的照旧；用量记录一条不少；新表能用', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-migrate-'));
+  const file = join(dir.path, 'usage.db');
+  const old = UsageStore.open(file);
+  old.upsertEvents([event('codex:resp_keep', 'root-c')]);
+  old.upsertSession({ tool: 'codex', sessionId: 'root-c', parentSessionId: null, title: null, firstTs: ts, lastTs: ts, lastModel: 'gpt-fake', contextTokens: 10, contextLimit: 100 });
+  old.upsertSession({ tool: 'claude', sessionId: 'claude-root', parentSessionId: null, title: null, firstTs: ts, lastTs: ts, lastModel: 'claude-fake', contextTokens: 999, contextLimit: null });
+  old.setCursor({ path: 'C:/fake/rollout-2.jsonl', tool: 'codex', headHash: 'h', offset: 10, size: 10, mtimeMs: 1, state: null, lastEventTs: ts });
+  old.setCursor({ path: 'C:/fake/claude-2.jsonl', tool: 'claude', headHash: 'h', offset: 10, size: 10, mtimeMs: 1, state: null, lastEventTs: ts });
+  old.close();
+  const raw = new DatabaseSync(file);
+  raw.exec('PRAGMA user_version = 3;');
+  raw.close();
+
+  const store = UsageStore.open(file);
+  expect(store.sumByTool(0, ts + 1).codex).toMatchObject({ events: 1 });
+  expect(store.listCursors().map((c) => c.tool)).toEqual(['codex']);
+  expect(store.sessionsActiveSince(0).map((s) => s.tool)).toEqual(['codex']);
+
+  store.setPriceOverride('codex-auto-review', { input: 2e-6, output: 1e-5, cacheRead: null, cacheWrite: null, cacheWrite1h: null }, ts);
+  expect(store.listPriceOverrides()).toEqual([
+    { model: 'codex-auto-review', updatedAt: ts, rates: { input: 2e-6, output: 1e-5, cacheRead: null, cacheWrite: null, cacheWrite1h: null } },
+  ]);
+  store.setPriceOverride('codex-auto-review', null, ts);
+  expect(store.listPriceOverrides()).toEqual([]);
+  store.close();
 });
 
 it('新建的库直接升到最新版，再次打开不重复升级', async () => {
