@@ -16,7 +16,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 for (let i = 0; i < 100; i++) {
   const s = globalThis.__tokendock?.wm.getSnapshot();
   if (s && s.providers.every((p) => p.status !== 'loading')) {
-    for (const p of s.providers) console.log(p.id, p.status, p.issue, JSON.stringify(p.notice), p.updatedAt);
+    for (const p of s.providers) console.log(p.id, p.status, p.issue, JSON.stringify(p.notice), p.updatedAt, 'plan=' + p.plan);
     break;
   }
   await sleep(200);

@@ -265,3 +265,29 @@ describe('修 bug 分支审查第 1 轮跟进', () => {
     host.stop();
   });
 });
+
+describe('第 03 轮：套餐', () => {
+  it('套餐单独读，读完就发出带套餐名的快照；Claude 额度读不到时卡片也带套餐', async () => {
+    const st = states({ claude: { reading: null, status: { ok: false, code: 'no-data' } } });
+    const quotaSvc = {
+      refresh: vi.fn(async () => {}),
+      states: vi.fn(() => st),
+      refreshPlan: vi.fn(async (id: string) => {
+        const i = st.findIndex((x) => x.provider === id);
+        st[i] = { ...st[i]!, plan: id === 'claude' ? 'Pro' : 'Google AI Pro' };
+      }),
+    };
+    const ingest = { runFastPass: vi.fn(async () => ({})), runBackfill: vi.fn(async () => ({})), pollActive: vi.fn(async () => ({})) };
+    const store = { sumByTool: vi.fn(() => ({ claude: { total: 0 }, codex: { total: 0 }, antigravity: { total: 0 } })), sessionsActiveSince: vi.fn(() => []), outputBetween: vi.fn(() => 0) };
+    const emitted: Array<{ providers: ProviderCard[] }> = [];
+    const host = new CoreHost({ store: store as never, ingest, quota: quotaSvc as never, emit: (s) => emitted.push(s), log: () => {}, now: () => now }, DEFAULT_SETTINGS);
+    await host.start();
+    host.stop();
+    expect(quotaSvc.refreshPlan).toHaveBeenCalledWith('claude');
+    expect(quotaSvc.refreshPlan).toHaveBeenCalledWith('gemini');
+    expect(quotaSvc.refreshPlan).not.toHaveBeenCalledWith('codex');
+    const last = emitted.at(-1)!;
+    expect(last.providers.find((p) => p.id === 'claude')?.plan).toBe('Pro');
+    expect(last.providers.find((p) => p.id === 'gemini')?.plan).toBe('Google AI Pro');
+  });
+});

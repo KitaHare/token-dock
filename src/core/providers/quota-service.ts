@@ -1,7 +1,7 @@
 import type { ProviderId } from '../../shared/contracts';
 import type { BalanceReading, QuotaReading, QuotaStore, QuotaWindowReading, SourceStatus } from '../types';
-import { readGeminiQuota, type GeminiDeps } from './antigravity';
-import { readClaudeQuota } from './claude-quota';
+import { readGeminiPlan, readGeminiQuota, type GeminiDeps } from './antigravity';
+import { readClaudePlan, readClaudeQuota } from './claude-quota';
 import { readCodexQuota } from './codex-quota';
 import { readDeepSeekBalance, type DeepSeekDeps } from './deepseek';
 import { failed, type SourceResult } from './source-result';
@@ -9,6 +9,8 @@ import { failed, type SourceResult } from './source-result';
 export interface QuotaServiceDeps {
   store: QuotaStore;
   claudeDir: string;
+  /** `~/.claude.json`：只从里面取套餐（R-017、C-008）；不给就不显示 Claude 套餐。 */
+  claudeConfigFile?: string;
   codexRoots: string[];
   gemini: GeminiDeps;
   deepseek: DeepSeekDeps;
@@ -21,16 +23,24 @@ export interface ProviderState {
   reading: QuotaReading | BalanceReading | null;
   status: SourceStatus;
   lastAttemptAt: number | null;
+  /** Claude、Gemini 的套餐（第 03 轮）：和额度分开读，额度读不到时也能显示。其他家就是读数里的 plan。 */
+  plan?: string | null;
 }
 
 const PROVIDERS: readonly ProviderId[] = ['claude', 'codex', 'gemini', 'deepseek'];
 type WindowKey = 'fiveHour' | 'week';
+/** 套餐很少变：每小时读一次；读不到时沿用上次的，5 分钟后再试（第 03 轮 PLAN.md 2.2）。 */
+export const PLAN_EVERY_MS = 60 * 60_000;
+export const PLAN_RETRY_MS = 5 * 60_000;
 const WINDOW_KEYS: readonly WindowKey[] = ['fiveHour', 'week'];
 
 export class QuotaService {
   private readonly attempts = new Map<ProviderId, Omit<ProviderState, 'provider'>>();
   /** 每家各自的在途查询：同一家正在查时不重复发请求，不同家互不等待（审查第 2 轮第 5 条）。 */
   private readonly inFlight = new Map<ProviderId, Promise<void>>();
+  /** Claude、Gemini 的套餐：上次读到的和下次该读的时间。 */
+  private readonly plans = new Map<'claude' | 'gemini', { plan: string | null; dueAt: number }>();
+  private readonly planInFlight = new Map<'claude' | 'gemini', Promise<void>>();
   /** 同一组家正在查时返回同一个 Promise（派活单 02 的约定）。 */
   private readonly inFlightSets = new Map<string, Promise<void>>();
 
@@ -65,11 +75,15 @@ export class QuotaService {
       const status: SourceStatus = this.isEnabled(provider)
         ? attempt?.status ?? { ok: false, code: 'no-data' }
         : { ok: false, code: 'disabled' };
+      const reading = attempt?.reading ?? this.latest(provider);
+      const readingPlan = reading && reading.provider !== 'deepseek' ? reading.plan : null;
+      const plan = provider === 'claude' || provider === 'gemini' ? this.plans.get(provider)?.plan ?? readingPlan : readingPlan;
       return {
         provider,
-        reading: attempt?.reading ?? this.latest(provider),
+        reading,
         status,
         lastAttemptAt: attempt?.lastAttemptAt ?? null,
+        plan,
       };
     });
   }
@@ -97,6 +111,10 @@ export class QuotaService {
     try {
       result = await this.read(provider, now);
       const read = result.reading;
+      // Claude、Gemini 的读数带上已知的套餐（套餐由 refreshPlan 单独读，这里不读、不等）
+      if ((provider === 'claude' || provider === 'gemini') && read && read.provider !== 'deepseek') {
+        read.plan = this.plans.get(provider)?.plan ?? (this.latest(provider) as QuotaReading | null)?.plan ?? null;
+      }
       // 最新的日志一时读不到、只读到更旧的时，不能让界面倒退到旧数字（审查第 1 轮第 5 条）
       const stored = read ? this.latest(provider) : null;
       if (read?.provider === 'deepseek') {
@@ -113,6 +131,42 @@ export class QuotaService {
     }
 
     this.attempts.set(provider, { ...result, lastAttemptAt: now });
+  }
+
+  /**
+   * 读 Claude、Gemini 的套餐（第 03 轮）：和额度各读各的，互不拖累（审查第 1 轮第 2 条）。
+   * 到点才读（每小时一次）；读不到沿用上次的、5 分钟后再试；同一家正在读时不重复读。
+   */
+  refreshPlan(provider: ProviderId): Promise<void> {
+    if ((provider !== 'claude' && provider !== 'gemini') || !this.isEnabled(provider)) return Promise.resolve();
+    const now = this.deps.now?.() ?? Date.now();
+    const state = this.plans.get(provider);
+    if (state && now < state.dueAt) return Promise.resolve();
+    const pending = this.planInFlight.get(provider);
+    if (pending) return pending;
+    const run = (async () => {
+      let fresh: string | null = null;
+      try {
+        fresh = provider === 'claude'
+          ? (this.deps.claudeConfigFile ? await readClaudePlan(this.deps.claudeConfigFile) : null)
+          : await readGeminiPlan(this.deps.gemini);
+      } catch {
+        fresh = null;
+      }
+      if (typeof fresh !== 'string') fresh = null;
+      const previous = this.plans.get(provider)?.plan ?? (this.latest(provider) as QuotaReading | null)?.plan ?? null;
+      this.plans.set(provider, fresh ? { plan: fresh, dueAt: now + PLAN_EVERY_MS } : { plan: previous, dueAt: now + PLAN_RETRY_MS });
+      // 读到新套餐、手上又有额度读数时，顺手存进库（Antigravity 关了以后还能显示上次的）
+      const attempt = this.attempts.get(provider);
+      const reading = attempt?.reading ?? this.latest(provider);
+      if (fresh && reading && reading.provider !== 'deepseek' && reading.plan !== fresh) {
+        const updated = { ...reading, plan: fresh };
+        this.deps.store.saveQuota(updated);
+        if (attempt) this.attempts.set(provider, { ...attempt, reading: updated });
+      }
+    })().finally(() => { this.planInFlight.delete(provider); });
+    this.planInFlight.set(provider, run);
+    return run;
   }
 
   private read(provider: ProviderId, now: number): Promise<SourceResult<QuotaReading | BalanceReading>> {

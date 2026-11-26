@@ -337,6 +337,33 @@ async function run() {
     await sleep(300);
   }
 
+  // 2c) 第 03 轮：悬停卡标题行显示 Claude、Gemini 的套餐（真实数据：本机应为 Pro、Google AI Pro）
+  {
+    const planOf = async (id) => {
+      hook.wm.hoverEnter(id, await anchor(id));
+      await sleep(500);
+      return js(cardWin(), 'document.querySelector(".card-inner .plan")?.textContent ?? null');
+    };
+    // 和本机验收值比（REQUIREMENTS.md 第 6 节：本机应为 Pro、Google AI Pro），不拿程序自己的数据当预期（第 03 轮审查第 1 轮第 6 条）。
+    // 换了机器或套餐时用环境变量改：VERIFY_CLAUDE_PLAN、VERIFY_GEMINI_PLAN
+    const want = { claude: process.env.VERIFY_CLAUDE_PLAN ?? 'Pro', gemini: process.env.VERIFY_GEMINI_PLAN ?? 'Google AI Pro' };
+    await waitFor(() => hook.wm.getSnapshot()?.providers.find((p) => p.id === 'gemini')?.plan, 10000);
+    const claudePlan = await planOf('claude');
+    check(`悬停 Claude，标题行显示「${want.claude}」`, claudePlan === want.claude, { 显示: claudePlan });
+    const geminiPlan = await planOf('gemini');
+    check(`悬停 Gemini，标题行显示「${want.gemini}」`, geminiPlan === want.gemini, { 显示: geminiPlan });
+    await showBackdrop('wall', rightRegion);
+    hook.wm.hoverEnter('gemini', await anchor('gemini'));
+    await sleep(600);
+    const s = await shoot(rightRegion);
+    save(s, 'wall-hover-gemini-plan.png', [pxRect(s, cardWin().getBounds()), pxRect(s, dockWin().getBounds())]);
+    hook.wm.hoverEnter('claude', await anchor('claude'));
+    await sleep(600);
+    const s2 = await shoot(rightRegion);
+    save(s2, 'wall-hover-claude-plan.png', [pxRect(s2, cardWin().getBounds()), pxRect(s2, dockWin().getBounds())]);
+    hook.wm.unpin();
+  }
+
   // 3) 彩色壁纸：窗口带着背景的颜色（不是灰板、黑板）
   await showBackdrop('wall', rightRegion);
   hook.wm.hoverEnter('codex', await anchor('codex'));
