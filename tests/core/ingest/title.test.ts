@@ -41,6 +41,8 @@ const titles = [
   { id: 'path-email', input: 'Open "/Users/someone@example.com Doe/repo"', expected: 'Open "…/repo"' },
   { id: 'linux-space', input: 'Open /home/jane doe/x', expected: 'Open …/x' },
   { id: 'path-end', input: 'Open /home/jane later today', expected: 'Open … later today' },
+  { id: 'home-path-user-id', input: "Open /home/demo user_id='team/synthetic'", expected: 'Open … …' },
+  { id: 'win-path-account-id', input: String.raw`Open C:\Users\demo account_id: team/x`, expected: 'Open … …' },
   { id: 'plain-user', input: '修复 user 登录', expected: '修复 user 登录' },
   { id: 'plain-userid', input: 'userId 字段说明', expected: 'userId 字段说明' },
   { id: 'plain-tenant', input: 'tenant 迁移', expected: 'tenant 迁移' },
