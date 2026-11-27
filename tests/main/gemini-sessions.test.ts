@@ -118,6 +118,31 @@ it('摘要读取未结束时合并并发刷新，Codex 标题仍可按自己的�
   expect(reads).toEqual(['summary-start', 'summary-end', 'conversation']);
 });
 
+it('Gemini 已入库的坏步骤时间不影响三家卡片更新', async () => {
+  activate('claude');
+  activate('codex');
+  activate('antigravity');
+  store.upsertSession({
+    tool: 'antigravity', sessionId: 'bad-gemini-time', parentSessionId: null, title: null,
+    firstTs: null, lastTs: 8_640_000_000_001_000, lastModel: null, contextTokens: null, contextLimit: null,
+  });
+  const log = vi.fn();
+  const { host } = createHost({ log });
+  await host.start();
+  await host.refreshNow();
+
+  const snapshot = host.snapshot();
+  expect(log).not.toHaveBeenCalledWith(expect.stringMatching(/统计出错|RangeError/));
+  expect(snapshot.runningSessions).toBe(3);
+  for (const [id, sessionId] of [
+    ['claude', 'claude-root'], ['codex', 'codex-root'], ['gemini', 'antigravity-root'],
+  ]) {
+    expect(snapshot.providers.find((card) => card.id === id)).toMatchObject({
+      activeSessions: 1, sessions: [{ sessionId }],
+    });
+  }
+});
+
 it('Gemini 会话关闭时不读摘要，继续读对话和显示速率', async () => {
   const { host, sync, poll } = createHost({ geminiSessions: false });
   activate('antigravity');

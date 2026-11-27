@@ -117,6 +117,8 @@ export function srText(card: ProviderCard, now: number, interval: DeepSeekInterv
 export function sessionTitle(s: ActiveSession): string {
   if (s.title) return s.title;
   const d = new Date(s.startedAt);
+  // 开始时间转不成时不写「NaN:NaN 开始」（第 06 轮审查第 2 轮第 2 条）
+  if (Number.isNaN(d.getTime())) return '未命名会话';
   return `未命名会话（${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} 开始）`;
 }
 

@@ -76,6 +76,45 @@ it('只有子会话先入库时仍能汇总根会话的用量和活动', () => {
   }
 });
 
+it('运行数与会话列表都跳过坏的最后活动时间和三天后的会话', () => {
+  const store = UsageStore.open(':memory:');
+  try {
+    store.upsertSession(session('bad-last', 8_640_000_000_001_000));
+    store.upsertSession(session('three-days-later', now + 3 * 86_400_000));
+    store.upsertSession(session('one-day-later', now + 86_400_000));
+    store.upsertSession(session('normal', now - 10));
+
+    expect(runningRoots(store, 'claude', now)).toEqual([
+      { sessionId: 'one-day-later', lastActiveAt: now + 86_400_000 },
+      { sessionId: 'normal', lastActiveAt: now - 10 },
+    ]);
+    const { list, total } = getActiveSessions(store, null, 'claude', now);
+    expect(total).toBe(2);
+    expect(list.map(({ sessionId }) => sessionId)).toEqual(['one-day-later', 'normal']);
+  } finally {
+    store.close();
+  }
+});
+
+it('开始时间无效的会话使用最后活动时间并保留其他行', () => {
+  const store = UsageStore.open(':memory:');
+  try {
+    const lastTs = now - 10;
+    store.upsertSession(session('bad-first', lastTs, { firstTs: -8_640_000_000_001_000 }));
+    store.upsertSession(session('normal', now - 20));
+
+    expect(getActiveSessions(store, null, 'claude', now)).toMatchObject({
+      total: 2,
+      list: [
+        { sessionId: 'bad-first', startedAt: new Date(lastTs).toISOString() },
+        { sessionId: 'normal', startedAt: new Date(firstTs).toISOString() },
+      ],
+    });
+  } finally {
+    store.close();
+  }
+});
+
 it('Gemini 孙会话的活动和用量算到根会话，上下文只看根会话', () => {
   const store = UsageStore.open(':memory:');
   try {

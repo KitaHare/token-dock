@@ -8,6 +8,8 @@ const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '�
 
 /** 多久以前：「刚刚」「5 分钟前」「3 小时前」「9 天前」。 */
 export function agoText(thenMs: number, nowMs: number): string {
+  // 第 06 轮审查第 2 轮第 2 条：时间转不成数时不显示「NaN 天前」
+  if (!Number.isFinite(thenMs) || !Number.isFinite(nowMs)) return '时间未知';
   const d = Math.max(0, nowMs - thenMs);
   if (d < MINUTE) return '刚刚';
   if (d < HOUR) return `${Math.floor(d / MINUTE)} 分钟前`;
@@ -17,6 +19,7 @@ export function agoText(thenMs: number, nowMs: number): string {
 
 /** 「1 分钟前更新」「刚刚更新」。 */
 export function updatedText(thenMs: number, nowMs: number): string {
+  if (!Number.isFinite(thenMs) || !Number.isFinite(nowMs)) return '更新时间未知';
   return `${agoText(thenMs, nowMs)}更新`;
 }
 

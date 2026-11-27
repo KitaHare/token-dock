@@ -5,15 +5,17 @@ import { sanitizeTitle } from './title';
 
 export interface AntigravitySummariesOptions { store: UsageStore; file: string; log?: (line: string) => void }
 
-interface Summary { title: string | null; parentSessionId: string | null }
+interface Summary { title: string | null; parentSessionId: string | null; status: string | null }
 interface SyncResult { opened: boolean; updated: number }
 
-function topLevelId(id: string, rows: ReadonlyMap<string, Summary>, roots: Map<string, string | null>): string | null {
+function topLevelId(
+  id: string, rows: ReadonlyMap<string, Summary>, lastRows: ReadonlyMap<string, Summary>, roots: Map<string, string | null>,
+): string | null {
   const visited = new Set<string>();
   let current = id;
   while (!roots.has(current) && !visited.has(current)) {
     visited.add(current);
-    const parent = rows.get(current)?.parentSessionId;
+    const parent = (rows.get(current) ?? lastRows.get(current))?.parentSessionId;
     if (parent == null) {
       roots.set(current, current);
       break;
@@ -26,31 +28,41 @@ function topLevelId(id: string, rows: ReadonlyMap<string, Summary>, roots: Map<s
   return root === id ? null : root;
 }
 
-function readSummaries(db: DatabaseSync): Map<string, Summary> {
+function readSummaries(db: DatabaseSync, lastRows: ReadonlyMap<string, Summary>): Map<string, Summary> {
   const rows = new Map<string, Summary>();
-  for (const { conversation_id, title, parent_conversation_id } of db.prepare(
-    'SELECT conversation_id, title, parent_conversation_id FROM conversation_summaries',
+  for (const { conversation_id, title, parent_conversation_id, status } of db.prepare(
+    'SELECT conversation_id, title, parent_conversation_id, status FROM conversation_summaries',
   ).iterate()) {
     if (typeof conversation_id !== 'string' || conversation_id === '') continue;
     rows.set(conversation_id, {
       title: typeof title === 'string' ? sanitizeTitle(title) : null,
       parentSessionId: typeof parent_conversation_id === 'string' ? parent_conversation_id || null : null,
+      status: typeof status === 'string' ? status : null,
     });
   }
   const roots = new Map<string, string | null>();
   // 解析完每个会话的根之后再替换上级，保证原始关系在整次解析中一致。
-  return new Map([...rows].map(([id, { title }]) => [id, { title, parentSessionId: topLevelId(id, rows, roots) }]));
+  return new Map([...rows].map(([id, row]) => [id, { ...row, parentSessionId: topLevelId(id, rows, lastRows, roots) }]));
 }
 
 export class AntigravitySummaries {
   private lastFingerprint: string | null = null;
-  private lastRows = new Map<string, Summary>();
+  private readonly lastRows = new Map<string, Summary>();
   private inFlight: Promise<SyncResult> | null = null;
 
   constructor(private readonly options: AntigravitySummariesOptions) {}
 
   sync(): Promise<SyncResult> {
     return this.inFlight ??= this.read().finally(() => { this.inFlight = null; });
+  }
+
+  /** true = 摘要库说已经停了；false = 在跑；undefined = 不知道。 */
+  isIdle(conversationId: string): boolean | undefined {
+    const status = this.lastRows.get(conversationId)?.status;
+    if (!status) return undefined;
+    if (/IDLE|ERROR|FAIL|CANCEL/i.test(status)) return true;
+    if (/RUNNING/i.test(status)) return false;
+    return undefined;
   }
 
   private async read(): Promise<SyncResult> {
@@ -70,7 +82,7 @@ export class AntigravitySummaries {
       let rows: Map<string, Summary>;
       try {
         db.exec('PRAGMA busy_timeout = 50; PRAGMA query_only = ON');
-        rows = readSummaries(db);
+        rows = readSummaries(db, this.lastRows);
       } finally {
         db.close();
       }
@@ -87,7 +99,8 @@ export class AntigravitySummaries {
         }
       });
       this.lastFingerprint = fingerprint;
-      this.lastRows = rows;
+      // 摘要行消失后保留上次的上级、标题和状态，供后续同步使用。
+      for (const [id, row] of rows) this.lastRows.set(id, row);
       return { opened, updated: changes.length };
     } catch (error) {
       try {

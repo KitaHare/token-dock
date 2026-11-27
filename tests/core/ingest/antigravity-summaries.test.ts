@@ -84,10 +84,44 @@ it('摘要库只把允许的字段导入用量库，不存预览、摘要或搜�
   }
 });
 
-it('摘要读取源码只有明确的三列投影', () => {
+it('摘要读取源码只有明确的四列投影', () => {
   const source = readFileSync(new URL('../../../src/core/ingest/antigravity-summaries.ts', import.meta.url), 'utf8');
-  expect(source).toContain('SELECT conversation_id, title, parent_conversation_id FROM conversation_summaries');
+  expect(source).toContain('SELECT conversation_id, title, parent_conversation_id, status FROM conversation_summaries');
   expect(source).not.toMatch(/\b(?:preview|raw_summary|user_body|agent_body)\b|conversations_fts|\bSELECT\s*\*/i);
+});
+
+it('摘要状态只留在内存，摘要行消失或读取失败后沿用上次状态', async () => {
+  const db = createSummaries();
+  const statuses = [
+    ['idle', 'CASCADE_RUN_STATUS_idle', true],
+    ['error', 'CASCADE_RUN_STATUS_ERROR', true],
+    ['failed', 'cascade_run_status_failed', true],
+    ['cancelled', 'CASCADE_RUN_STATUS_CANCELLED', true],
+    ['running', 'CASCADE_RUN_STATUS_Running', false],
+    ['unknown', 'CASCADE_RUN_STATUS_PENDING', undefined],
+    ['empty', '', undefined],
+    ['unset', null, undefined],
+  ] as const;
+  const insert = db.prepare('INSERT INTO conversation_summaries (conversation_id, status) VALUES (?, ?)');
+  for (const [id, status] of statuses) insert.run(id, status);
+  const checkStatuses = () => {
+    for (const [id, , idle] of statuses) expect(summaries.isIdle(id), id).toBe(idle);
+    expect(summaries.isIdle('absent')).toBeUndefined();
+  };
+  expect(await summaries.sync()).toEqual({ opened: true, updated: statuses.length });
+  checkStatuses();
+  expect(readFileSync(usageFile).includes('CASCADE_RUN_STATUS')).toBe(false);
+  expect(readFileSync(`${usageFile}-wal`).includes('CASCADE_RUN_STATUS')).toBe(false);
+  expect(logs).toEqual([]);
+
+  db.exec("DELETE FROM conversation_summaries WHERE conversation_id = 'cancelled'");
+  expect(await summaries.sync()).toEqual({ opened: true, updated: 0 });
+  checkStatuses();
+
+  db.exec('ALTER TABLE conversation_summaries RENAME COLUMN status TO run_status');
+  expect(await summaries.sync()).toEqual({ opened: true, updated: 0 });
+  expect(logs).toEqual(['Antigravity summaries: Error']);
+  checkStatuses();
 });
 
 it('清洗与更新标题，归并多层上级，成环时归为顶层', async () => {

@@ -9,8 +9,6 @@ import { readWireFields } from './protobuf-wire';
 export const SEEN_MAX_AGE_MS = 10 * 60_000;
 export const WAKE_GAP_MS = 2 * 60_000;
 export const IN_PROGRESS_STATUS: ReadonlySet<number> = new Set([1, 2, 8]);
-/** 「进行中、文件在变」要这么久之内连续两次变化才算动静（审查第 1 轮第 3 条；Gemini 复核：长命令每 30–90 秒才输出一段，从 20 秒放宽到 60 秒）。 */
-export const PROGRESS_REPEAT_MS = 60_000;
 
 export interface AntigravityIngestOptions {
   store: UsageStore;
@@ -18,6 +16,7 @@ export interface AntigravityIngestOptions {
   dir: string;
   now?: () => number;
   log?: (line: string) => void;
+  conversationIdle?: (sessionId: string) => boolean | undefined;
 }
 
 export interface AntigravityPollResult {
@@ -69,7 +68,6 @@ interface ModelNameCache { lastIdx: number; names: Map<number, string> }
 interface CommittedConversation { fingerprint: string; maxIdx?: bigint; modelNames?: ModelNameCache }
 interface ConversationState {
   observedFingerprint: string;
-  lastChangedAt?: number;
   committed?: CommittedConversation;
 }
 
@@ -122,18 +120,20 @@ function readModelNames(db: DatabaseSync, cache: ModelNameCache | undefined): Mo
   return { lastIdx, names };
 }
 
-function timestampMs(timestamp: Uint8Array | undefined): number | undefined {
+const minStepTs = Date.UTC(2000, 0, 1);
+
+function timestampMs(timestamp: Uint8Array | undefined, maxTs: number): number | undefined {
   if (!timestamp) return;
   const seconds = readWireFields(timestamp, { varints: [1] }).varints.get(1);
   if (seconds === undefined) return;
   const ts = seconds * 1000;
-  return Number.isSafeInteger(ts) ? ts : undefined;
+  return Number.isSafeInteger(ts) && ts >= minStepTs && ts <= maxTs ? ts : undefined;
 }
 
-function stepTime(metadata: unknown): number | undefined {
+function stepTime(metadata: unknown, maxTs: number): number | undefined {
   if (!(metadata instanceof Uint8Array)) return;
   try {
-    return timestampMs(readWireFields(metadata, { bytes: [1] }).bytes.get(1));
+    return timestampMs(readWireFields(metadata, { bytes: [1] }).bytes.get(1), maxTs);
   } catch {
     return undefined;
   }
@@ -145,10 +145,11 @@ function readStep(
   sessionId: string,
   idx: number,
   modelNames: ReadonlyMap<number, string>,
+  maxTs: number,
 ): UsageEvent | number | undefined {
   try {
     const { bytes } = readWireFields(metadata, { bytes: [1, 9] });
-    const ts = timestampMs(bytes.get(1));
+    const ts = timestampMs(bytes.get(1), maxTs);
     if (ts === undefined) return;
 
     const usage = bytes.get(9);
@@ -206,21 +207,22 @@ function readRecentSteps(db: DatabaseSync) {
 function readConversation(db: DatabaseSync, sessionId: string, offset: number, modelNames: ReadonlyMap<number, string>, now: number): ConversationBatch {
   const { recent, hasStepType } = readRecentSteps(db);
   const lastStep = recent[0];
+  const maxTs = now + 86_400_000;
   const inProgress = recent.some(({ status, metadata }) => typeof status === 'bigint' && IN_PROGRESS_STATUS.has(Number(status))
-    && (stepTime(metadata) ?? -Infinity) >= now - IN_PROGRESS_MAX_AGE_MS);
+    && (stepTime(metadata, maxTs) ?? -Infinity) >= now - IN_PROGRESS_MAX_AGE_MS);
   const firstStep = db.prepare('SELECT metadata FROM steps ORDER BY idx ASC LIMIT 1').get();
   // 缺少 step_type 时无法识别用量行，仍可更新会话的步骤序号和时间。
   const steps = hasStepType ? db.prepare('SELECT idx, metadata FROM steps WHERE step_type = 15 AND idx > ? ORDER BY idx DESC') : undefined;
   steps?.setReadBigInts(true);
   const events: UsageEvent[] = [];
-  let firstTs = stepTime(firstStep?.metadata) ?? Infinity;
+  let firstTs = stepTime(firstStep?.metadata, maxTs) ?? Infinity;
   let latest: UsageEvent | undefined;
   let nextOffset = offset;
   // 倒序读取时，latest 是当前行之后时间最新的用量。每条仍需等待的行都把游标往前留一行。
   for (const { idx, metadata } of steps?.iterate(offset - 3) ?? []) {
     const index = typeof idx === 'bigint' ? Number(idx) : NaN;
     if (!Number.isSafeInteger(index) || !(metadata instanceof Uint8Array)) continue;
-    const step = readStep(metadata, sessionId, index, modelNames);
+    const step = readStep(metadata, sessionId, index, modelNames, maxTs);
     if (step === undefined) continue;
     if (typeof step === 'number') {
       if (index > offset && latest && latest.ts - step < PENDING_WAIT_MS) nextOffset = index - 1;
@@ -235,17 +237,20 @@ function readConversation(db: DatabaseSync, sessionId: string, offset: number, m
   return {
     events: events.reverse(), offset: nextOffset, latest,
     firstTs: Number.isFinite(firstTs) ? firstTs : null,
-    lastStepTs: stepTime(lastStep?.metadata),
+    lastStepTs: stepTime(lastStep?.metadata, maxTs),
     maxIdx: typeof lastStep?.idx === 'bigint' ? lastStep.idx : undefined,
     inProgress,
   };
 }
 
+type CatchUp = 'startup' | 'wake';
+
 export class AntigravityIngest {
   private lastPoll?: Promise<AntigravityPollResult>;
   private lastPollAt?: number;
+  private firstAttemptAt?: number;
   private readonly conversations = new Map<string, ConversationState>();
-  private readonly pendingCatchUp = new Set<string>();
+  private readonly pendingCatchUp = new Map<string, CatchUp>();
   private seenOutput: SeenOutput[] = [];
 
   constructor(private readonly options: AntigravityIngestOptions) {}
@@ -271,7 +276,9 @@ export class AntigravityIngest {
   private async scan(): Promise<AntigravityPollResult> {
     const result: AntigravityPollResult = { inserted: 0, opened: 0, skipped: 0, activityChanged: false };
     const now = this.options.now?.() ?? Date.now();
-    const catchUp = this.lastPollAt === undefined || now - this.lastPollAt > WAKE_GAP_MS;
+    // 第一次 poll 的时间在尝试读取目录前记下，目录尚未创建也算。
+    this.firstAttemptAt ??= now;
+    const catchUp = this.lastPollAt === undefined ? 'startup' : now - this.lastPollAt > WAKE_GAP_MS ? 'wake' : undefined;
     this.seenOutput = this.seenOutput.filter(({ seenAt }) => seenAt >= now - WAKE_GAP_MS);
     let directory: string;
     let entries: Dirent[];
@@ -288,12 +295,12 @@ export class AntigravityIngest {
     const files = entries.filter((entry) => entry.isFile() && entry.name.endsWith('.db'))
       .map(({ name }) => ({ path: join(directory, name), sessionId: name.slice(0, -3) }));
     if (catchUp) {
-      for (const { path } of files) this.pendingCatchUp.add(path);
+      for (const { path } of files) this.pendingCatchUp.set(path, catchUp);
     }
 
     for (const { path, sessionId } of files) {
       try {
-        const completed = await this.importFile(path, sessionId, now, !this.pendingCatchUp.has(path), result);
+        const completed = await this.importFile(path, sessionId, now, this.pendingCatchUp.get(path), result);
         if (completed) this.pendingCatchUp.delete(path);
       } catch {
         result.skipped++;
@@ -311,23 +318,22 @@ export class AntigravityIngest {
     return result;
   }
 
-  private async importFile(path: string, sessionId: string, now: number, live: boolean, result: AntigravityPollResult): Promise<boolean> {
+  private async importFile(
+    path: string, sessionId: string, now: number, catchUp: CatchUp | undefined, result: AntigravityPollResult,
+  ): Promise<boolean> {
     const fingerprint = await antigravityFingerprint(path);
     if (!fingerprint) return false;
     const fingerprintJson = JSON.stringify(fingerprint);
     const remembered = this.conversations.get(path);
     if (remembered?.observedFingerprint === fingerprintJson && remembered.committed?.fingerprint === fingerprintJson) return true;
-    const { store } = this.options;
+    const { store, conversationIdle } = this.options;
     const cursor = store.getCursor(path);
     const previous = remembered?.committed ?? readCursorState(cursor?.state);
     const previouslyObserved = remembered?.observedFingerprint ?? previous?.fingerprint;
     const changed = previouslyObserved !== undefined && previouslyObserved !== fingerprintJson;
-    const lastChangedAt = remembered?.lastChangedAt;
-    const repeatedChange = changed && lastChangedAt !== undefined && now - lastChangedAt <= PROGRESS_REPEAT_MS;
     // 指纹观测独立于导入事务，重试同一个指纹时仍可读库，但不会重复计为变化。
     const conversation: ConversationState = {
       observedFingerprint: fingerprintJson,
-      lastChangedAt: changed ? now : lastChangedAt,
       committed: previous,
     };
     this.conversations.set(path, conversation);
@@ -351,6 +357,9 @@ export class AntigravityIngest {
       db.close();
     }
 
+    // 只有启动追平时，第一步发生在启动秒及之后的库才按实时处理。
+    const live = catchUp === undefined || (catchUp === 'startup' && this.firstAttemptAt !== undefined
+      && batch.firstTs !== null && batch.firstTs >= Math.floor(this.firstAttemptAt / 1000) * 1000);
     const seen: SeenOutput[] = [];
     const lastEventTs = Math.max(batch.latest?.ts ?? -Infinity, cursor?.lastEventTs ?? -Infinity);
     const { inserted, movedToNow } = store.transaction(() => {
@@ -364,7 +373,8 @@ export class AntigravityIngest {
         const previousLastTs = store.sessionLastTs('antigravity', sessionId);
         // 旧游标没有最大步序号，第一次读到变化时先补基线。全新的库从第一步起算。
         const newStep = previous?.maxIdx !== undefined ? batch.maxIdx > previous.maxIdx : !cursor;
-        const active = live && (newStep || inserted > 0 || (batch.inProgress && repeatedChange));
+        const active = live && (newStep || inserted > 0
+          || (batch.inProgress && changed && conversationIdle?.(sessionId) !== true));
         const recordedTs = Math.max(batch.lastStepTs ?? -Infinity, lastEventTs);
         const lastTs = Math.max(previousLastTs ?? -Infinity, live ? (active ? now : -Infinity) : recordedTs);
         // 比用量时间而不是活动时间：尾部重读里较旧的回复不能替换最新模型和上下文。

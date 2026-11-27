@@ -1,6 +1,8 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
+import { AntigravitySummaries } from '../../../src/core/ingest/antigravity-summaries';
 import { CodexTitles } from '../../../src/core/ingest/codex-titles';
 import { createLogDecoder } from '../../../src/core/ingest/log-records';
 import { UsageStore } from '../../../src/core/storage/usage-store';
@@ -18,6 +20,22 @@ const titles = [
   { id: 'win-path', input: String.raw`打开 C:\Users\someone\proj 看看`, expected: String.raw`打开 …\proj 看看` },
   { id: 'unix-path', input: '看 /home/someone/x 和 /Users/someone/y', expected: '看 …/x 和 …/y' },
   { id: 'plain-words', input: '修复 user 登录 userId 字段 tenant 迁移', expected: '修复 user 登录 userId 字段 tenant 迁移' },
+  { id: 'double-quotes', input: 'Check {"account_id":"123456789"}', expected: 'Check {…}' },
+  { id: 'quoted-email', input: 'Check {"userId":"someone@example.com abc 123","x":1}', expected: 'Check {…,"x":1}' },
+  { id: 'single-quotes', input: "cfg 'org-id' = 'abc 123' ok", expected: 'cfg … ok' },
+  { id: 'unquoted-comma', input: '{"userId": 42, "x": 1}', expected: '{…, "x": 1}' },
+  { id: 'backticks', input: 'cfg [`billing_account` = `abc 123`, uid=42]', expected: 'cfg […, …]' },
+  { id: 'unquoted-brace', input: '{"uid":42}', expected: '{…}' },
+  { id: 'quoted-only', input: "'tenant-id' : 'abc 123'", expected: null },
+  { id: 'win-space', input: String.raw`Open "C:\Users\Jane Doe\repo"`, expected: String.raw`Open "…\repo"` },
+  { id: 'mac-space', input: 'Open /Users/Jane Doe/repo', expected: 'Open …/repo' },
+  { id: 'path-email', input: 'Open "/Users/someone@example.com Doe/repo"', expected: 'Open "…/repo"' },
+  { id: 'linux-space', input: 'Open /home/jane doe/x', expected: 'Open …/x' },
+  { id: 'path-end', input: 'Open /home/jane later today', expected: 'Open … later today' },
+  { id: 'plain-user', input: '修复 user 登录', expected: '修复 user 登录' },
+  { id: 'plain-userid', input: 'userId 字段说明', expected: 'userId 字段说明' },
+  { id: 'plain-tenant', input: 'tenant 迁移', expected: 'tenant 迁移' },
+  { id: 'plain-users', input: 'look at Users guide', expected: 'look at Users guide' },
 ];
 
 it('Claude 导入清洗账号和组织字段的值，保留普通文字', () => {
@@ -27,7 +45,7 @@ it('Claude 导入清洗账号和组织字段的值，保留普通文字', () => 
     for (const { id, input } of titles) decoder.consume({ type: 'custom-title', sessionId: id, customTitle: input });
     decoder.flush();
 
-    for (const { id, expected } of titles) expect(store.rootSessionDetails('claude', id).title).toBe(expected);
+    for (const { id, expected } of titles) expect.soft(store.rootSessionDetails('claude', id).title, id).toBe(expected);
   } finally {
     store.close();
   }
@@ -41,8 +59,31 @@ it('GPT 标题同步清洗账号和组织字段的值，保留普通文字', asy
     writeFileSync(file, jsonl(...titles.map(({ id, input }) => ({ id, thread_name: input }))), 'utf8');
     expect(await new CodexTitles({ store, file }).sync()).toBe(titles.length);
 
-    for (const { id, expected } of titles) expect(store.rootSessionDetails('codex', id).title).toBe(expected);
+    for (const { id, expected } of titles) expect.soft(store.rootSessionDetails('codex', id).title, id).toBe(expected);
   } finally {
+    store.close();
+    removeTempDirectory(directory);
+  }
+});
+
+it('Gemini 摘要同步清洗带引号的账号字段和带空格的用户目录，保留普通文字', async () => {
+  const directory = makeTempDirectory();
+  const store = UsageStore.open(':memory:');
+  const file = join(directory, 'conversation_summaries.db');
+  const db = new DatabaseSync(file);
+  try {
+    db.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT, status TEXT
+      )
+    `);
+    const insert = db.prepare('INSERT INTO conversation_summaries (conversation_id, title) VALUES (?, ?)');
+    for (const { id, input } of titles) insert.run(id, input);
+
+    expect(await new AntigravitySummaries({ store, file }).sync()).toEqual({ opened: true, updated: titles.length });
+    for (const { id, expected } of titles) expect.soft(store.rootSessionDetails('antigravity', id).title, id).toBe(expected);
+  } finally {
+    db.close();
     store.close();
     removeTempDirectory(directory);
   }

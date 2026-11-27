@@ -56,6 +56,11 @@ port.on('message', (e: { data: ToCore }) => {
     const pricing = new PricingService({ http, cacheFile: paths.pricingCache, store: s, now: Date.now, log });
     // Q-001：实测 A 通过（evidence/round-04/spike-a-antigravity.md），Gemini 计入；核实不了时把这里改成 false 走退路
     const gemini = { included: true, reason: null };
+    const summaries = GEMINI_SESSIONS ? new AntigravitySummaries({ store: s, file: paths.antigravitySummaries, log }) : undefined;
+    const antigravity = new AntigravityIngest({
+      store: s, dir: paths.antigravityConversations, log,
+      ...(summaries ? { conversationIdle: (id: string) => summaries.isIdle(id) } : {}),
+    });
     host = new CoreHost(
       {
         store,
@@ -70,8 +75,8 @@ port.on('message', (e: { data: ToCore }) => {
           usedModels: () => usedModels(s),
           sessions: (tool, now) => getActiveSessions(s, pricing, tool, now),
         },
-        antigravity: new AntigravityIngest({ store: s, dir: paths.antigravityConversations, log }),
-        antigravitySummaries: GEMINI_SESSIONS ? new AntigravitySummaries({ store: s, file: paths.antigravitySummaries, log }) : undefined,
+        antigravity,
+        antigravitySummaries: summaries,
         codexTitles: new CodexTitles({ store: s, file: paths.codexSessionIndex, log }),
         // 重置卡（R-021）：这次只接 GPT（本机 Codex 的 app-server）；Claude、Gemini 先留入口
         resets: new ResetCreditService({
