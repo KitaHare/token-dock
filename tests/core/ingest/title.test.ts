@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,6 +12,12 @@ import { jsonl, makeTempDirectory, removeTempDirectory } from '../../fixtures/us
 
 // 此表中的账号、路径和令牌都是合成数据。
 const hex = 'a1b2c3d4'.repeat(4);
+const jwtHeader = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+const jwtPayload = Buffer.from(JSON.stringify({ sub: 'fake' })).toString('base64url');
+const jwtData = `${jwtHeader}.${jwtPayload}`;
+const jwtSignature = createHmac('sha256', 'synthetic-signing-key').update(jwtData).digest('base64url');
+const jwt = `${jwtData}.${jwtSignature}`;
+const shortTokenTitle = '字'.repeat(35) + ' sk-' + hex.slice(0, 9);
 const titles = [
   { id: 'private-title', input: 'Check account_id=123456789 org-id: abc123', expected: 'Check … …' },
   { id: 'only-account', input: 'account_uuid = 9f3e…', expected: null },
@@ -54,6 +61,7 @@ const titles = [
   { id: 'sk-project', input: '修复 sk-proj-' + hex.slice(0, 16), expected: '修复 …' },
   { id: 'sk-anthropic', input: '修复 sk-ant-' + hex.slice(0, 16), expected: '修复 …' },
   { id: 'sk-short', input: '讨论 sk-proj-short12', expected: '讨论 sk-proj-short12' },
+  { id: 'sk-short-new-title', input: shortTokenTitle, expected: shortTokenTitle },
   { id: 'github', input: 'ghp_' + 'abc123'.repeat(6) + '的权限', expected: '… 的权限' },
   { id: 'github-short-format', input: '修复 ghs_' + 'abcdef'.repeat(4), expected: '修复 …' },
   { id: 'github-pat', input: '权限 github_pat_' + 'abc_'.repeat(5), expected: '权限 …' },
@@ -63,6 +71,10 @@ const titles = [
   { id: 'google', input: '撤销 AIza' + 'a1_Z-'.repeat(6), expected: '撤销 …' },
   { id: 'jwt', input: '看 eyJhbGciOi.eyJzdWIiOi.c2ln 过期', expected: '看 … 过期' },
   { id: 'jwt-empty-signature', input: '看 eyJhbGciOi.eyJzdWIiOi. 过期', expected: '看 … 过期' },
+  { id: 'jwt-hs256', input: `看 ${jwt} 过期`, expected: '看 … 过期' },
+  { id: 'jwt-assignment', input: `看 JWT=${jwt} 过期`, expected: '看 JWT=… 过期' },
+  { id: 'jwt-bearer', input: `看 Bearer ${jwt} 过期`, expected: '看 Bearer … 过期' },
+  { id: 'jwt-auth', input: `看 auth=${jwt} 过期`, expected: '看 auth=… 过期' },
   { id: 'long-token', input: '撤销 ' + 'aB0123456789_Z+-'.repeat(2) + '/=', expected: '撤销 …' },
   { id: 'long-letters', input: '查看 ' + 'abCD'.repeat(8), expected: '查看 ' + 'abCD'.repeat(8) },
   { id: 'clipped-uuid', input: '字'.repeat(11) + ' 00000000-1111-2222-3333-444444444444x', expected: '字'.repeat(11) + ' …' },

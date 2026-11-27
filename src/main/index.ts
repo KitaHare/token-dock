@@ -119,7 +119,8 @@ function queryCore<T extends CoreQueryResult>(query: CoreQuery): Promise<T> {
 
 function parseDevRendererUrl(value: string | undefined): URL | null {
   const url = value ? URL.parse(value) : null;
-  return url?.protocol === 'http:' || url?.protocol === 'https:' ? url : null;
+  if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) return null;
+  return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ? url : null;
 }
 
 function isDevRendererOrigin(url: URL, devUrl: URL | null): boolean {

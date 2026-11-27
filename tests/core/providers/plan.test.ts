@@ -71,10 +71,15 @@ it('Claude：文件不存在时为空', async () => {
   await expect(readClaudePlan(join(dir.path, '.claude.json'))).resolves.toBeNull();
 });
 
-it('Claude：读到套餐后，正则输入不留存合成配置里的邮箱和账号 id', async () => {
+const planPadding = ' '.repeat(220) + '\n';
+it.each([
+  ['单空格', '', ' '],
+  ['冒号两边各 220 个空格和换行', planPadding, planPadding],
+])('Claude：%s时能读到套餐，正则输入不留存合成配置里的邮箱和账号 id', async (_label, beforeColon, afterColon) => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-plan-'));
   const config = join(dir.path, '.claude.json');
-  const input = JSON.stringify({ oauthAccount: { accountUuid: FAKE_ACCOUNT, organizationType: 'claude_pro', emailAddress: FAKE_EMAIL } });
+  const input = JSON.stringify({ oauthAccount: { accountUuid: FAKE_ACCOUNT, organizationType: 'claude_pro', emailAddress: FAKE_EMAIL } })
+    .replace('"organizationType":', `"organizationType"${beforeColon}:${afterColon}`);
   await writeFile(config, input, 'utf8');
 
   const plan = await readClaudePlan(config);

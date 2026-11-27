@@ -103,6 +103,34 @@ it('每次打开第 4 版库时重洗三家的旧标题，保留正常标题和�
   }
 });
 
+it('打开第 4 版库时清掉旧标题末尾的令牌碎片，保留普通词和较短标题', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-migrate-'));
+  const file = join(dir.path, 'usage.db');
+  UsageStore.open(file).close();
+  const heading = '字'.repeat(35) + ' ';
+  // 6d82f29 的 sanitizeTitle 对 heading 和合成令牌的实际输出，截断后只余前缀和 9 位。
+  const legacyTitle = heading + 'sk-' + 'a1b2c3d4a';
+  const plainTitle = '字'.repeat(41) + ' ask-me';
+  const shortTitle = '讨论 sk-';
+  const tools = ['claude', 'codex', 'antigravity'] as const;
+  {
+    using raw = new DatabaseSync(file);
+    const insert = raw.prepare('INSERT INTO sessions (tool, sessionId, title) VALUES (?, ?, ?)');
+    for (const tool of tools) insert.run(tool, 'clipped', legacyTitle);
+    insert.run('codex', 'plain', plainTitle);
+    insert.run('codex', 'short', shortTitle);
+  }
+
+  const store = UsageStore.open(file);
+  try {
+    for (const tool of tools) expect.soft(store.rootSessionDetails(tool, 'clipped').title, tool).toBe(heading + '…');
+    expect(store.rootSessionDetails('codex', 'plain').title).toBe(plainTitle);
+    expect(store.rootSessionDetails('codex', 'short').title).toBe(shortTitle);
+  } finally {
+    store.close();
+  }
+});
+
 it('重新打开第 4 版用量库时只清除越界的开始和活动时间', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-migrate-'));
   const file = join(dir.path, 'usage.db');

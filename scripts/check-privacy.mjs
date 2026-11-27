@@ -15,7 +15,11 @@ const ACCOUNT_FIELDS = /\b(?:accountUuid|organizationUuid|emailAddress|session-o
 const ACCOUNT_ID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 // 隐私审计第 14 条：令牌样式的串、「账号：值」这类写法（会话标题里出现就算问题）
 const TOKEN_LIKE = /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|A[KS]IA[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{30,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*)/;
-const ACCOUNT_LABEL = /(?:账号|帐号|账户|帐户|组织ID|用户名|用户ID|邮箱|密码|令牌|密钥|\b(?:account|org(?:anization)?|user)[\s_-]*id|\buser[\s_-]*name|\bpass(?:word|wd)|\bapi[\s_-]*key|\baccess[\s_-]*key)\s*[:：=]\s*(?!…)[^\s…]/i;
+// 审查第 1 轮第 6 条：和标题清洗用同一组标签，含 token、secret、email
+const ACCOUNT_LABEL = /(?:账号|帐号|账户|帐户|组织(?:ID)?|用户名|用户ID|邮箱|密码|令牌|密钥|\b(?:account|org(?:anization)?|user)[\s_-]*id|\buser[\s_-]*name|\bemail|\bpass(?:word|wd)|\btoken|\bsecret|\bapi[\s_-]*key|\baccess[\s_-]*key)['"`]?\s*[:：=]\s*['"`“‘]?(?!…)[^\s…'"`”’]/i;
+// 32 个以上同时含字母和数字的长串（和标题清洗的通用规则一样），会话标题里出现就算
+const LONG_TOKEN = /(?<![A-Za-z0-9_\-+/=])(?=[A-Za-z0-9_\-+/=]*[A-Za-z])(?=[A-Za-z0-9_\-+/=]*[0-9])[A-Za-z0-9_\-+/=]{32,}/;
+const notes = [];
 const problems = [];
 
 function* files(dir, exts) {
@@ -42,7 +46,12 @@ for (const path of files(join(appDir, 'src'), ['.ts', '.tsx', '.css', '.html', '
 }
 // 2) 构建出的界面
 for (const path of files(join(appDir, 'out', 'renderer'), ['.js', '.css', '.html'])) {
-  scanText(path, readFileSync(path, 'utf8'), { fields: true });
+  const text = readFileSync(path, 'utf8');
+  scanText(path, text, { fields: true });
+  // 审查第 1 轮第 6 条：构建出的界面代码里不该有令牌样式的串
+  text.split(/\r?\n/).forEach((line, i) => {
+    if (TOKEN_LIKE.test(line)) problems.push(`${relative(appDir, path)}:${i + 1} 有令牌样式的串`);
+  });
 }
 
 // 2b) 第 06 轮 C-010：Antigravity 的摘要库里也存着对话内容（预览、摘要、全文搜索表）。
@@ -67,6 +76,8 @@ for (const path of files(join(appDir, 'src'), ['.ts', '.tsx'])) {
     const { spawnSync } = await import('node:child_process');
     gitEmail = (spawnSync('git', ['config', 'user.email'], { cwd: appDir, encoding: 'utf8' }).stdout || '').trim();
   } catch { /* 没有 git 就只查路径和用户名 */ }
+  // 审查第 1 轮第 6 条：读不到提交邮箱时明说这一项没查，不能笼统报「通过」
+  if (!gitEmail) notes.push('提交邮箱这一项没查（读不到 git 的 user.email）');
   const home = homedir();
   const userName = home.split(/[\\/]/).filter(Boolean).pop() || '';
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -77,6 +88,7 @@ for (const path of files(join(appDir, 'src'), ['.ts', '.tsx'])) {
       readFileSync(path, 'utf8').split(/\r?\n/).forEach((line, i) => {
         const where = `${relative(projectDir, path)}:${i + 1}`;
         if (gitEmail && line.includes(gitEmail)) problems.push(`${where} 有用户的提交邮箱`);
+        if (TOKEN_LIKE.test(line)) problems.push(`${where} 有令牌样式的串`);
         if (userName && homeRe.test(line)) problems.push(`${where} 有本机用户目录`);
         else if (nameRe && nameRe.test(line)) problems.push(`${where} 有单独出现的用户名`);
       });
@@ -109,7 +121,7 @@ if (process.argv.includes('--runtime')) {
         // 第 06 轮：会话标题只能是清洗过的标题（最多 48 个字），不能是一段对话内容
         if (name === 'sessions' && typeof row.title === 'string' && Array.from(row.title).length > 48) problems.push(`tokendock.db 表 sessions 有超过 48 个字的标题（${row.tool}）`);
         // 隐私审计第 14 条：标题里像令牌、像「账号：值」的写法
-        if (name === 'sessions' && typeof row.title === 'string' && (TOKEN_LIKE.test(row.title) || ACCOUNT_LABEL.test(row.title))) problems.push(`tokendock.db 表 sessions 有像令牌或账号的标题（${row.tool}）`);
+        if (name === 'sessions' && typeof row.title === 'string' && (TOKEN_LIKE.test(row.title) || LONG_TOKEN.test(row.title) || ACCOUNT_LABEL.test(row.title))) problems.push(`tokendock.db 表 sessions 有像令牌或账号的标题（${row.tool}）`);
       }
     }
     conn.close();
@@ -121,4 +133,5 @@ if (problems.length > 0) {
   console.error(`隐私扫描没通过（${problems.length} 处）：\n${[...new Set(problems)].join('\n')}`);
   process.exit(1);
 }
-console.log('隐私扫描通过：没有邮箱、没有读账号字段');
+for (const note of notes) console.warn(`注意：${note}`);
+console.log(notes.length > 0 ? `隐私扫描通过，但有 ${notes.length} 项没查（见上）` : '隐私扫描通过：没有邮箱、没有读账号字段');

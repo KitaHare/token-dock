@@ -123,7 +123,7 @@ function requestAllowed(url: string): boolean {
   return reply.mock.calls[0]![0].cancel === false;
 }
 
-const devUrl = 'http://127.0.0.1:9999/';
+const devUrl = 'http://127.0.0.1:5173/';
 
 it('打包版即使配置了开发地址，也只加载包内 index.html', async () => {
   await startMain(true, devUrl);
@@ -144,8 +144,33 @@ it('开发版加载开发服务，资源请求的协议、主机和端口必须�
   await startMain(false, devUrl);
   expect(windowFor('dock').loadURL).toHaveBeenCalledWith(devUrl + '?view=dock');
   expect(requestAllowed(devUrl + 'src/main.tsx')).toBe(true);
-  for (const url of ['http://127.0.0.1:5173/', 'https://127.0.0.1:9999/', 'http://localhost:9999/', 'blob:' + devUrl + 'synthetic']) {
+  for (const url of ['http://127.0.0.1:9999/', 'https://127.0.0.1:5173/', 'http://localhost:5173/', 'blob:' + devUrl + 'synthetic']) {
     expect(requestAllowed(url), url).toBe(false);
+  }
+});
+
+it.each(['https://localhost:5173/', 'http://[::1]:5173/'])('开发版接受本机开发地址 %s 的请求和 IPC', async (url) => {
+  await startMain(false, url);
+  const dock = windowFor('dock');
+  expect(dock.loadURL).toHaveBeenCalledWith(url + '?view=dock');
+  expect(requestAllowed(url)).toBe(true);
+  expect(getInitial(dock)).toMatchObject({ snapshot: null });
+});
+
+it.each(['http://dev.example.test:5173/', 'http://127.0.0.2:5173/', 'ftp://127.0.0.1:5173/'])('开发版拒绝开发地址 %s 并回退到包内页面', async (url) => {
+  await startMain(false, url);
+  const dock = windowFor('dock');
+  const frame = dock.webContents.mainFrame;
+  const renderer = frame.url;
+  expect.soft(dock.loadURL).not.toHaveBeenCalled();
+  expect.soft(dock.loadFile).toHaveBeenCalledWith(expect.stringMatching(/[\\/]renderer[\\/]index\.html$/), { query: { view: 'dock' } });
+  expect.soft(requestAllowed(url)).toBe(false);
+  expect(requestAllowed(renderer)).toBe(true);
+  expect(getInitial(dock)).toMatchObject({ snapshot: null });
+
+  for (const other of [url, new URL('other.html', renderer).href]) {
+    frame.url = other;
+    expect.soft(() => getInitial(dock), other).toThrow('拒绝');
   }
 });
 
@@ -172,7 +197,7 @@ it('开发版的 IPC 只接受开发服务的来源', async () => {
   await startMain(false, devUrl);
   const dock = windowFor('dock');
   expect(getInitial(dock)).toMatchObject({ snapshot: null });
-  for (const url of ['http://127.0.0.1:5173/', 'https://127.0.0.1:9999/', 'http://localhost:9999/', 'file:///app/index.html']) {
+  for (const url of ['http://127.0.0.1:9999/', 'https://127.0.0.1:5173/', 'http://localhost:5173/', 'file:///app/index.html']) {
     dock.webContents.mainFrame.url = url;
     expect(() => getInitial(dock)).toThrow('拒绝');
   }

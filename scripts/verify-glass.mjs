@@ -3,25 +3,23 @@
 // 防误截：背景窗口置顶、截图只截背景窗口那一块、保存前核对背景像素（对不上说明有别的窗口挡在前面，不保存）。
 // 用单独的数据目录（不碰用户自己的设置）；结果写进 projects/token-dock/evidence/build-1/。
 import { app, BrowserWindow, desktopCapturer, screen } from 'electron';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import koffi from 'koffi';
+import { cleanAfterExit, cleanStaleRunDirs, makeRunDir, scrubHome } from './lib/script-privacy.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appDir = resolve(here, '..');
 const OUT = resolve(appDir, process.env.VERIFY_OUT || '../evidence/build-1');
 mkdirSync(OUT, { recursive: true });
-const tmp = mkdtempSync(join(tmpdir(), 'tokendock-verify-'));
-// 隐私审计第 10 条：上次留下的临时数据目录（里面有真实用量的副本）先清掉；这次的在结束时尽量清
-for (const name of readdirSync(tmpdir())) {
-  if (name.startsWith('tokendock-verify-') && join(tmpdir(), name) !== tmp) {
-    try { rmSync(join(tmpdir(), name), { recursive: true, force: true }); } catch { /* 被占用就下次再清 */ }
-  }
-}
-/** 隐私审计第 13 条：写进证据的出错文字把本机用户目录换成 ~ */
-const scrubPath = (text) => String(text).split(homedir()).join('~');
+// 隐私审计第 10 条、审查第 1 轮第 4 条：临时数据目录里有真实用量的副本。只清建它的进程已经退出的旧目录；
+// 这次的目录等本进程退出、数据核心关库以后再删
+const tmp = makeRunDir('tokendock-verify-');
+cleanStaleRunDirs('tokendock-verify-', tmp);
+cleanAfterExit(tmp);
+/** 隐私审计第 13 条、审查第 1 轮第 9 条：写进证据的出错文字把本机用户目录换成 ~ */
+const scrubPath = scrubHome;
 /** 隐私审计第 9 条：用真实数据截图之前，把卡片里的运行中会话（会有真实标题）去掉，额度、套餐等数字照留 */
 const withoutSessions = (snap) => snap && { ...snap, providers: snap.providers.map((p) => ({ ...p, sessions: [] })) };
 // 背景窗口有一部分被小条盖着时，Chromium 会误判它被挡住、停止往屏幕上画（实测只剩白底），核对时关掉这个判断
@@ -314,7 +312,13 @@ async function run() {
   }, 30000);
   check('数据核心出了第一份数', Boolean(first), first ? { todayTokens: first.todayTokens, providers: first.providers.map((p) => `${p.id}:${p.status}`) } : null);
   if (!first) return finish();
-  hook.setFixedSnapshot(withoutSessions(first));
+  // 审查第 1 轮第 5 条：套餐可能比额度晚到，等 Claude、Gemini 的套餐都读到（最多 20 秒）再冻结快照，免得冻住一份还没有套餐的
+  const ready = await waitFor(() => {
+    const snap = hook.wm.getSnapshot();
+    const planOf = (id) => snap?.providers.find((p) => p.id === id);
+    return snap && ['claude', 'gemini'].every((id) => !planOf(id) || planOf(id).plan) && snap;
+  }, 20000);
+  hook.setFixedSnapshot(withoutSessions(ready ?? hook.wm.getSnapshot()));
   await sleep(500);
 
   // 1) 窗口正好包住内容：窗口尺寸 = 小条内容尺寸
@@ -821,7 +825,6 @@ function finish() {
   writeFileSync(join(OUT, 'verify-glass.json'), JSON.stringify({ ranAt: new Date().toISOString(), pass, total: results.length, results }, null, 2), 'utf8');
   console.log(`\n${pass}/${results.length} 通过`);
   backdrop?.destroy();
-  try { rmSync(tmp, { recursive: true, force: true }); } catch { /* 数据核心还占着文件，下次启动时再清 */ }
   // 有一项没过就以非零退出码结束（审查第 1 轮第 16 条）
   app.exit(pass === results.length && results.length > 0 ? 0 : 1);
 }

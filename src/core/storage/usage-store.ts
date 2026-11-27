@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { sanitizeTitle } from '../ingest/title';
+import { sanitizeStoredTitle, sanitizeTitle } from '../ingest/title';
 import type { BalanceReading, PriceOverride, PriceRates, QuotaProvider, QuotaReading, QuotaStore, ResetCreditsReading, SessionInfo, TokenCounts, Tool, UsageEvent } from '../types';
 
 export interface FileCursor {
@@ -290,7 +290,7 @@ export class UsageStore implements QuotaStore {
       const titles = db.prepare('SELECT tool, sessionId, title FROM sessions WHERE title IS NOT NULL').all() as
         { tool: Tool; sessionId: string; title: string }[];
       for (const { tool, sessionId, title } of titles) {
-        const clean = sanitizeTitle(title);
+        const clean = sanitizeStoredTitle(title);
         if (clean !== title) updateTitle.run(clean, tool, sessionId);
       }
       db.exec('COMMIT');

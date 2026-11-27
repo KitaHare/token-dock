@@ -112,22 +112,37 @@ let passed = true;
 // 隐私审计第 15 条：页面和样式里引用的外部资源（远程字体、脚本、图片、样式）。扫源码里的 .html、.css，
 // 以及构建出的 out/renderer（npm run check 里这一步排在构建之后）。界面一律只许用包里的资源。
 const remoteRef = /(?:\b(?:src|href|action|poster|srcset)\s*=\s*["']?\s*|url\(\s*["']?\s*|@import\s+(?:url\(\s*)?["']?\s*)(?:https?:|wss?:)?\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/gi;
-function* resourceFiles(dir) {
+// 审查第 1 轮第 7 条：JSX 属性（src="…"、src={'…'}、srcSet）和构建后 JS 里的属性（src:"…"）也查；srcset 逐项查
+const remoteProp = /\b(?:src|href|srcSet|srcset|poster|action)\s*(?:=\s*\{?|:)\s*["'`]\s*(?:https?:|wss?:)?\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/g;
+const srcsetAttr = /\bsrc[sS]et\s*(?:=\s*\{?|:)\s*["'`]([^"'`]*)["'`]/g;
+const remoteUrl = /^\s*(?:https?:|wss?:)?\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/i;
+function* resourceFiles(dir, exts) {
   let entries;
   try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
   for (const entry of entries) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) yield* resourceFiles(path);
-    else if (entry.isFile() && /\.(?:html|css)$/i.test(entry.name)) yield path;
+    if (entry.isDirectory()) yield* resourceFiles(path, exts);
+    else if (entry.isFile() && exts.test(entry.name)) yield path;
   }
 }
-for (const dir of [sourceRoot, resolve(sourceRoot, '..', 'out', 'renderer')]) {
-  for (const file of resourceFiles(dir)) {
+function reportAt(file, text, index) {
+  const line = text.slice(0, index).split(/\r\n|[\r\n]/).length;
+  console.error(relative(process.cwd(), file).split(sep).join('/') + ':' + line + ' 引用了外部资源（界面只许用包里的资源）');
+  passed = false;
+}
+const scans = [
+  [sourceRoot, /\.(?:html|css|tsx|jsx)$/i],
+  [resolve(sourceRoot, '..', 'out', 'renderer'), /\.(?:html|css|js)$/i],
+];
+for (const [dir, exts] of scans) {
+  for (const file of resourceFiles(dir, exts)) {
     const text = readFileSync(file, 'utf8');
-    for (const m of text.matchAll(remoteRef)) {
-      const line = text.slice(0, m.index).split(/\r\n|[\r\n]/).length;
-      console.error(relative(process.cwd(), file).split(sep).join('/') + ':' + line + ' 引用了外部资源（界面只许用包里的资源）');
-      passed = false;
+    const seen = new Set();
+    const hit = (index) => { if (!seen.has(index)) { seen.add(index); reportAt(file, text, index); } };
+    if (/\.(?:html|css)$/i.test(file)) for (const m of text.matchAll(remoteRef)) hit(m.index);
+    for (const m of text.matchAll(remoteProp)) hit(m.index);
+    for (const m of text.matchAll(srcsetAttr)) {
+      if (m[1].split(',').some((candidate) => remoteUrl.test(candidate))) hit(m.index);
     }
   }
 }

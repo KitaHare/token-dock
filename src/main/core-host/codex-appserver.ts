@@ -31,7 +31,7 @@ function codexAppServerEnv(parent: NodeJS.ProcessEnv, platform: NodeJS.Platform)
     if (allowed.has(windows ? name.toUpperCase() : name) && !CREDENTIAL_ENV_NAME.test(name)) env[name] = parent[name];
   }
   if (windows) {
-    // Windows 上 libuv 会从原生进程环境补齐这三项。用空值阻止继承账号信息。
+    // 有意的白名单例外：Windows 上显式传空值，防止 libuv 从原生进程环境补回这三项账号信息。
     env['LOGONSERVER'] = '';
     env['USERDOMAIN'] = '';
     env['USERNAME'] = '';

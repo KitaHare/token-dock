@@ -29,7 +29,6 @@ const privateTitleText = new RegExp([
 
 const tokenChars = String.raw`A-Za-z0-9_\-+/=`;
 const tokenPatterns = [
-  String.raw`\beyJ[A-Za-z0-9_-]*={0,2}\.[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]*={0,2}`,
   String.raw`(?<![${tokenChars}])(?=[${tokenChars}]*[A-Za-z])(?=[${tokenChars}]*[0-9])[${tokenChars}]{32,}`,
   String.raw`\bsk-(?:(?:proj|ant)-|(?!proj-|ant-))[A-Za-z0-9_-]{16,}`,
   String.raw`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`,
@@ -38,10 +37,15 @@ const tokenPatterns = [
   String.raw`\bAIza[A-Za-z0-9_-]{30,}`,
 ];
 // 令牌后紧跟文字时，在省略号后留一个空格。
+const privateJwt = /\beyJ[A-Za-z0-9_-]*={0,2}\.[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]*={0,2}(?:(?=([\p{L}\p{N}]))|)/gu;
 const privateTokens = new RegExp(String.raw`(?:${tokenPatterns.join('|')})(?:(?=([\p{L}\p{N}]))|)`, 'gu');
 const privateIdentifiers = /(?<!\S)\S[^@\s]*@\S+\.\S+|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi;
+const titleLimit = 48;
+const clippedPrivateToken = /\b(?:(?:sk-|gh[pousr]_|github_pat_|xox|AKIA|ASIA|AIza)[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_.=-]+)$/;
 
 function redactTitle(title: string, replacement: string): string {
+  const replaceToken = (_match: string, nextWordChar: string | undefined) =>
+    replacement && nextWordChar ? replacement + ' ' : replacement;
   // 先处理字段和路径，避免先遮掉邮箱或令牌而截断带空格的值。
   return title
     .replace(privateTitleText, (_match, ...args: unknown[]) => {
@@ -50,7 +54,9 @@ function redactTitle(title: string, replacement: string): string {
       const space = replacement && adjacentValueChar ? ' ' : '';
       return (label ?? '') + replacement + space;
     })
-    .replace(privateTokens, (_match, nextWordChar: string | undefined) => replacement && nextWordChar ? replacement + ' ' : replacement)
+    // 完整 JWT 先单独遮盖，避免通用长串规则从 JWT= 开始吞掉首段。
+    .replace(privateJwt, replaceToken)
+    .replace(privateTokens, replaceToken)
     .replace(privateIdentifiers, replacement);
 }
 
@@ -60,8 +66,14 @@ export function sanitizeTitle(title: string): string | null {
   let text = title;
   for (;;) {
     if (redactTitle(text, '').trim() === '') return null;
-    const sanitized = Array.from(redactTitle(text, '…')).slice(0, 48).join('');
+    const sanitized = Array.from(redactTitle(text, '…')).slice(0, titleLimit).join('');
     if (sanitized === text) return sanitized;
     text = sanitized;
   }
+}
+
+/** 重洗已经入库的标题时，也遮盖可能被旧长度上限截断的令牌。 */
+export function sanitizeStoredTitle(title: string): string | null {
+  const redacted = Array.from(title).length === titleLimit ? title.replace(clippedPrivateToken, '…') : title;
+  return sanitizeTitle(redacted);
 }
