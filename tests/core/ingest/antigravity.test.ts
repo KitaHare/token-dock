@@ -1,4 +1,4 @@
-import { mkdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -517,7 +517,7 @@ describe('AntigravityIngest', () => {
     insertStep(db, 3, stepMetadata(21), 14, 8);
     await ingest.poll();
     const tick = db.prepare('UPDATE steps SET metadata = ? WHERE idx = 3');
-    clock = start + 51_000;
+    clock = start + 91_000; // 隔 65 秒，超出 PROGRESS_REPEAT_MS（60 秒）
     tick.run(stepMetadata(21, undefined, [bytesField(41, 'first tick')]));
     expect(await ingest.poll()).toMatchObject({ inserted: 0, opened: 1, activityChanged: false });
     expect(store.sessionLastTs('antigravity', 'activity')).toBe(start + 26_000);
@@ -535,6 +535,30 @@ describe('AntigravityIngest', () => {
     result = await ingest.poll();
     expect(store.sessionsActiveSince(start)[0]).toMatchObject({ lastTs: lastActiveAt, contextTokens: 100 });
     expect(result).toMatchObject({ inserted: 0, opened: 1, activityChanged: false });
+  });
+
+  it('新对话的库刚建好还没有步骤：之后的第一步（等确认、没有用量）也算新的一步（Gemini 复核 2.1）', async () => {
+    await ingest.poll(); // 追平：目录里还没有库
+    clock += 6_000;
+    const db = createConversation('fresh-empty');
+    expect((await ingest.poll()).opened).toBe(1); // 空表
+    clock += 6_000;
+    insertStep(db, 0, stepMetadata(30), 14, 9);
+    expect(await ingest.poll()).toMatchObject({ opened: 1, inserted: 0, activityChanged: true });
+    expect(runningRoots(store, 'antigravity', clock)).toHaveLength(1);
+  });
+
+  it('启动时读不了对话目录：下一次读到时仍按追平处理，旧回复不进速率（Gemini 复核 2.2）', async () => {
+    rmSync(conversations, { recursive: true, force: true });
+    clock = start + 600_000;
+    expect(await ingest.poll()).toMatchObject({ opened: 0 });
+    mkdirSync(conversations);
+    const db = createConversation('backlog');
+    insertStep(db, 0, stepMetadata(420, { 1: modelId, 2: 10, 3: 18_000 })); // 3 分钟前开始、已写完
+    clock += 6_000;
+    expect(await ingest.poll()).toMatchObject({ opened: 1, inserted: 1 });
+    expect(ingest.recentOutput(clock)).toBe(0);
+    expect(store.sessionLastTs('antigravity', 'backlog')).toBe(start + 420_000);
   });
 
   it('并行调用工具时最后一步先结束、前面的还在跑：照样算运行中；30 分钟前开始、残留的「进行中」不算', async () => {
@@ -569,7 +593,8 @@ describe('AntigravityIngest', () => {
 
   it.each([
     { delay: 6_000, active: true },
-    { delay: 25_000, active: false },
+    { delay: 45_000, active: true },
+    { delay: 65_000, active: false },
   ])('残留状态只变一次指纹不计活动，间隔 $delay 毫秒再变时活动为 $active', async ({ delay, active }) => {
     const path = sourcePath('stale-progress');
     const db = createConversation('stale-progress');

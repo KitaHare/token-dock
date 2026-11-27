@@ -9,7 +9,8 @@ import { readWireFields } from './protobuf-wire';
 export const SEEN_MAX_AGE_MS = 10 * 60_000;
 export const WAKE_GAP_MS = 2 * 60_000;
 export const IN_PROGRESS_STATUS: ReadonlySet<number> = new Set([1, 2, 8]);
-export const PROGRESS_REPEAT_MS = 20_000;
+/** 「进行中、文件在变」要这么久之内连续两次变化才算动静（审查第 1 轮第 3 条；Gemini 复核：长命令每 30–90 秒才输出一段，从 20 秒放宽到 60 秒）。 */
+export const PROGRESS_REPEAT_MS = 60_000;
 
 export interface AntigravityIngestOptions {
   store: UsageStore;
@@ -271,8 +272,6 @@ export class AntigravityIngest {
     const result: AntigravityPollResult = { inserted: 0, opened: 0, skipped: 0, activityChanged: false };
     const now = this.options.now?.() ?? Date.now();
     const catchUp = this.lastPollAt === undefined || now - this.lastPollAt > WAKE_GAP_MS;
-    this.lastPollAt = now;
-    if (catchUp) this.pendingCatchUp.clear();
     this.seenOutput = this.seenOutput.filter(({ seenAt }) => seenAt >= now - WAKE_GAP_MS);
     let directory: string;
     let entries: Dirent[];
@@ -280,8 +279,11 @@ export class AntigravityIngest {
       directory = resolve(this.options.dir);
       entries = await fs.readdir(directory, { withFileTypes: true });
     } catch {
+      // 目录读不了时不算读过：下一次照旧按追平处理（Gemini 复核 2.2）
       return result;
     }
+    this.lastPollAt = now;
+    if (catchUp) this.pendingCatchUp.clear();
 
     const files = entries.filter((entry) => entry.isFile() && entry.name.endsWith('.db'))
       .map(({ name }) => ({ path: join(directory, name), sessionId: name.slice(0, -3) }));
@@ -383,13 +385,14 @@ export class AntigravityIngest {
         offset: batch.offset,
         size: fingerprint.db.size,
         mtimeMs: fingerprint.db.mtimeMs,
-        state: JSON.stringify({ ...fingerprint, maxIdx: batch.maxIdx?.toString() ?? null }),
+        // 空表记 -1（已知没有步骤），和旧游标的「不知道」分开：之后的第一步一定算新的一步（Gemini 复核 2.1）
+        state: JSON.stringify({ ...fingerprint, maxIdx: (batch.maxIdx ?? -1n).toString() }),
         lastEventTs: Number.isFinite(lastEventTs) ? lastEventTs : null,
       });
       return { inserted, movedToNow };
     });
     for (const entry of seen) this.seenOutput.push(entry);
-    conversation.committed = { fingerprint: fingerprintJson, maxIdx: batch.maxIdx, modelNames: names };
+    conversation.committed = { fingerprint: fingerprintJson, maxIdx: batch.maxIdx ?? -1n, modelNames: names };
     result.inserted += inserted;
     result.activityChanged ||= movedToNow || inserted > 0;
     return true;
