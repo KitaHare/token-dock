@@ -14,7 +14,22 @@ const ACCOUNT_FIELDS = /\b(?:accountUuid|organizationUuid|emailAddress|session-o
 // 账号 id 的形状（UUID）。会话 id 也是这个形状，所以只在日志和重置卡表里查（第 05 轮 PLAN.md 2.2；审查第 1 轮第 17 条）
 const ACCOUNT_ID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 // 隐私审计第 14 条：令牌样式的串、「账号：值」这类写法（会话标题里出现就算问题）
-const TOKEN_LIKE = /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|A[KS]IA[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{30,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*)/;
+// 审查第 2 轮第 7 条：和标题清洗（src/core/ingest/title.ts）用同样的格式和起点（前一个字符不是字母数字，Markdown 的 _、* 包着也认）
+const TOKEN_LIKE = /(?<![A-Za-z0-9])(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9_-]+|A[KS]IA[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{30,}|eyJ[A-Za-z0-9_-]*={0,2}\.[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]*)/;
+// 自检：运行时拼出几种合成令牌（不写进任何文件），规则漏了哪种就直接报错，免得扫描规则和清洗规则悄悄走岔
+{
+  const r = (s, n) => s.repeat(n);
+  const samples = {
+    'sk-': 'sk-' + r('a1', 9), 'sk-proj-': 'sk-proj-' + r('b2', 9), GitHub: 'ghp_' + r('Ab3', 8), 'github_pat_': 'github_pat_' + r('c4', 11),
+    'Slack 短': 'xoxb-' + r('d5', 4), AWS: 'AKIA' + r('E6', 8), Google: 'AIza' + r('f7G', 11), JWT: 'eyJ' + r('h8', 4) + '.eyJ' + r('i9', 4) + '.' + r('j0', 4),
+    '下划线包着': '_sk-' + r('k1', 9) + '_', '星号包着': '**ghp_' + r('Lm2', 8) + '**',
+  };
+  const missed = Object.entries(samples).filter(([, v]) => !TOKEN_LIKE.test(v)).map(([k]) => k);
+  if (missed.length > 0) {
+    console.error(`令牌规则自检没通过：认不出 ${missed.join('、')}`);
+    process.exit(1);
+  }
+}
 // 审查第 1 轮第 6 条：和标题清洗用同一组标签，含 token、secret、email
 const ACCOUNT_LABEL = /(?:账号|帐号|账户|帐户|组织(?:ID)?|用户名|用户ID|邮箱|密码|令牌|密钥|\b(?:account|org(?:anization)?|user)[\s_-]*id|\buser[\s_-]*name|\bemail|\bpass(?:word|wd)|\btoken|\bsecret|\bapi[\s_-]*key|\baccess[\s_-]*key)['"`]?\s*[:：=]\s*['"`“‘]?(?!…)[^\s…'"`”’]/i;
 // 32 个以上同时含字母和数字的长串（和标题清洗的通用规则一样），会话标题里出现就算

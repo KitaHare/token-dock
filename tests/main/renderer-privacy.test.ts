@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildSnapshot } from '../../src/main/core-host/snapshot';
-import { DEFAULT_SETTINGS, IPC, type ActiveSession, type InitialState, type ViewName } from '../../src/shared/contracts';
+import { DEFAULT_SETTINGS, IPC, type ActiveSession, type DockSnapshot, type InitialState, type ViewName } from '../../src/shared/contracts';
 
 const windows: TestWindow[] = [];
 
@@ -91,6 +91,7 @@ afterEach(() => {
   windows.length = 0;
   app.removeAllListeners();
   core.removeAllListeners();
+  delete (globalThis as Record<string, unknown>)['__tokendock'];
   vi.unstubAllEnvs();
   vi.useRealTimers();
 });
@@ -123,6 +124,86 @@ function requestAllowed(url: string): boolean {
   return reply.mock.calls[0]![0].cancel === false;
 }
 
+async function startTestHook() {
+  vi.stubEnv('TOKENDOCK_TEST_HOOK', '1');
+  await startMain(true);
+  return (globalThis as Record<string, unknown>)['__tokendock'] as {
+    setSessionFilter(on: boolean): void;
+    setFixedSnapshot(snapshot: DockSnapshot | null): void;
+  };
+}
+
+function snapshotWithSessions(plan: string | null, remainingPercent: number): DockSnapshot {
+  const now = Date.UTC(2026, 10, 27);
+  const timestamp = new Date(now).toISOString();
+  const session: ActiveSession = {
+    sessionId: 'synthetic-id', title: '合成会话标题', startedAt: timestamp, modelsCount: 1, primaryModel: 'synthetic-model',
+    subagents: 0, lastActiveAt: timestamp, isRunning: true, totalTokens: 10, contextPercent: null,
+  };
+  const snapshot = buildSnapshot({
+    now, settings: DEFAULT_SETTINGS, states: [], metrics: null, backfillPercent: null, geminiSessionsIncluded: true,
+    sessions: {
+      claude: { total: 2, list: [session] },
+      codex: { total: 1, list: [session] },
+      antigravity: { total: 1, list: [session] },
+    },
+  });
+  return {
+    ...snapshot, todayCostUsd: remainingPercent / 100,
+    providers: snapshot.providers.map((provider) => provider.id === 'gemini' ? {
+      ...provider, plan,
+      fiveHour: { remainingPercent, resetsAt: null, isReset: false, isLow: false, seenAt: timestamp },
+      today: { ...provider.today, costUsd: remainingPercent / 100 },
+    } : provider),
+  };
+}
+
+function expectFilteredSnapshot(dock: TestWindow, snapshot: DockSnapshot): void {
+  const filtered = { ...snapshot, providers: snapshot.providers.map((provider) => ({ ...provider, sessions: [] })) };
+  expect(getInitial(dock).snapshot).toEqual(filtered);
+  expect(dock.webContents.send).toHaveBeenCalledWith(IPC.snapshot, filtered);
+}
+
+it('测试接口即时过滤会话，新的套餐、额度和费用仍更新，关闭时恢复会话', async () => {
+  const hook = await startTestHook();
+  const dock = windowFor('dock');
+  const current = snapshotWithSessions(null, 88);
+  core.emit('message', { type: 'snapshot', snapshot: current });
+  expect(getInitial(dock).snapshot).toEqual(current);
+
+  hook.setSessionFilter(true);
+  expectFilteredSnapshot(dock, current);
+
+  const first = snapshotWithSessions(null, 77);
+  core.emit('message', { type: 'snapshot', snapshot: first });
+  expectFilteredSnapshot(dock, first);
+  const latest = snapshotWithSessions('Pro', 66);
+  core.emit('message', { type: 'snapshot', snapshot: latest });
+  expectFilteredSnapshot(dock, latest);
+
+  hook.setSessionFilter(false);
+  expect(getInitial(dock).snapshot).toEqual(latest);
+  expect(getInitial(dock).snapshot?.providers.find((provider) => provider.id === 'gemini')?.sessions[0]?.title).toBe('合成会话标题');
+  expect(dock.webContents.send).toHaveBeenCalledWith(IPC.snapshot, latest);
+});
+
+it('固定快照优先，取消固定后会话过滤继续作用于核心快照', async () => {
+  const hook = await startTestHook();
+  const dock = windowFor('dock');
+  const fixed = snapshotWithSessions('Synthetic Fixed', 100);
+  hook.setFixedSnapshot(fixed);
+  hook.setSessionFilter(true);
+  const latest = snapshotWithSessions('Pro', 66);
+  core.emit('message', { type: 'snapshot', snapshot: latest });
+  expect(getInitial(dock).snapshot).toEqual(fixed);
+
+  hook.setFixedSnapshot(null);
+  expectFilteredSnapshot(dock, latest);
+  const next = snapshotWithSessions('Ultra', 55);
+  core.emit('message', { type: 'snapshot', snapshot: next });
+  expectFilteredSnapshot(dock, next);
+});
+
 const devUrl = 'http://127.0.0.1:5173/';
 
 it('打包版即使配置了开发地址，也只加载包内 index.html', async () => {
@@ -130,6 +211,7 @@ it('打包版即使配置了开发地址，也只加载包内 index.html', async
   const dock = windowFor('dock');
   expect(dock.loadFile).toHaveBeenCalledWith(expect.stringMatching(/[\\/]renderer[\\/]index\.html$/), { query: { view: 'dock' } });
   expect(dock.loadURL).not.toHaveBeenCalled();
+  expect('__tokendock' in globalThis).toBe(false);
 });
 
 it('打包版请求只放行 file、devtools 和 data，拦截配置及其他端口的开发地址', async () => {

@@ -30,18 +30,18 @@ const privateTitleText = new RegExp([
 const tokenChars = String.raw`A-Za-z0-9_\-+/=`;
 const tokenPatterns = [
   String.raw`(?<![${tokenChars}])(?=[${tokenChars}]*[A-Za-z])(?=[${tokenChars}]*[0-9])[${tokenChars}]{32,}`,
-  String.raw`\bsk-(?:(?:proj|ant)-|(?!proj-|ant-))[A-Za-z0-9_-]{16,}`,
-  String.raw`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`,
-  String.raw`\bxox[abprs]-[A-Za-z0-9_-]+`,
-  String.raw`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`,
-  String.raw`\bAIza[A-Za-z0-9_-]{30,}`,
+  String.raw`(?<![A-Za-z0-9])sk-(?:(?:proj|ant)-|(?!proj-|ant-))[A-Za-z0-9_-]{16,}`,
+  String.raw`(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`,
+  String.raw`(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9_-]+`,
+  String.raw`(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])`,
+  String.raw`(?<![A-Za-z0-9])AIza[A-Za-z0-9_-]{30,}`,
 ];
 // 令牌后紧跟文字时，在省略号后留一个空格。
-const privateJwt = /\beyJ[A-Za-z0-9_-]*={0,2}\.[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]*={0,2}(?:(?=([\p{L}\p{N}]))|)/gu;
+const privateJwt = /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]*={0,2}\.[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]*={0,2}(?:(?=([\p{L}\p{N}]))|)/gu;
 const privateTokens = new RegExp(String.raw`(?:${tokenPatterns.join('|')})(?:(?=([\p{L}\p{N}]))|)`, 'gu');
 const privateIdentifiers = /(?<!\S)\S[^@\s]*@\S+\.\S+|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi;
 const titleLimit = 48;
-const clippedPrivateToken = /\b(?:(?:sk-|gh[pousr]_|github_pat_|xox|AKIA|ASIA|AIza)[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_.=-]+)$/;
+const clippedPrivateToken = /(?<![A-Za-z0-9])(?:(?:sk-|gh[pousr]_|github_pat_|xox|AKIA|ASIA|AIza)[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_.=-]+)$/;
 
 function redactTitle(title: string, replacement: string): string {
   const replaceToken = (_match: string, nextWordChar: string | undefined) =>

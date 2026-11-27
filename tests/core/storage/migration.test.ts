@@ -1,10 +1,11 @@
-import { mkdtempDisposable } from 'node:fs/promises';
+import { mkdtempDisposable, readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import type { UsageEvent } from '../../../src/core/types';
+import { sanitizeTitle as sanitizeLegacyTitle } from '../../fixtures/usage/legacy-title-v4';
 
 const ts = Date.parse('2026-11-20T03:00:00Z');
 const event = (key: string, sessionId: string): UsageEvent => ({
@@ -110,25 +111,108 @@ it('打开第 4 版库时清掉旧标题末尾的令牌碎片，保留普通词�
   const heading = '字'.repeat(35) + ' ';
   // 6d82f29 的 sanitizeTitle 对 heading 和合成令牌的实际输出，截断后只余前缀和 9 位。
   const legacyTitle = heading + 'sk-' + 'a1b2c3d4a';
+  const legacyMarkdownTitle = heading + '_sk-' + 'a1b2c3d4';
   const plainTitle = '字'.repeat(41) + ' ask-me';
   const shortTitle = '讨论 sk-';
   const tools = ['claude', 'codex', 'antigravity'] as const;
   {
     using raw = new DatabaseSync(file);
     const insert = raw.prepare('INSERT INTO sessions (tool, sessionId, title) VALUES (?, ?, ?)');
-    for (const tool of tools) insert.run(tool, 'clipped', legacyTitle);
+    for (const tool of tools) {
+      insert.run(tool, 'clipped', legacyTitle);
+      insert.run(tool, 'clipped-markdown', legacyMarkdownTitle);
+    }
     insert.run('codex', 'plain', plainTitle);
     insert.run('codex', 'short', shortTitle);
   }
 
   const store = UsageStore.open(file);
   try {
-    for (const tool of tools) expect.soft(store.rootSessionDetails(tool, 'clipped').title, tool).toBe(heading + '…');
+    for (const tool of tools) {
+      expect.soft(store.rootSessionDetails(tool, 'clipped').title, tool).toBe(heading + '…');
+      expect.soft(store.rootSessionDetails(tool, 'clipped-markdown').title, tool).toBe(heading + '_…');
+    }
     expect(store.rootSessionDetails('codex', 'plain').title).toBe(plainTitle);
     expect(store.rootSessionDetails('codex', 'short').title).toBe(shortTitle);
   } finally {
     store.close();
   }
+});
+
+const legacyToken = 'sk-' + 'a1b2c3d4'.repeat(4); // 合成令牌
+
+function seedLegacyTitles(db: DatabaseSync): void {
+  db.exec('PRAGMA secure_delete = OFF; BEGIN IMMEDIATE');
+  const insert = db.prepare("INSERT INTO sessions (tool, sessionId, title) VALUES ('codex', ?, ?)");
+  for (let i = 0; i < 100; i++) {
+    const title = i < 20 ? `合成标题 ${legacyToken}` : `普通标题 ${i}`;
+    insert.run(`synthetic-${i}`, sanitizeLegacyTitle(title));
+  }
+  // 让旧标题同时留在主库及 WAL，保留打开的连接以便关掉 UsageStore 后仍能读 WAL。
+  db.exec('COMMIT; PRAGMA wal_checkpoint(PASSIVE)');
+}
+
+it('重洗旧标题后，主库和 WAL 的原始字节里都没有合成令牌', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-migrate-'));
+  const file = join(dir.path, 'usage.db');
+  UsageStore.open(file).close();
+  using raw = new DatabaseSync(file);
+  seedLegacyTitles(raw);
+  const containsToken = async (path: string) => (await readFile(path)).includes(legacyToken);
+  expect(await containsToken(file)).toBe(true);
+  expect(await containsToken(file + '-wal')).toBe(true);
+
+  UsageStore.open(file).close();
+
+  expect(raw.prepare('SELECT count(*) AS n FROM sessions WHERE instr(title, ?) > 0').get(legacyToken)).toEqual({ n: 0 });
+  expect(raw.prepare('SELECT count(*) AS n FROM sessions').get()).toEqual({ n: 100 });
+  expect.soft(await containsToken(file), '主库').toBe(false);
+  expect(await readFile(file + '-wal')).toHaveLength(0);
+});
+
+it('重开没有待重洗标题的库时保留空闲页', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-migrate-'));
+  const file = join(dir.path, 'usage.db');
+  UsageStore.open(file).close();
+  using raw = new DatabaseSync(file);
+  raw.exec(`
+    INSERT INTO sessions (tool, sessionId, title) VALUES ('codex', 'plain', '普通标题');
+    CREATE TABLE discarded (payload BLOB);
+    INSERT INTO discarded VALUES (zeroblob(131072));
+    DROP TABLE discarded;
+  `);
+  const before = raw.prepare('PRAGMA freelist_count').get();
+  expect(before?.freelist_count).toBeGreaterThan(0);
+
+  UsageStore.open(file).close();
+
+  expect(raw.prepare('PRAGMA freelist_count').get()).toEqual(before);
+});
+
+it('VACUUM 失败时仍打开库，下一次打开能清除旧页', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-migrate-'));
+  const file = join(dir.path, 'usage.db');
+  UsageStore.open(file).close();
+  using raw = new DatabaseSync(file);
+  seedLegacyTitles(raw);
+
+  const exec = DatabaseSync.prototype.exec;
+  const failVacuum = vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql) {
+    if (sql === 'VACUUM') throw new Error('synthetic busy database');
+    exec.call(this, sql);
+  });
+  try {
+    UsageStore.open(file).close();
+  } finally {
+    failVacuum.mockRestore();
+  }
+  expect(raw.prepare('SELECT count(*) AS n FROM sessions WHERE instr(title, ?) > 0').get(legacyToken)).toEqual({ n: 0 });
+  expect((await readFile(file + '-wal')).includes(legacyToken)).toBe(true);
+
+  UsageStore.open(file).close();
+
+  expect((await readFile(file)).includes(legacyToken)).toBe(false);
+  expect(await readFile(file + '-wal')).toHaveLength(0);
 });
 
 it('重新打开第 4 版用量库时只清除越界的开始和活动时间', async () => {

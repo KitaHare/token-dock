@@ -59,7 +59,7 @@ function startCore(): void {
   core = child;
   child.on('message', (msg: FromCore) => {
     if (msg.type === 'snapshot') {
-      if (!fixedSnapshot) wm.applySnapshot(msg.snapshot);
+      applyCoreSnapshot(msg.snapshot);
     }
     else if (msg.type === 'refreshDone') {
       pendingRefresh.get(msg.id)?.({ ok: msg.ok });
@@ -182,15 +182,38 @@ const wm = new WindowManager({
   onMenuChanged: () => tray?.setContextMenu(Menu.buildFromTemplate(wm.menuTemplate())),
 });
 
-// 只给核对脚本用：TOKENDOCK_TEST_HOOK=1 时把窗口管理器挂出来，可以注入固定数据（比如极端值「100%/100%」）
-let fixedSnapshot = false;
+type Snapshot = Parameters<WindowManager['applySnapshot']>[0];
+let applyCoreSnapshot = (snapshot: Snapshot): void => wm.applySnapshot(snapshot);
+
+// 只给核对脚本用：可以注入固定数据，或从实时快照里隐藏会话明细。
 if (process.env['TOKENDOCK_TEST_HOOK'] === '1') {
+  let fixedSnapshot = false;
+  let sessionFilter = false;
+  let latestSnapshot: Snapshot | null = null;
+
+  function applyLatestSnapshot(): void {
+    if (fixedSnapshot || !latestSnapshot) return;
+    wm.applySnapshot(sessionFilter
+      ? { ...latestSnapshot, providers: latestSnapshot.providers.map((provider) => ({ ...provider, sessions: [] })) }
+      : latestSnapshot);
+  }
+
+  applyCoreSnapshot = (snapshot) => {
+    latestSnapshot = snapshot;
+    applyLatestSnapshot();
+  };
+
   (globalThis as Record<string, unknown>)['__tokendock'] = {
     wm,
     store,
-    setFixedSnapshot(s: Parameters<WindowManager['applySnapshot']>[0] | null) {
+    setFixedSnapshot(s: Snapshot | null) {
       fixedSnapshot = s !== null;
       if (s) wm.applySnapshot(s);
+      else if (sessionFilter) applyLatestSnapshot();
+    },
+    setSessionFilter(on: boolean): void {
+      sessionFilter = on;
+      applyLatestSnapshot();
     },
   };
 }

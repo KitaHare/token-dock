@@ -20,8 +20,6 @@ cleanStaleRunDirs('tokendock-verify-', tmp);
 cleanAfterExit(tmp);
 /** 隐私审计第 13 条、审查第 1 轮第 9 条：写进证据的出错文字把本机用户目录换成 ~ */
 const scrubPath = scrubHome;
-/** 隐私审计第 9 条：用真实数据截图之前，把卡片里的运行中会话（会有真实标题）去掉，额度、套餐等数字照留 */
-const withoutSessions = (snap) => snap && { ...snap, providers: snap.providers.map((p) => ({ ...p, sessions: [] })) };
 // 背景窗口有一部分被小条盖着时，Chromium 会误判它被挡住、停止往屏幕上画（实测只剩白底），核对时关掉这个判断
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 app.setPath('userData', join(tmp, 'userData'));
@@ -312,13 +310,9 @@ async function run() {
   }, 30000);
   check('数据核心出了第一份数', Boolean(first), first ? { todayTokens: first.todayTokens, providers: first.providers.map((p) => `${p.id}:${p.status}`) } : null);
   if (!first) return finish();
-  // 审查第 1 轮第 5 条：套餐可能比额度晚到，等 Claude、Gemini 的套餐都读到（最多 20 秒）再冻结快照，免得冻住一份还没有套餐的
-  const ready = await waitFor(() => {
-    const snap = hook.wm.getSnapshot();
-    const planOf = (id) => snap?.providers.find((p) => p.id === id);
-    return snap && ['claude', 'gemini'].every((id) => !planOf(id) || planOf(id).plan) && snap;
-  }, 20000);
-  hook.setFixedSnapshot(withoutSessions(ready ?? hook.wm.getSnapshot()));
+  // 隐私审计第 9 条、审查第 2 轮第 5 条：用真实数据截图期间，每份快照都滤掉运行中的会话（会有真实标题），
+  // 套餐、额度照常更新，不再冻结快照。注入固定数据（setFixedSnapshot）的地方照旧用固定数据
+  hook.setSessionFilter(true);
   await sleep(500);
 
   // 1) 窗口正好包住内容：窗口尺寸 = 小条内容尺寸
@@ -534,14 +528,12 @@ async function run() {
   const g = hook.wm.getGlass();
   const tint = await js(dockWin(), 'getComputedStyle(document.documentElement).getPropertyValue("--tint")');
   check('应急项 glassMode=fallback 时走退路、叠色按 0.74', g.mode === 'fallback' && g.reason === 'forced' && Math.abs(Number(tint) - 0.74) < 0.01, { glass: g, tint });
-  hook.setFixedSnapshot(withoutSessions(hook.wm.getSnapshot()));
   hook.wm.hoverEnter('claude', await anchor('claude'));
   await sleep(600);
   {
     const s = await shoot(rightRegion);
     save(s, 'fallback-hover-claude.png', [pxRect(s, cardWin().getBounds()), pxRect(s, dockWin().getBounds())]);
   }
-  hook.setFixedSnapshot(null);
   hook.wm.unpin();
   hook.wm.updateSettings({ glassMode: 'auto' });
   await sleep(400);

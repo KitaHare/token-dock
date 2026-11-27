@@ -42,36 +42,62 @@ export function cleanStaleRunDirs(prefix, current) {
   }
 }
 
-/** 本进程退出（数据核心关库）以后再删这个目录：起一个独立的小进程等着，最多等 2 分钟。 */
-export function cleanAfterExit(dir) {
-  const code = `
-    const { rmSync } = require('node:fs');
-    const pid = ${process.pid};
+/** 清理小进程只需要能启动、能找到临时目录的那几个系统变量（审查第 2 轮第 1 条：不能把带 Key 的整份环境交给它）。 */
+const CLEANER_ENV = ['SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATH', 'PATHEXT', 'TEMP', 'TMP'];
+export function cleanerEnv(parent = process.env) {
+  const env = { ELECTRON_RUN_AS_NODE: '1' };
+  const wanted = new Set(CLEANER_ENV.map((n) => n.toUpperCase()));
+  for (const [name, value] of Object.entries(parent)) if (wanted.has(name.toUpperCase()) && value !== undefined) env[name] = value;
+  return env;
+}
+
+/** 清理小进程跑的代码：一直等到本进程退出（数据核心关库），再删目录；删不掉（文件还被占着）就每秒重试，最多 20 次。 */
+export function cleanerCode(pid, dir) {
+  return `
+    const { rmSync, existsSync } = require('node:fs');
+    const pid = ${Number(pid)};
     const dir = ${JSON.stringify(dir)};
-    const t0 = Date.now();
     const alive = () => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-    const tick = () => {
-      if (alive() && Date.now() - t0 < 120000) return setTimeout(tick, 500);
-      setTimeout(() => { try { rmSync(dir, { recursive: true, force: true }); } catch {} }, 1500);
+    let tries = 0;
+    const remove = () => {
+      try { rmSync(dir, { recursive: true, force: true }); } catch {}
+      if (existsSync(dir) && ++tries < 20) setTimeout(remove, 1000);
     };
-    tick();`;
+    const wait = () => (alive() ? setTimeout(wait, 1000) : setTimeout(remove, 1500));
+    wait();`;
+}
+
+/** 本进程退出以后再删这个目录：起一个独立的小进程等着（审查第 2 轮第 4、9 条）。 */
+export function cleanAfterExit(dir, spawnFn = spawn) {
   try {
-    const child = spawn(process.execPath, ['-e', code], {
-      detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    const child = spawnFn(process.execPath, ['-e', cleanerCode(process.pid, dir)], {
+      detached: true, stdio: 'ignore', windowsHide: true, env: cleanerEnv(),
     });
-    child.unref();
+    // 异步启动失败只会以 error 事件报出来：接住，目录和进程号标记留给下次 cleanStaleRunDirs
+    child.on?.('error', () => {});
+    child.unref?.();
   } catch { /* 起不来就留给下次 cleanStaleRunDirs */ }
 }
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const home = homedir();
-const forward = home.replace(/\\/g, '/');
-const HOME_RE = home
-  ? new RegExp([home, forward, encodeURI(forward), `/${forward}`].map(escapeRe).join('|'), 'gi')
-  : null;
+
+/**
+ * 用户目录的正则：按段拼，段与段之间认任意多个 \ 或 /（审查第 2 轮第 8 条：JSON 转义的 \\、正反斜杠混用），
+ * 盘符也认 /c/ 写法，段名也认 URL 编码（空格写成 %20）；后面必须是分隔符、引号、空白或结尾。
+ */
+export function homeRegex(home = homedir()) {
+  const parts = String(home).split(/[\\/]+/).filter(Boolean);
+  if (parts.length === 0) return null;
+  const drive = /^[A-Za-z]:$/.test(parts[0]) ? parts.shift() : null;
+  const sep = String.raw`(?:\\+|/+)`;
+  const seg = (p) => `(?:${[...new Set([p, encodeURI(p)])].map(escapeRe).join('|')})`;
+  const prefix = drive ? `(?:${escapeRe(drive)}|/${drive[0]})` : '';
+  return new RegExp(`${prefix}${sep}${parts.map(seg).join(sep)}(?=$|[\\\\/'"\\s,;)\\]])`, 'gi');
+}
+const HOME_RE = homeRegex();
 
 /** 出错文字里的本机用户目录换成 ~。 */
-export function scrubHome(text) {
+export function scrubHome(text, re = HOME_RE) {
   const s = String(text);
-  return HOME_RE ? s.replace(HOME_RE, '~') : s;
+  return re ? s.replace(re, '~') : s;
 }

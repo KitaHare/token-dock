@@ -113,7 +113,9 @@ let passed = true;
 // 以及构建出的 out/renderer（npm run check 里这一步排在构建之后）。界面一律只许用包里的资源。
 const remoteRef = /(?:\b(?:src|href|action|poster|srcset)\s*=\s*["']?\s*|url\(\s*["']?\s*|@import\s+(?:url\(\s*)?["']?\s*)(?:https?:|wss?:)?\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/gi;
 // 审查第 1 轮第 7 条：JSX 属性（src="…"、src={'…'}、srcSet）和构建后 JS 里的属性（src:"…"）也查；srcset 逐项查
-const remoteProp = /\b(?:src|href|srcSet|srcset|poster|action)\s*(?:=\s*\{?|:)\s*["'`]\s*(?:https?:|wss?:)?\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/g;
+// 审查第 2 轮第 6 条：属性名带引号（"src":"…"）也查；TSX 内联样式、构建 JS 里的 url(…) 也查
+const remoteProp = /["']?\b(?:src|href|srcSet|srcset|poster|action)["']?\s*(?:=\s*\{?|:)\s*["'`]\s*(?:https?:|wss?:)?\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/g;
+const remoteCssUrl = /url\(\s*["'`]?\s*(?:https?:|wss?:)?\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/gi;
 const srcsetAttr = /\bsrc[sS]et\s*(?:=\s*\{?|:)\s*["'`]([^"'`]*)["'`]/g;
 const remoteUrl = /^\s*(?:https?:|wss?:)?\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/i;
 function* resourceFiles(dir, exts) {
@@ -140,6 +142,7 @@ for (const [dir, exts] of scans) {
     const seen = new Set();
     const hit = (index) => { if (!seen.has(index)) { seen.add(index); reportAt(file, text, index); } };
     if (/\.(?:html|css)$/i.test(file)) for (const m of text.matchAll(remoteRef)) hit(m.index);
+    else for (const m of text.matchAll(remoteCssUrl)) hit(m.index);
     for (const m of text.matchAll(remoteProp)) hit(m.index);
     for (const m of text.matchAll(srcsetAttr)) {
       if (m[1].split(',').some((candidate) => remoteUrl.test(candidate))) hit(m.index);
