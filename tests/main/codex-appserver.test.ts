@@ -43,6 +43,42 @@ describe('找 codex.exe', () => {
 });
 
 describe('和 app-server 对话', () => {
+  it('只把白名单环境变量传给假 app-server，并保留变量名的大小写', async () => {
+    const script = fakeServer('environment', `
+function on(msg) {
+  if (msg.method === 'initialize') out({ id: msg.id, result: {} });
+  if (msg.method === 'account/rateLimits/read') out({ id: msg.id, result: Object.keys(process.env) });
+}`);
+    const pathName = process.platform === 'win32' ? 'PaTh' : 'PATH';
+    const allowed = {
+      [pathName]: dir,
+      SystemRoot: process.env['SystemRoot'] ?? 'C:\\Windows',
+      USERPROFILE: join(dir, 'synthetic-profile'),
+      HTTPS_PROXY: 'http://127.0.0.1:9437',
+      http_proxy: 'http://127.0.0.1:9438',
+    };
+    const blocked = {
+      DEEPSEEK_API_KEY: 'synthetic-key',
+      OPENAI_API_KEY: 'synthetic-key',
+      GITHUB_TOKEN: 'synthetic-token',
+      AWS_SECRET_ACCESS_KEY: 'synthetic-key',
+      MY_SERVICE_PASSWORD: 'synthetic-password',
+      SYNTHETIC_OTHER_SETTING: 'synthetic-setting',
+      NODE_V8_COVERAGE: join(dir, 'synthetic-coverage'),
+    };
+    const parentEnv = process.env;
+    let names: unknown;
+    try {
+      process.env = { ...allowed, ...blocked };
+      names = await readCodexRateLimits(process.execPath, [script], 10_000);
+    } finally {
+      process.env = parentEnv;
+    }
+    expect(names).toEqual(expect.arrayContaining(Object.keys(allowed)));
+    const received = new Set(names as string[]);
+    expect(Object.keys(blocked).filter((name) => received.has(name))).toEqual([]);
+  });
+
   it('initialize → initialized → account/rateLimits/read，拿到结果；对方发来的请求一律拒绝', async () => {
     const script = fakeServer('ok', `
 function on(msg) {

@@ -8,6 +8,36 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const TIMEOUT_MS = 30_000;
+const CODEX_ENV_NAMES = new Set([
+  'SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATH', 'PATHEXT', 'OS', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
+  'TEMP', 'TMP', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'HOME', 'APPDATA', 'LOCALAPPDATA',
+  'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432',
+  'CommonProgramFiles', 'CommonProgramFiles(x86)', 'CommonProgramW6432',
+  'CODEX_HOME',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+  'LANG', 'LC_ALL', 'TZ',
+]);
+const WINDOWS_CODEX_ENV_NAMES = new Set([...CODEX_ENV_NAMES].map((name) => name.toUpperCase()));
+const CREDENTIAL_ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|SESSION/i;
+
+function codexAppServerEnv(parent: NodeJS.ProcessEnv, platform: NodeJS.Platform): NodeJS.ProcessEnv {
+  const windows = platform === 'win32';
+  const allowed = windows ? WINDOWS_CODEX_ENV_NAMES : CODEX_ENV_NAMES;
+  const env: NodeJS.ProcessEnv = Object.create(null);
+  // Node 默认会把覆盖率目录注入显式的 env。保留 undefined 的自有属性可阻止注入，子进程不会收到此变量。
+  Object.defineProperty(env, 'NODE_V8_COVERAGE', { value: undefined });
+  for (const name of Object.keys(parent)) {
+    if (allowed.has(windows ? name.toUpperCase() : name) && !CREDENTIAL_ENV_NAME.test(name)) env[name] = parent[name];
+  }
+  if (windows) {
+    // Windows 上 libuv 会从原生进程环境补齐这三项。用空值阻止继承账号信息。
+    env['LOGONSERVER'] = '';
+    env['USERDOMAIN'] = '';
+    env['USERNAME'] = '';
+  }
+  return env;
+}
 
 /** 找 codex.exe：CODEX_BIN 优先；否则 %LOCALAPPDATA%\OpenAI\Codex\bin\<版本>\codex.exe 里修改时间最新的（跳过 .staging）。 */
 export function findCodexExe(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -47,7 +77,11 @@ export function readCodexRateLimits(exe: string | null = findCodexExe(), args: s
   if (!exe) return Promise.resolve(null);
   return new Promise((resolve) => {
     let settled = false;
-    const child = spawn(exe, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(exe, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: codexAppServerEnv(process.env, process.platform),
+    });
     const finish = (value: unknown | null) => {
       if (settled) return;
       settled = true;

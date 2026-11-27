@@ -77,6 +77,32 @@ it('新建的库直接升到最新版，再次打开不重复升级', async () =
   b.close();
 });
 
+it('每次打开第 4 版库时重洗三家的旧标题，保留正常标题和版本号', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-migrate-'));
+  const file = join(dir.path, 'usage.db');
+  UsageStore.open(file).close();
+  const tools = ['antigravity', 'claude', 'codex'];
+  const token = 'sk-' + 'a1b2c3d4'.repeat(2); // 合成令牌
+  const plainTitle = '账号体系重构';
+  {
+    using raw = new DatabaseSync(file);
+    const insert = raw.prepare('INSERT INTO sessions (tool, sessionId, title) VALUES (?, ?, ?)');
+    for (const tool of tools) insert.run(tool, 'legacy', `排查 ${token} 账号：synthetic-${tool}`);
+    insert.run('claude', 'private-only', token);
+    insert.run('codex', 'plain', plainTitle);
+  }
+
+  for (let i = 0; i < 2; i++) {
+    UsageStore.open(file).close();
+    using check = new DatabaseSync(file, { readOnly: true });
+    expect(check.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 });
+    expect(check.prepare('SELECT tool, title FROM sessions WHERE sessionId = ? ORDER BY tool').all('legacy'))
+      .toEqual(tools.map((tool) => ({ tool, title: '排查 … 账号：…' })));
+    expect(check.prepare('SELECT title FROM sessions WHERE sessionId = ?').get('private-only')).toEqual({ title: null });
+    expect(check.prepare('SELECT title FROM sessions WHERE sessionId = ?').get('plain')).toEqual({ title: plainTitle });
+  }
+});
+
 it('重新打开第 4 版用量库时只清除越界的开始和活动时间', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-migrate-'));
   const file = join(dir.path, 'usage.db');

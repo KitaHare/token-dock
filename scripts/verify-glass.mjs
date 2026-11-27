@@ -3,8 +3,8 @@
 // 防误截：背景窗口置顶、截图只截背景窗口那一块、保存前核对背景像素（对不上说明有别的窗口挡在前面，不保存）。
 // 用单独的数据目录（不碰用户自己的设置）；结果写进 projects/token-dock/evidence/build-1/。
 import { app, BrowserWindow, desktopCapturer, screen } from 'electron';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import koffi from 'koffi';
@@ -14,6 +14,16 @@ const appDir = resolve(here, '..');
 const OUT = resolve(appDir, process.env.VERIFY_OUT || '../evidence/build-1');
 mkdirSync(OUT, { recursive: true });
 const tmp = mkdtempSync(join(tmpdir(), 'tokendock-verify-'));
+// 隐私审计第 10 条：上次留下的临时数据目录（里面有真实用量的副本）先清掉；这次的在结束时尽量清
+for (const name of readdirSync(tmpdir())) {
+  if (name.startsWith('tokendock-verify-') && join(tmpdir(), name) !== tmp) {
+    try { rmSync(join(tmpdir(), name), { recursive: true, force: true }); } catch { /* 被占用就下次再清 */ }
+  }
+}
+/** 隐私审计第 13 条：写进证据的出错文字把本机用户目录换成 ~ */
+const scrubPath = (text) => String(text).split(homedir()).join('~');
+/** 隐私审计第 9 条：用真实数据截图之前，把卡片里的运行中会话（会有真实标题）去掉，额度、套餐等数字照留 */
+const withoutSessions = (snap) => snap && { ...snap, providers: snap.providers.map((p) => ({ ...p, sessions: [] })) };
 // 背景窗口有一部分被小条盖着时，Chromium 会误判它被挡住、停止往屏幕上画（实测只剩白底），核对时关掉这个判断
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 app.setPath('userData', join(tmp, 'userData'));
@@ -269,7 +279,7 @@ function phase2Snapshot(now) {
 
 // ---------- 主流程 ----------
 app.whenReady().then(() => run().catch((err) => {
-  check('脚本跑完', false, String(err?.stack ?? err).split(String.fromCharCode(10)).slice(0, 4).join(' | '));
+  check('脚本跑完', false, `${err?.name ?? 'Error'}：${scrubPath(err?.message ?? err).split(String.fromCharCode(10))[0]}`);
   finish();
 }));
 
@@ -304,6 +314,7 @@ async function run() {
   }, 30000);
   check('数据核心出了第一份数', Boolean(first), first ? { todayTokens: first.todayTokens, providers: first.providers.map((p) => `${p.id}:${p.status}`) } : null);
   if (!first) return finish();
+  hook.setFixedSnapshot(withoutSessions(first));
   await sleep(500);
 
   // 1) 窗口正好包住内容：窗口尺寸 = 小条内容尺寸
@@ -519,12 +530,14 @@ async function run() {
   const g = hook.wm.getGlass();
   const tint = await js(dockWin(), 'getComputedStyle(document.documentElement).getPropertyValue("--tint")');
   check('应急项 glassMode=fallback 时走退路、叠色按 0.74', g.mode === 'fallback' && g.reason === 'forced' && Math.abs(Number(tint) - 0.74) < 0.01, { glass: g, tint });
+  hook.setFixedSnapshot(withoutSessions(hook.wm.getSnapshot()));
   hook.wm.hoverEnter('claude', await anchor('claude'));
   await sleep(600);
   {
     const s = await shoot(rightRegion);
     save(s, 'fallback-hover-claude.png', [pxRect(s, cardWin().getBounds()), pxRect(s, dockWin().getBounds())]);
   }
+  hook.setFixedSnapshot(null);
   hook.wm.unpin();
   hook.wm.updateSettings({ glassMode: 'auto' });
   await sleep(400);
@@ -808,6 +821,7 @@ function finish() {
   writeFileSync(join(OUT, 'verify-glass.json'), JSON.stringify({ ranAt: new Date().toISOString(), pass, total: results.length, results }, null, 2), 'utf8');
   console.log(`\n${pass}/${results.length} 通过`);
   backdrop?.destroy();
+  try { rmSync(tmp, { recursive: true, force: true }); } catch { /* 数据核心还占着文件，下次启动时再清 */ }
   // 有一项没过就以非零退出码结束（审查第 1 轮第 16 条）
   app.exit(pass === results.length && results.length > 0 ? 0 : 1);
 }

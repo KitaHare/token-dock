@@ -18,6 +18,8 @@ try {
   const sqlite = await import('node:sqlite');
   console.log('node:sqlite ok:', typeof sqlite.DatabaseSync === 'function');
 } catch (e) {
-  console.log('FAILED', e.code || '', String(e.message).slice(0, 200));
+  // 隐私审计第 13 条：出错文字里的本机用户目录换成 ~（打包输出会存进证据）
+  const { homedir } = await import('node:os');
+  console.log('FAILED', e.code || '', String(e.message).split(homedir()).join('~').slice(0, 200));
   process.exit(1);
 }

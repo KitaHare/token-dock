@@ -44,6 +44,10 @@ function readWord(b: Buffer): number {
   return b.length >= 8 ? Number(b.readBigUInt64LE(0)) : b.readUInt32LE(0);
 }
 
+function isWindowSender(win: BrowserWindow | null | undefined, sender: WebContents): boolean {
+  return !!win && !win.isDestroyed() && win.webContents === sender;
+}
+
 export class WindowManager {
   private dock!: BrowserWindow;
   private card!: BrowserWindow;
@@ -180,7 +184,7 @@ export class WindowManager {
 
   /** 只认自己的窗口发来的消息。 */
   isOwnSender(wc: WebContents): boolean {
-    return [this.dock, this.card, this.edge, this.settingsWin, this.dashWin].some((w) => w && !w.isDestroyed() && w.webContents === wc);
+    return [this.dock, this.card, this.edge, this.settingsWin, this.dashWin].some((win) => isWindowSender(win, wc));
   }
 
   // ---------- 设置 ----------
@@ -201,6 +205,13 @@ export class WindowManager {
 
   getSnapshot(): DockSnapshot | null {
     return this.snapshot;
+  }
+
+  /** 只给小条和悬停卡会话明细，其余窗口只需要会话个数。 */
+  getInitialSnapshot(sender: WebContents): DockSnapshot | null {
+    const snapshot = this.snapshot;
+    if (!snapshot || isWindowSender(this.dock, sender) || isWindowSender(this.card, sender)) return snapshot;
+    return { ...snapshot, providers: snapshot.providers.map((provider) => ({ ...provider, sessions: [] })) };
   }
 
   previewSettings(patch: Partial<Settings>): void {

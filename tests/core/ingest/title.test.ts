@@ -5,9 +5,12 @@ import { expect, it } from 'vitest';
 import { AntigravitySummaries } from '../../../src/core/ingest/antigravity-summaries';
 import { CodexTitles } from '../../../src/core/ingest/codex-titles';
 import { createLogDecoder } from '../../../src/core/ingest/log-records';
+import { sanitizeTitle } from '../../../src/core/ingest/title';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import { jsonl, makeTempDirectory, removeTempDirectory } from '../../fixtures/usage/fixtures';
 
+// 此表中的账号、路径和令牌都是合成数据。
+const hex = 'a1b2c3d4'.repeat(4);
 const titles = [
   { id: 'private-title', input: 'Check account_id=123456789 org-id: abc123', expected: 'Check … …' },
   { id: 'only-account', input: 'account_uuid = 9f3e…', expected: null },
@@ -40,14 +43,54 @@ const titles = [
   { id: 'mac-space', input: 'Open /Users/Jane Doe/repo', expected: 'Open …/repo' },
   { id: 'path-email', input: 'Open "/Users/someone@example.com Doe/repo"', expected: 'Open "…/repo"' },
   { id: 'linux-space', input: 'Open /home/jane doe/x', expected: 'Open …/x' },
-  { id: 'path-end', input: 'Open /home/jane later today', expected: 'Open … later today' },
+  { id: 'path-end', input: 'Open /home/jane later today', expected: 'Open …' },
   { id: 'home-path-user-id', input: "Open /home/demo user_id='team/synthetic'", expected: 'Open … …' },
   { id: 'win-path-account-id', input: String.raw`Open C:\Users\demo account_id: team/x`, expected: 'Open … …' },
   { id: 'plain-user', input: '修复 user 登录', expected: '修复 user 登录' },
   { id: 'plain-userid', input: 'userId 字段说明', expected: 'userId 字段说明' },
   { id: 'plain-tenant', input: 'tenant 迁移', expected: 'tenant 迁移' },
   { id: 'plain-users', input: 'look at Users guide', expected: 'look at Users guide' },
+  { id: 'sk', input: '修复 sk-' + hex, expected: '修复 …' },
+  { id: 'sk-project', input: '修复 sk-proj-' + hex.slice(0, 16), expected: '修复 …' },
+  { id: 'sk-anthropic', input: '修复 sk-ant-' + hex.slice(0, 16), expected: '修复 …' },
+  { id: 'sk-short', input: '讨论 sk-proj-short12', expected: '讨论 sk-proj-short12' },
+  { id: 'github', input: 'ghp_' + 'abc123'.repeat(6) + '的权限', expected: '… 的权限' },
+  { id: 'github-short-format', input: '修复 ghs_' + 'abcdef'.repeat(4), expected: '修复 …' },
+  { id: 'github-pat', input: '权限 github_pat_' + 'abc_'.repeat(5), expected: '权限 …' },
+  { id: 'slack', input: '撤销 xoxb-synthetic-12', expected: '撤销 …' },
+  { id: 'aws', input: '撤销 AKIA' + 'A9'.repeat(8), expected: '撤销 …' },
+  { id: 'aws-session', input: '撤销 ASIA' + 'A9'.repeat(8), expected: '撤销 …' },
+  { id: 'google', input: '撤销 AIza' + 'a1_Z-'.repeat(6), expected: '撤销 …' },
+  { id: 'jwt', input: '看 eyJhbGciOi.eyJzdWIiOi.c2ln 过期', expected: '看 … 过期' },
+  { id: 'jwt-empty-signature', input: '看 eyJhbGciOi.eyJzdWIiOi. 过期', expected: '看 … 过期' },
+  { id: 'long-token', input: '撤销 ' + 'aB0123456789_Z+-'.repeat(2) + '/=', expected: '撤销 …' },
+  { id: 'long-letters', input: '查看 ' + 'abCD'.repeat(8), expected: '查看 ' + 'abCD'.repeat(8) },
+  { id: 'clipped-uuid', input: '字'.repeat(11) + ' 00000000-1111-2222-3333-444444444444x', expected: '字'.repeat(11) + ' …' },
+  { id: 'zh-account', input: '账号：synthetic-user 登录失败', expected: '账号：… 登录失败' },
+  { id: 'zh-org', input: '组织ID=org-42 迁移', expected: '组织ID=… 迁移' },
+  { id: 'zh-quote', input: '用户名 = “合成 用户”（失败）', expected: '用户名 = … （失败）' },
+  { id: 'account-id', input: 'Account ID: 1234 5678 issue', expected: 'Account ID: … 5678 issue' },
+  { id: 'username', input: 'username=synthetic fix', expected: 'username=… fix' },
+  { id: 'quoted-user-name', input: 'User_Name = "Synthetic Person", check', expected: 'User_Name = …, check' },
+  { id: 'access-key', input: '(ACCESS-KEY = synthetic-1); retry', expected: '(ACCESS-KEY = …); retry' },
+  { id: 'api-key-camel', input: '改掉 apiKey=synthetic-1', expected: '改掉 apiKey=…' },
+  { id: 'password', input: 'password=synthetic-1；重试', expected: 'password=…；重试' },
+  { id: 'win-space-end', input: String.raw`Open C:\Users\Jane Doe`, expected: 'Open …' },
+  { id: 'mac-space-end', input: 'Open /Users/Jane Doe', expected: 'Open …' },
+  { id: 'linux-space-end', input: 'Open /home/jane doe', expected: 'Open …' },
+  { id: 'plain-zh-account', input: '账号体系重构', expected: '账号体系重构' },
+  { id: 'plain-zh-username', input: '用户名校验规则', expected: '用户名校验规则' },
+  { id: 'plain-token', input: 'token 用量统计', expected: 'token 用量统计' },
+  { id: 'plain-source-path', input: 'src/core/ingest/title.ts', expected: 'src/core/ingest/title.ts' },
+  { id: 'plain-models', input: 'gpt-6.2-sol 和 claude-opus-5-5 对比', expected: 'gpt-6.2-sol 和 claude-opus-5-5 对比' },
 ];
+
+it('清洗后的标题再次清洗，结果不变', () => {
+  for (const { id, input } of titles) {
+    const clean = sanitizeTitle(input);
+    expect.soft(clean === null ? null : sanitizeTitle(clean), id).toBe(clean);
+  }
+});
 
 it('Claude 导入清洗账号和组织字段的值，保留普通文字', () => {
   const store = UsageStore.open(':memory:');

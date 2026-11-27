@@ -285,6 +285,14 @@ export class UsageStore implements QuotaStore {
         UPDATE sessions SET firstTs = NULL WHERE firstTs < ${minTs} OR firstTs > ${maxTs};
         UPDATE file_cursors SET lastEventTs = NULL WHERE lastEventTs < ${minTs} OR lastEventTs > ${maxTs};
       `);
+      // 已有的第 4 版库也可能存有旧规则没识别的标题。
+      const updateTitle = db.prepare('UPDATE sessions SET title = ? WHERE tool = ? AND sessionId = ?');
+      const titles = db.prepare('SELECT tool, sessionId, title FROM sessions WHERE title IS NOT NULL').all() as
+        { tool: Tool; sessionId: string; title: string }[];
+      for (const { tool, sessionId, title } of titles) {
+        const clean = sanitizeTitle(title);
+        if (clean !== title) updateTitle.run(clean, tool, sessionId);
+      }
       db.exec('COMMIT');
       return new UsageStore(db);
     } catch (error) {

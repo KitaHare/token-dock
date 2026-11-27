@@ -1,5 +1,6 @@
 // Electron 主进程入口：只允许开一个；建窗口、托盘、数据核心进程；转发界面和数据核心之间的消息。
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Menu, Tray, app, ipcMain, session, utilityProcess, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type UtilityProcess } from 'electron';
 import { IPC, PROVIDER_IDS, type AnchorRect, type ModelPriceRow, type ProviderId, type ResizeEdge, type Settings, type TrendsQuery, type ViewName } from '../shared/contracts';
 import type { CorePaths, CoreQuery, CoreQueryResult, FromCore, ToCore } from './core-host/protocol';
@@ -116,10 +117,45 @@ function queryCore<T extends CoreQueryResult>(query: CoreQuery): Promise<T> {
 
 // ---------- 窗口 ----------
 
+function parseDevRendererUrl(value: string | undefined): URL | null {
+  const url = value ? URL.parse(value) : null;
+  return url?.protocol === 'http:' || url?.protocol === 'https:' ? url : null;
+}
+
+function isDevRendererOrigin(url: URL, devUrl: URL | null): boolean {
+  return devUrl !== null && url.protocol === devUrl.protocol && url.origin === devUrl.origin;
+}
+
+export function isRendererRequestAllowed(address: string, devUrl: URL | null): boolean {
+  const url = URL.parse(address);
+  if (!url) return false;
+  return url.protocol === 'file:' || url.protocol === 'devtools:' || url.protocol === 'data:' || isDevRendererOrigin(url, devUrl);
+}
+
+export function isRendererPageAllowed(address: string, devUrl: URL | null, packagedPage: URL | null): boolean {
+  const url = URL.parse(address);
+  if (!url) return false;
+  if (!packagedPage) return isDevRendererOrigin(url, devUrl);
+  // loadFile 用查询参数指定窗口视图，核对时只比较页面文件。
+  url.search = '';
+  url.hash = '';
+  return url.href === packagedPage.href;
+}
+
+const rendererFile = join(__dirname, '../renderer/index.html');
+const devRendererUrl = app.isPackaged ? null : parseDevRendererUrl(process.env['ELECTRON_RENDERER_URL']);
+// 不从开发地址加载时（打包版，以及核对脚本直接跑构建结果）只认包里的这个页面文件；用开发地址时只认开发地址（主控读派活单 19 时改）
+const packagedRendererPage = devRendererUrl ? null : pathToFileURL(rendererFile);
+
 function load(win: BrowserWindow, view: ViewName, query: Record<string, string> = {}): void {
-  const dev = process.env['ELECTRON_RENDERER_URL'];
-  if (dev) void win.loadURL(`${dev}?${new URLSearchParams({ view, ...query })}`);
-  else void win.loadFile(join(__dirname, '../renderer/index.html'), { query: { view, ...query } });
+  const params = { view, ...query };
+  if (devRendererUrl) {
+    const page = new URL(devRendererUrl);
+    for (const [name, value] of Object.entries(params)) page.searchParams.set(name, value);
+    void win.loadURL(page.href);
+  } else {
+    void win.loadFile(rendererFile, { query: params });
+  }
 }
 
 function applyAutostart(on: boolean): void {
@@ -200,19 +236,30 @@ function cleanPatch(v: unknown): Partial<Settings> {
   return out as Partial<Settings>;
 }
 
+function isTrustedRenderer(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+  const frame = event.senderFrame;
+  return wm.isOwnSender(event.sender) && !!frame && frame === event.sender.mainFrame &&
+    isRendererPageAllowed(frame.url, devRendererUrl, packagedRendererPage);
+}
+
 function on(channel: string, fn: (e: IpcMainEvent, ...args: unknown[]) => void): void {
   ipcMain.on(channel, (e, ...args) => {
-    if (wm.isOwnSender(e.sender)) fn(e, ...args);
+    if (isTrustedRenderer(e)) fn(e, ...args);
   });
 }
 function handle(channel: string, fn: (e: IpcMainInvokeEvent, ...args: unknown[]) => unknown): void {
   ipcMain.handle(channel, (e, ...args) => {
-    if (!wm.isOwnSender(e.sender)) throw new Error('拒绝');
+    if (!isTrustedRenderer(e)) throw new Error('拒绝');
     return fn(e, ...args);
   });
 }
 
-handle(IPC.getInitial, () => ({ snapshot: wm.getSnapshot(), settings: wm.effectiveSettings(), glass: wm.getGlass(), hover: wm.getHover() }));
+handle(IPC.getInitial, (e) => ({
+  snapshot: wm.getInitialSnapshot(e.sender),
+  settings: wm.effectiveSettings(),
+  glass: wm.getGlass(),
+  hover: wm.getHover(),
+}));
 handle(IPC.refreshNow, () => refreshNow());
 handle(IPC.updateSettings, (_e, patch) => wm.updateSettings(cleanPatch(patch)));
 on(IPC.previewSettings, (_e, patch) => wm.previewSettings(cleanPatch(patch)));
@@ -256,9 +303,7 @@ app.whenReady().then(() => {
   log(`启动 TokenDock ${app.getVersion()}`);
   // 界面进程一律不许联网（C-002）：只放行本地页面和开发时的本机服务
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
-    const url = details.url;
-    const allowed = url.startsWith('file:') || url.startsWith('devtools:') || url.startsWith('data:') || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(url);
-    callback({ cancel: !allowed });
+    callback({ cancel: !isRendererRequestAllowed(details.url, devRendererUrl) });
   });
   wm.create();
   startCore();

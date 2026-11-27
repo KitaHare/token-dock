@@ -13,6 +13,9 @@ const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}
 const ACCOUNT_FIELDS = /\b(?:accountUuid|organizationUuid|emailAddress|session-owner|account_id|user_email)\b/;
 // 账号 id 的形状（UUID）。会话 id 也是这个形状，所以只在日志和重置卡表里查（第 05 轮 PLAN.md 2.2；审查第 1 轮第 17 条）
 const ACCOUNT_ID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
+// 隐私审计第 14 条：令牌样式的串、「账号：值」这类写法（会话标题里出现就算问题）
+const TOKEN_LIKE = /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|A[KS]IA[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{30,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*)/;
+const ACCOUNT_LABEL = /(?:账号|帐号|账户|帐户|组织ID|用户名|用户ID|邮箱|密码|令牌|密钥|\b(?:account|org(?:anization)?|user)[\s_-]*id|\buser[\s_-]*name|\bpass(?:word|wd)|\bapi[\s_-]*key|\baccess[\s_-]*key)\s*[:：=]\s*(?!…)[^\s…]/i;
 const problems = [];
 
 function* files(dir, exts) {
@@ -33,7 +36,7 @@ function scanText(path, text, { fields, ids = false }) {
 }
 
 // 1) 界面和主进程代码；数据核心 src/core/ 只查邮箱（导入器需要认出账号字段才能丢掉它）
-for (const path of files(join(appDir, 'src'), ['.ts', '.tsx', '.css', '.html', '.svg', '.md'])) {
+for (const path of files(join(appDir, 'src'), ['.ts', '.tsx', '.css', '.html', '.svg', '.md', '.json'])) {
   const inCore = relative(join(appDir, 'src'), path).startsWith('core');
   scanText(path, readFileSync(path, 'utf8'), { fields: !inCore });
 }
@@ -53,6 +56,32 @@ for (const path of files(join(appDir, 'src'), ['.ts', '.tsx'])) {
       problems.push(`${relative(appDir, path)}:${i + 1} 提到了 Antigravity 摘要库里不许读的内容（C-010）`);
     }
   });
+}
+
+// 2c) 隐私审计第 3、14 条：工作流留下的证据、审查和派活日志、方案里，不许有用户的提交邮箱、本机用户目录、单独出现的用户名。
+//     只扫项目文件夹里的文本，不碰用户数据；发现了只报文件和行号。
+{
+  const projectDir = resolve(appDir, '..');
+  let gitEmail = '';
+  try {
+    const { spawnSync } = await import('node:child_process');
+    gitEmail = (spawnSync('git', ['config', 'user.email'], { cwd: appDir, encoding: 'utf8' }).stdout || '').trim();
+  } catch { /* 没有 git 就只查路径和用户名 */ }
+  const home = homedir();
+  const userName = home.split(/[\\/]/).filter(Boolean).pop() || '';
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const homeRe = new RegExp(`(?:Users|home)(?:\\\\+|/+)${esc(userName)}(?=$|[\\\\/'"\\s,;)\\]])`, 'i');
+  const nameRe = userName ? new RegExp(`(?<![\\p{L}\\p{N}_])${esc(userName)}(?![\\p{L}\\p{N}_])`, 'iu') : null;
+  for (const sub of ['evidence', 'reviews', 'dispatch', 'plan']) {
+    for (const path of files(join(projectDir, sub), ['.md', '.log', '.json', '.jsonl', '.txt', '.sh', '.py', '.mjs', '.ps1', '.csv'])) {
+      readFileSync(path, 'utf8').split(/\r?\n/).forEach((line, i) => {
+        const where = `${relative(projectDir, path)}:${i + 1}`;
+        if (gitEmail && line.includes(gitEmail)) problems.push(`${where} 有用户的提交邮箱`);
+        if (userName && homeRe.test(line)) problems.push(`${where} 有本机用户目录`);
+        else if (nameRe && nameRe.test(line)) problems.push(`${where} 有单独出现的用户名`);
+      });
+    }
+  }
 }
 
 // 3) 运行数据
@@ -79,6 +108,8 @@ if (process.argv.includes('--runtime')) {
         }
         // 第 06 轮：会话标题只能是清洗过的标题（最多 48 个字），不能是一段对话内容
         if (name === 'sessions' && typeof row.title === 'string' && Array.from(row.title).length > 48) problems.push(`tokendock.db 表 sessions 有超过 48 个字的标题（${row.tool}）`);
+        // 隐私审计第 14 条：标题里像令牌、像「账号：值」的写法
+        if (name === 'sessions' && typeof row.title === 'string' && (TOKEN_LIKE.test(row.title) || ACCOUNT_LABEL.test(row.title))) problems.push(`tokendock.db 表 sessions 有像令牌或账号的标题（${row.tool}）`);
       }
     }
     conn.close();

@@ -2,6 +2,7 @@
 // 不在 package.json 里直接写 electron-packager 的 --ignore：Windows 的命令行会把「^」当转义符吃掉，
 // 「^/src」变成「/src」，连 node_modules/koffi/src 也一起排除了，打包版一启动就找不到模块（2026-11-25 踩过）。
 import { spawnSync } from 'node:child_process';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { listPackage } from '@electron/asar';
 import { packager } from '@electron/packager';
@@ -42,7 +43,8 @@ const check = spawnSync(join(out, 'TokenDock.exe'), [join(appDir, 'scripts', 'ch
   timeout: 60_000,
 });
 console.log((check.stdout || '').trim());
-if (check.status !== 0) problems.push(`打包版加载模块失败：${(check.stderr || '').trim().split(/\r?\n/).slice(0, 3).join(' | ')}`);
+// 隐私审计第 13 条：出错文字里的本机用户目录换成 ~（打包输出会存进证据）
+if (check.status !== 0) problems.push(`打包版加载模块失败：${(check.stderr || '').trim().split(/\r?\n/).slice(0, 3).join(' | ').split(homedir()).join('~')}`);
 if (problems.length > 0) {
   console.error(`打包自检没通过：\n${problems.join('\n')}`);
   process.exit(1);

@@ -108,6 +108,40 @@ function* rawViolations(source) {
 }
 
 let passed = true;
+
+// 隐私审计第 15 条：页面和样式里引用的外部资源（远程字体、脚本、图片、样式）。扫源码里的 .html、.css，
+// 以及构建出的 out/renderer（npm run check 里这一步排在构建之后）。界面一律只许用包里的资源。
+const remoteRef = /(?:\b(?:src|href|action|poster|srcset)\s*=\s*["']?\s*|url\(\s*["']?\s*|@import\s+(?:url\(\s*)?["']?\s*)(?:https?:|wss?:)?\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/gi;
+function* resourceFiles(dir) {
+  let entries;
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const entry of entries) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) yield* resourceFiles(path);
+    else if (entry.isFile() && /\.(?:html|css)$/i.test(entry.name)) yield path;
+  }
+}
+for (const dir of [sourceRoot, resolve(sourceRoot, '..', 'out', 'renderer')]) {
+  for (const file of resourceFiles(dir)) {
+    const text = readFileSync(file, 'utf8');
+    for (const m of text.matchAll(remoteRef)) {
+      const line = text.slice(0, m.index).split(/\r\n|[\r\n]/).length;
+      console.error(relative(process.cwd(), file).split(sep).join('/') + ':' + line + ' 引用了外部资源（界面只许用包里的资源）');
+      passed = false;
+    }
+  }
+}
+
+// 用系统浏览器打开外部链接也算联网出口（隐私审计「网络」一行）：整个 src/ 不许出现
+for (const file of sourceFiles(sourceRoot)) {
+  const text = readFileSync(file, 'utf8');
+  for (const m of text.matchAll(/\bopenExternal\b/g)) {
+    const line = text.slice(0, m.index).split(/\r\n|[\r\n]/).length;
+    console.error(relative(process.cwd(), file).split(sep).join('/') + ':' + line + ' 发现 openExternal（会用系统浏览器联网）');
+    passed = false;
+  }
+}
+
 for (const file of sourceFiles(sourceRoot)) {
   const source = readFileSync(file, 'utf8');
   const name = relative(sourceRoot, file).split(sep).join('/');
