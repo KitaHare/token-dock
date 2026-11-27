@@ -150,10 +150,20 @@ function readStep(
 /** 还没带用量的行最多等多久：生成几分钟就结束，过了这么久还没用量多半是中途取消的。 */
 export const PENDING_WAIT_MS = 30 * 60_000;
 
-function readConversation(db: DatabaseSync, sessionId: string, offset: number, modelNames: ReadonlyMap<number, string>): ConversationBatch {
-  const lastStepQuery = db.prepare('SELECT idx, step_type, status, metadata FROM steps ORDER BY idx DESC LIMIT 1');
-  lastStepQuery.setReadBigInts(true);
-  const lastStep = lastStepQuery.get();
+/**
+ * 「还在进行中」看最后这么多步：并行调用工具时，序号最大的那一步可能先结束、前面的还在跑；
+ * 开始于 30 分钟以前、还标着进行中的不算：生成被强行中断时状态可能留在进行中（Gemini 复核 1.1.2、1.2.1，主控上机核实后补）。
+ */
+export const IN_PROGRESS_LOOKBACK = 10;
+export const IN_PROGRESS_MAX_AGE_MS = 30 * 60_000;
+
+function readConversation(db: DatabaseSync, sessionId: string, offset: number, modelNames: ReadonlyMap<number, string>, now: number): ConversationBatch {
+  const recentQuery = db.prepare(`SELECT idx, step_type, status, metadata FROM steps ORDER BY idx DESC LIMIT ${IN_PROGRESS_LOOKBACK}`);
+  recentQuery.setReadBigInts(true);
+  const recent = recentQuery.all();
+  const lastStep = recent[0];
+  const inProgress = recent.some(({ status, metadata }) => typeof status === 'bigint' && IN_PROGRESS_STATUS.has(Number(status))
+    && (stepTime(metadata) ?? -Infinity) >= now - IN_PROGRESS_MAX_AGE_MS);
   const firstStep = db.prepare('SELECT metadata FROM steps ORDER BY idx ASC LIMIT 1').get();
   const steps = db.prepare('SELECT idx, metadata FROM steps WHERE step_type = 15 AND idx > ? ORDER BY idx DESC');
   steps.setReadBigInts(true);
@@ -182,7 +192,7 @@ function readConversation(db: DatabaseSync, sessionId: string, offset: number, m
     firstTs: Number.isFinite(firstTs) ? firstTs : null,
     lastStepTs: stepTime(lastStep?.metadata),
     maxIdx: typeof lastStep?.idx === 'bigint' ? lastStep.idx : undefined,
-    inProgress: typeof lastStep?.status === 'bigint' && IN_PROGRESS_STATUS.has(Number(lastStep.status)),
+    inProgress,
   };
 }
 
@@ -272,7 +282,7 @@ export class AntigravityIngest {
       // 这次新配上的编号（启动后第一次读时是全部）：之前按占位名记的用量要改成真名
       for (const [id, name] of names.names) if (before?.names.get(id) !== name) named.push([id, name]);
       // 还没有游标时从 -1 起：第 0 行也可能是还在生成的行
-      batch = readConversation(db, sessionId, cursor?.offset ?? -1, names.names);
+      batch = readConversation(db, sessionId, cursor?.offset ?? -1, names.names, now);
       db.exec('COMMIT');
     } finally {
       db.close();

@@ -451,6 +451,32 @@ describe('AntigravityIngest', () => {
     expect(result).toMatchObject({ inserted: 0, opened: 1, activityChanged: false });
   });
 
+  it('并行调用工具时最后一步先结束、前面的还在跑：照样算运行中；30 分钟前开始、残留的「进行中」不算', async () => {
+    const db = createConversation('parallel');
+    insertStep(db, 1, stepMetadata(3, { 1: modelId, 2: 70, 3: 1, 5: 30 }));
+    await ingest.poll();
+
+    // 慢工具（第 2 步，状态 1）还在跑，快工具（第 3 步）已经结束
+    clock = start + 20_000;
+    insertStep(db, 2, stepMetadata(15), 132, 1);
+    insertStep(db, 3, stepMetadata(16), 132, 3);
+    await ingest.poll();
+    clock = start + 26_000;
+    db.prepare('UPDATE steps SET metadata = ? WHERE idx = 2').run(stepMetadata(15, undefined, [bytesField(41, 'tick')]));
+    let result = await ingest.poll();
+    expect(result).toMatchObject({ opened: 1, inserted: 0, activityChanged: true });
+    expect(store.sessionsActiveSince(start)[0]?.lastTs).toBe(clock);
+
+    // 31 分钟后：第 2 步还标着进行中（中断后残留），文件又变了一下，不再算运行中
+    clock = start + 26_000 + 31 * 60_000;
+    await ingest.poll(); // 隔了 2 分钟以上，这一次按追平处理
+    clock += 5_000;
+    db.prepare('UPDATE steps SET metadata = ? WHERE idx = 3').run(stepMetadata(16, undefined, [bytesField(41, 'touch')]));
+    result = await ingest.poll();
+    expect(result).toMatchObject({ opened: 1, inserted: 0, activityChanged: false });
+    expect(store.sessionsActiveSince(start)[0]?.lastTs).toBe(start + 26_000);
+  });
+
   it('启动时按游标跳过的旧对话，之后文件变了但步骤都已结束：不算运行中；有进行中的步骤才算', async () => {
     const db = createConversation('old-touched');
     insertStep(db, 1, stepMetadata(3, { 1: modelId, 2: 70, 3: 1, 5: 30 }));
