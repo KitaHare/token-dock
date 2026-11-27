@@ -59,9 +59,13 @@ app.whenReady().then(async () => {
     if (done && doneAt === null) doneAt = Date.now();
     if (doneAt !== null && Date.now() - doneAt > 160_000) break;
 
-    // -shm 成批变动：一次有 5 个以上的库同时变，说明有程序把库全打开了一遍
+    // -shm 变动（审查第 1 轮第 6 条）：派活对话自己的库不算，别的库每秒单独记数。
+    // 一次有 5 个以上同时变 = 有程序把库全打开了一遍（旧版 TokenDock 每 30 秒一次）；
+    // 不在这种成批变动前后 2 秒里的零星变动，才可能是这个新版实例打开了空闲的库，事后核对应为 0
     const shm = shmStamps();
-    const changed = [...shm].filter(([n, v]) => lastShm.has(n) && lastShm.get(n) !== v).length;
+    const mine = [...titles.keys()];
+    const changedNames = [...shm].filter(([n, v]) => lastShm.has(n) && lastShm.get(n) !== v && !mine.some((id) => n.startsWith(id))).map(([n]) => n);
+    const changed = changedNames.length;
     lastShm = shm;
 
     const s = hook.wm.getSnapshot();
@@ -80,9 +84,10 @@ app.whenReady().then(async () => {
       geminiSessionsIncluded: s.geminiSessionsIncluded,
       byCard: { claude: card('claude')?.activeSessions ?? null, codex: card('codex')?.activeSessions ?? null, gemini: gem?.activeSessions ?? null },
       gemini: sessions, shmBatch: changed >= 5 ? changed : 0,
+      shmIdle: changed > 0 && changed < 5 ? changedNames.map((n) => n.slice(0, 8)) : [],
     };
-    const key = JSON.stringify(rec);
-    if (key !== prevKey || changed >= 5) { write(rec); prevKey = key; }
+    const key = JSON.stringify({ ...rec, shmBatch: 0, shmIdle: [] });
+    if (key !== prevKey || changed > 0) { write(rec); prevKey = key; }
   }
   write({ end: true, doneAt: doneAt && new Date(doneAt).toISOString() });
   app.exit(0);

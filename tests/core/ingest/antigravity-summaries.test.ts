@@ -133,6 +133,17 @@ it('清洗与更新标题，归并多层上级，成环时归为顶层', async (
   expect(store.rootSessionDetails('antigravity', 'child').title).toBeNull();
 });
 
+it('Gemini 摘要同步清洗账号和组织字段的值，保留普通文字', async () => {
+  const db = createSummaries();
+  const insert = db.prepare('INSERT INTO conversation_summaries (conversation_id, title) VALUES (?, ?)');
+  insert.run('private-title', 'org-id: abc123 修复 account_id=123456789');
+  insert.run('plain-title', '修复 accounting 报表');
+
+  expect(await summaries.sync()).toEqual({ opened: true, updated: 2 });
+  expect(store.rootSessionDetails('antigravity', 'private-title').title).toBe('… 修复 …');
+  expect(store.rootSessionDetails('antigravity', 'plain-title').title).toBe('修复 accounting 报表');
+});
+
 it('库不存在、损坏或缺列时安全返回，日志只记类型', async () => {
   expect(await summaries.sync()).toEqual({ opened: false, updated: 0 });
   expect(logs).toEqual([]);
