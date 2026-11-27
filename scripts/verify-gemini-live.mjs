@@ -33,6 +33,16 @@ function dispatched(fromSize) {
   return { titles, done: /gemini (done|FAILED)/.test(text) };
 }
 
+/** 同时跑的观察脚本（evidence/round-06/spike_watch.py）盯过的对话 id：派活对话和它的子对话。它每秒只读打开这些库，会改它们的 -shm。 */
+const watchFile = join(OUT, 'spike-watch-live.jsonl');
+function watchedIds() {
+  try {
+    return new Set([...readFileSync(watchFile, 'utf8').matchAll(/"conversation_id": "([0-9a-f-]{36})"/g)].map((m) => m[1]));
+  } catch {
+    return new Set();
+  }
+}
+
 function shmStamps() {
   const out = new Map();
   for (const n of readdirSync(convDir)) if (n.endsWith('.db-shm')) {
@@ -65,8 +75,9 @@ app.whenReady().then(async () => {
     // 派活对话的库在整个核对期间都不算：同时跑的 evidence/round-06/spike_watch.py 每秒都会只读打开它（这会改它的 -shm），
     // 这里分不清是谁开的。它空闲时新版开没开库，由单元测试（指纹没变不开库）证明（复审派活单 12 第 6 条，主控判断）。
     // 某个库的 -shm 第一次出现也算一次变动（审查第 2 轮第 6 条）
+    // 复审派活单 14 第 7 条：观察脚本还会打开派活对话的子对话库，所以它记录里出现过的对话都排除
     const shm = shmStamps();
-    const mine = [...titles.keys()];
+    const mine = [...new Set([...titles.keys(), ...watchedIds()])];
     const changedNames = [...shm].filter(([n, v]) => lastShm.get(n) !== v && !mine.some((id) => n.startsWith(id))).map(([n]) => n);
     const changed = changedNames.length;
     lastShm = shm;

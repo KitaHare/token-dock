@@ -7,6 +7,7 @@ import { AntigravityIngest, PENDING_WAIT_MS } from '../../../src/core/ingest/ant
 import { AntigravitySummaries } from '../../../src/core/ingest/antigravity-summaries';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import { makeTempDirectory, removeTempDirectory } from '../../fixtures/usage/fixtures';
+import { fakePricing } from '../analytics/fixtures';
 
 const start = Date.UTC(2026, 10, 25, 22);
 const model = 'gemini/gemini-4-neon:preview';
@@ -518,6 +519,47 @@ describe('AntigravityIngest', () => {
     expect(result).toMatchObject({ activityChanged: true, inserted: 0 });
   });
 
+  it.each([
+    { kind: '永久越界', cursorTs: 8_640_000_000_001_000, invalid: true },
+    { kind: '合法但在三天后', cursorTs: start + 600_000 + 3 * 86_400_000, invalid: false },
+  ])('游标时间$kind，重开后实时用量仍能恢复卡片和上下文', async ({ cursorTs, invalid }) => {
+    const sessionId = 'recovered-cursor';
+    const path = sourcePath(sessionId);
+    const db = createConversation(sessionId);
+    clock = start + 600_000;
+    insertStep(db, 0, stepMetadata(420, { 2: 100, 3: 10 }));
+    expect(await ingest.poll()).toMatchObject({ inserted: 1 });
+    {
+      using usage = new DatabaseSync(usagePath);
+      usage.prepare('UPDATE file_cursors SET lastEventTs = ? WHERE path = ?').run(cursorTs, path);
+      if (invalid) {
+        usage.prepare("UPDATE sessions SET lastTs = ? WHERE tool = 'antigravity' AND sessionId = ?").run(cursorTs, sessionId);
+      }
+    }
+
+    store.close();
+    store = UsageStore.open(usagePath);
+    expect.soft(store.getCursor(path)?.lastEventTs).toBe(invalid ? null : cursorTs);
+    expect.soft(store.sessionLastTs('antigravity', sessionId)).toBe(invalid ? null : start + 420_000);
+    ingest = new AntigravityIngest({ store, dir: conversations, now: () => clock });
+    await ingest.poll();
+
+    clock = start + 780_000;
+    insertStep(db, 1, stepMetadata(640, { 2: 400, 3: 600 }));
+    expect(await ingest.poll()).toMatchObject({ inserted: 1, skipped: 0 });
+    expect.soft(store.sessionLastTs('antigravity', sessionId)).toBe(start + 640_000);
+    expect.soft(ingest.recentOutput(clock)).toBe(0);
+
+    clock = start + 786_000;
+    insertStep(db, 2, stepMetadata(785, { 2: 900, 3: 700, 5: 100 }));
+    expect(await ingest.poll()).toMatchObject({ inserted: 1, skipped: 0 });
+    const pricing = fakePricing({ contextLimit: () => 2_000 });
+    expect(getActiveSessions(store, pricing, 'antigravity', clock)).toMatchObject({
+      total: 1,
+      list: [{ sessionId, lastActiveAt: new Date(clock).toISOString(), contextPercent: 50 }],
+    });
+  });
+
   it('活动中的子会话摘要消失时，子和孙的用量仍只算在顶层一次', async () => {
     const file = join(directory, 'conversation_summaries.db');
     const db = new DatabaseSync(file);
@@ -682,6 +724,24 @@ describe('AntigravityIngest', () => {
 
     clock = start + 180_000;
     expect(await ingest.poll()).toMatchObject({ opened: 1, inserted: 1, skipped: 0 });
+    expect.soft(ingest.recentOutput(clock)).toBe(0);
+    expect.soft(runningRoots(store, 'antigravity', clock)).toEqual([]);
+    expect(store.sessionLastTs('antigravity', 'older-reply')).toBe(start + 2_000);
+  });
+
+  it('第 180 秒唤醒时仍读不到目录，第 186 秒读到的旧回复仍按唤醒追平', async () => {
+    conversations = join(directory, 'late-conversations');
+    ingest = new AntigravityIngest({ store, dir: conversations, now: () => clock });
+    clock = start;
+    expect(await ingest.poll()).toMatchObject({ opened: 0, inserted: 0 });
+
+    clock = start + 180_000;
+    expect(await ingest.poll()).toMatchObject({ opened: 0, inserted: 0 });
+    mkdirSync(conversations);
+    insertStep(createConversation('older-reply'), 0, stepMetadata(2, { 2: 1, 3: 600 }));
+
+    clock = start + 186_000;
+    expect(await ingest.poll()).toMatchObject({ opened: 1, inserted: 1 });
     expect.soft(ingest.recentOutput(clock)).toBe(0);
     expect.soft(runningRoots(store, 'antigravity', clock)).toEqual([]);
     expect(store.sessionLastTs('antigravity', 'older-reply')).toBe(start + 2_000);

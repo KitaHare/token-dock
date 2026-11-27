@@ -277,16 +277,14 @@ export class UsageStore implements QuotaStore {
       // 第 4 版发布前后加的覆盖索引：开发时建的第 4 版库没有它，查全部历史时 INDEXED BY 会报错，所以每次打开都补
       db.exec(modelTsIndex);
       db.exec('CREATE INDEX IF NOT EXISTS sessions_parent ON sessions (tool, parentSessionId)');
-      // 清理旧版留下的越界时间。下限是 2000-01-01 UTC。
-      const max = Date.now() + 86_400_000;
-      db.prepare(`
-        UPDATE sessions SET lastTs = NULL
-        WHERE lastTs IS NOT NULL AND (lastTs < 946684800000 OR lastTs > :max)
-      `).run({ max });
-      db.prepare(`
-        UPDATE sessions SET firstTs = NULL
-        WHERE firstTs IS NOT NULL AND (firstTs < 946684800000 OR firstTs > :max)
-      `).run({ max });
+      // 固定范围从 2000-01-01 UTC 到 JS Date 的最大值，系统时钟回拨时也能保留合法时间。
+      const minTs = 946_684_800_000;
+      const maxTs = 8_640_000_000_000_000;
+      db.exec(`
+        UPDATE sessions SET lastTs = NULL WHERE lastTs < ${minTs} OR lastTs > ${maxTs};
+        UPDATE sessions SET firstTs = NULL WHERE firstTs < ${minTs} OR firstTs > ${maxTs};
+        UPDATE file_cursors SET lastEventTs = NULL WHERE lastEventTs < ${minTs} OR lastEventTs > ${maxTs};
+      `);
       db.exec('COMMIT');
       return new UsageStore(db);
     } catch (error) {

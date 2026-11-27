@@ -82,12 +82,12 @@ it('重新打开第 4 版用量库时只清除越界的开始和活动时间', a
   const file = join(dir.path, 'usage.db');
   UsageStore.open(file).close();
   const min = Date.UTC(2000, 0, 1);
-  const max = ts + 86_400_000;
+  const max = 8_640_000_000_000_000;
   {
     using raw = new DatabaseSync(file);
     const insert = raw.prepare('INSERT INTO sessions (tool, sessionId, firstTs, lastTs) VALUES (?, ?, ?, ?)');
     insert.run('claude', 'before-min', min - 1, min - 1);
-    insert.run('codex', 'after-max', max + 1, 8_640_000_000_001_000);
+    insert.run('codex', 'after-max', max + 1, max + 1);
     insert.run('claude', 'first-valid', min, max + 1);
     insert.run('codex', 'last-valid', min - 1, max);
     insert.run('antigravity', 'normal', ts - 30_000, ts);

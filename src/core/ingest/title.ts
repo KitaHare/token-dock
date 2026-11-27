@@ -8,11 +8,15 @@ const accountValue = [
   String.raw`[^\s,}\]]+`,
 ].join('|');
 
+const userDirectory = String.raw`(?:\b[a-z]:)?[\\/](?:users|home)[\\/]`;
+
 const privateTitleText = new RegExp([
   String.raw`(['"\x60]?)\b(?:${accountFieldWithSuffix}|${accountFieldWithOptionalId})\1\s*[:=]\s*(?:${accountValue})`,
   String.raw`\b${accountFieldWithSuffix}`,
-  // 有后续路径分隔符时用户名可以带空格，否则只清洗到第一个空白。
-  String.raw`(?:\b[a-z]:)?[\\/](?:users|home)[\\/](?:[^\\/"'\x60]+(?=[\\/])|[^\\/\s"'\x60]+)`,
+  // 保留路径前的引号，遇到同种引号或路径分隔符时结束用户名。
+  String.raw`(?<=(?<quote>['"\x60]))${userDirectory}(?:(?!\k<quote>)[^\\/])+`,
+  // 没有外层引号时撇号属于用户名，有后续路径分隔符时也允许空格。
+  String.raw`(?<!['"\x60](?:[a-z]:)?)${userDirectory}(?:[^\\/"\x60]+(?=[\\/])|[^\\/\s"\x60]+)`,
 ].join('|'), 'gi');
 
 // 账号字段和路径先整段清洗，邮箱匹配才不会截断里面带空格的值。

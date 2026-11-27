@@ -121,13 +121,17 @@ function readModelNames(db: DatabaseSync, cache: ModelNameCache | undefined): Mo
 }
 
 const minStepTs = Date.UTC(2000, 0, 1);
+const maxFutureStepMs = 86_400_000;
+
+function validTimestamp(ts: number | null | undefined, maxTs: number): number | undefined {
+  return ts != null && Number.isSafeInteger(ts) && ts >= minStepTs && ts <= maxTs ? ts : undefined;
+}
 
 function timestampMs(timestamp: Uint8Array | undefined, maxTs: number): number | undefined {
   if (!timestamp) return;
   const seconds = readWireFields(timestamp, { varints: [1] }).varints.get(1);
   if (seconds === undefined) return;
-  const ts = seconds * 1000;
-  return Number.isSafeInteger(ts) && ts >= minStepTs && ts <= maxTs ? ts : undefined;
+  return validTimestamp(seconds * 1000, maxTs);
 }
 
 function stepTime(metadata: unknown, maxTs: number): number | undefined {
@@ -207,7 +211,7 @@ function readRecentSteps(db: DatabaseSync) {
 function readConversation(db: DatabaseSync, sessionId: string, offset: number, modelNames: ReadonlyMap<number, string>, now: number): ConversationBatch {
   const { recent, hasStepType } = readRecentSteps(db);
   const lastStep = recent[0];
-  const maxTs = now + 86_400_000;
+  const maxTs = now + maxFutureStepMs;
   const inProgress = recent.some(({ status, metadata }) => typeof status === 'bigint' && IN_PROGRESS_STATUS.has(Number(status))
     && (stepTime(metadata, maxTs) ?? -Infinity) >= now - IN_PROGRESS_MAX_AGE_MS);
   const firstStep = db.prepare('SELECT metadata FROM steps ORDER BY idx ASC LIMIT 1').get();
@@ -250,6 +254,7 @@ export class AntigravityIngest {
   private lastPollAt?: number;
   private firstAttemptAt?: number;
   private lastAttemptAt?: number;
+  private wakeCatchUpPending = false;
   private readonly conversations = new Map<string, ConversationState>();
   private readonly pendingCatchUp = new Map<string, CatchUp>();
   private seenOutput: SeenOutput[] = [];
@@ -282,8 +287,9 @@ export class AntigravityIngest {
   private async scan(wokeSinceAttempt: boolean): Promise<AntigravityPollResult> {
     const result: AntigravityPollResult = { inserted: 0, opened: 0, skipped: 0, activityChanged: false };
     const now = this.options.now?.() ?? Date.now();
+    this.wakeCatchUpPending ||= wokeSinceAttempt;
     let catchUp: CatchUp | undefined;
-    if (wokeSinceAttempt) catchUp = 'wake';
+    if (this.wakeCatchUpPending) catchUp = 'wake';
     else if (this.lastPollAt === undefined) catchUp = 'startup';
     else if (now - this.lastPollAt > WAKE_GAP_MS) catchUp = 'wake';
     this.seenOutput = this.seenOutput.filter(({ seenAt }) => seenAt >= now - WAKE_GAP_MS);
@@ -297,12 +303,13 @@ export class AntigravityIngest {
       return result;
     }
     this.lastPollAt = now;
-    if (catchUp) this.pendingCatchUp.clear();
 
     const files = entries.filter((entry) => entry.isFile() && entry.name.endsWith('.db'))
       .map(({ name }) => ({ path: join(directory, name), sessionId: name.slice(0, -3) }));
     if (catchUp) {
+      this.pendingCatchUp.clear();
       for (const { path } of files) this.pendingCatchUp.set(path, catchUp);
+      this.wakeCatchUpPending = false;
     }
 
     for (const { path, sessionId } of files) {
@@ -368,7 +375,9 @@ export class AntigravityIngest {
     const live = catchUp === undefined || (catchUp === 'startup' && this.firstAttemptAt !== undefined
       && batch.firstTs !== null && batch.firstTs >= Math.floor(this.firstAttemptAt / 1000) * 1000);
     const seen: SeenOutput[] = [];
-    const lastEventTs = Math.max(batch.latest?.ts ?? -Infinity, cursor?.lastEventTs ?? -Infinity);
+    const maxTs = now + maxFutureStepMs;
+    const cursorLastTs = validTimestamp(cursor?.lastEventTs, maxTs);
+    const lastEventTs = Math.max(batch.latest?.ts ?? -Infinity, cursorLastTs ?? -Infinity);
     const { inserted, movedToNow } = store.transaction(() => {
       for (const [id, name] of named) store.renameSessionModel('antigravity', sessionId, `gemini-model-${id}`, name);
       const inserted = store.upsertEvents(batch.events, live ? ({ ts, output }) => {
@@ -377,7 +386,7 @@ export class AntigravityIngest {
 
       let movedToNow = false;
       if (batch.maxIdx !== undefined) {
-        const previousLastTs = store.sessionLastTs('antigravity', sessionId);
+        const previousLastTs = validTimestamp(store.sessionLastTs('antigravity', sessionId), maxTs) ?? null;
         // 旧游标没有最大步序号，第一次读到变化时先补基线。全新的库从第一步起算。
         const newStep = previous?.maxIdx !== undefined ? batch.maxIdx > previous.maxIdx : !cursor;
         const active = live && (newStep || inserted > 0
