@@ -492,6 +492,32 @@ describe('AntigravityIngest', () => {
     ]);
   });
 
+  it('历史时间越界的会话在重开用量库后有新步骤时，重新进入卡片', async () => {
+    const db = createConversation('recovered');
+    clock = start + 600_000;
+    insertStep(db, 0, stepMetadata(420), 14);
+    await ingest.poll();
+    {
+      using usage = new DatabaseSync(usagePath);
+      usage.prepare("UPDATE sessions SET firstTs = ?, lastTs = ? WHERE tool = 'antigravity' AND sessionId = ?")
+        .run(946_684_799_999, 8_640_000_000_001_000, 'recovered');
+    }
+    store.close();
+    store = UsageStore.open(usagePath);
+    ingest = new AntigravityIngest({ store, dir: conversations, now: () => clock });
+    expect((await ingest.poll()).opened).toBe(0);
+    expect(runningRoots(store, 'antigravity', clock)).toEqual([]);
+
+    clock += 6_000;
+    insertStep(db, 1, stepMetadata(605), 14, 9);
+    const result = await ingest.poll();
+    expect(getActiveSessions(store, null, 'antigravity', clock)).toMatchObject({
+      total: 1,
+      list: [{ sessionId: 'recovered', lastActiveAt: new Date(clock).toISOString() }],
+    });
+    expect(result).toMatchObject({ activityChanged: true, inserted: 0 });
+  });
+
   it('活动中的子会话摘要消失时，子和孙的用量仍只算在顶层一次', async () => {
     const file = join(directory, 'conversation_summaries.db');
     const db = new DatabaseSync(file);
@@ -645,6 +671,22 @@ describe('AntigravityIngest', () => {
     expect(store.sessionLastTs('antigravity', 'created-during-sleep')).toBe(start + 20_000);
   });
 
+  it('启动时目录尚未创建，三分钟后唤醒时旧回复只按记录时间追平', async () => {
+    conversations = join(directory, 'late-conversations');
+    ingest = new AntigravityIngest({ store, dir: conversations, now: () => clock });
+    clock = start;
+    expect(await ingest.poll()).toMatchObject({ opened: 0, inserted: 0 });
+    clock = start + 10_000;
+    mkdirSync(conversations);
+    insertStep(createConversation('older-reply'), 0, stepMetadata(2, { 2: 1, 3: 600 }));
+
+    clock = start + 180_000;
+    expect(await ingest.poll()).toMatchObject({ opened: 1, inserted: 1, skipped: 0 });
+    expect.soft(ingest.recentOutput(clock)).toBe(0);
+    expect.soft(runningRoots(store, 'antigravity', clock)).toEqual([]);
+    expect(store.sessionLastTs('antigravity', 'older-reply')).toBe(start + 2_000);
+  });
+
   it('并行调用工具时最后一步先结束、前面的还在跑：照样算运行中；30 分钟前开始、残留的「进行中」不算', async () => {
     const db = createConversation('parallel');
     insertStep(db, 1, stepMetadata(3, { 1: modelId, 2: 70, 3: 1, 5: 30 }));
@@ -714,6 +756,92 @@ describe('AntigravityIngest', () => {
       expect(await ingest.poll()).toMatchObject({ opened: 1, inserted: 0, activityChanged: true });
       expect(runningRoots(store, 'antigravity', clock)).toEqual([{ sessionId: 'generating', lastActiveAt: clock }]);
     }
+  });
+
+  describe('已读到 IDLE 的摘要失联', () => {
+    const sessionId = 'generating';
+    const missingTable = 'ALTER TABLE conversation_summaries RENAME TO unavailable';
+    let summaryDb: DatabaseSync;
+    let summaries: AntigravitySummaries;
+    let conversation: DatabaseSync;
+
+    beforeEach(async () => {
+      const file = join(directory, 'conversation_summaries.db');
+      summaryDb = new DatabaseSync(file);
+      writers.push(summaryDb);
+      summaryDb.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA wal_autocheckpoint = 0;
+        CREATE TABLE conversation_summaries (
+          conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT, status TEXT
+        );
+        INSERT INTO conversation_summaries VALUES ('generating', '生成中会话', NULL, 'IDLE');
+      `);
+      summaries = new AntigravitySummaries({ store, file });
+      ingest = new AntigravityIngest({
+        store, dir: conversations, now: () => clock, conversationIdle: (id) => summaries.isIdle(id),
+      });
+      clock = start + 600_000;
+      conversation = createConversation(sessionId);
+      insertStep(conversation, 0, stepMetadata(420), 14);
+      expect(await summaries.sync()).toEqual({ opened: true, updated: 1 });
+      expect(summaries.isIdle(sessionId)).toBe(true);
+      await ingest.poll();
+      expect(runningRoots(store, 'antigravity', clock)).toEqual([]);
+    });
+
+    async function startStep() {
+      clock += 6_000;
+      insertStep(conversation, 1, stepMetadata(605), 14, 8);
+      expect(await ingest.poll()).toMatchObject({ activityChanged: true, inserted: 0 });
+      expect(runningRoots(store, 'antigravity', clock)).toEqual([{ sessionId, lastActiveAt: clock }]);
+    }
+
+    function updateProgress(marker: string) {
+      conversation.prepare('UPDATE steps SET metadata = ? WHERE idx = 1')
+        .run(stepMetadata(605, undefined, [bytesField(41, marker)]));
+    }
+
+    it.each([
+      { loss: '摘要行消失', sql: "DELETE FROM conversation_summaries WHERE conversation_id = 'generating'" },
+      { loss: '摘要读取失败', sql: missingTable },
+    ])('$loss 后，每隔 75 秒更新同一步的进度仍能连续续期', async ({ sql }) => {
+      summaryDb.exec(sql);
+      expect(await summaries.sync()).toEqual({ opened: true, updated: 0 });
+      expect.soft(summaries.isIdle(sessionId)).toBeUndefined();
+      await startStep();
+
+      for (const marker of ['first progress', 'second progress', 'third progress']) {
+        clock += 75_000;
+        expect.soft(runningRoots(store, 'antigravity', clock)).toHaveLength(1);
+        updateProgress(marker);
+        await summaries.sync();
+        await ingest.poll();
+        expect.soft(runningRoots(store, 'antigravity', clock)).toEqual([{ sessionId, lastActiveAt: clock }]);
+      }
+    });
+
+    it('摘要恢复并再次读到 IDLE 后，同一步的进度停止续期', async () => {
+      summaryDb.exec(missingTable);
+      await summaries.sync();
+      await startStep();
+      clock += 75_000;
+      updateProgress('while unavailable');
+      await ingest.poll();
+      const lastActiveAt = clock;
+      expect.soft(runningRoots(store, 'antigravity', clock)).toEqual([{ sessionId, lastActiveAt }]);
+
+      summaryDb.exec('ALTER TABLE unavailable RENAME TO conversation_summaries');
+      expect(await summaries.sync()).toEqual({ opened: true, updated: 0 });
+      expect(summaries.isIdle(sessionId)).toBe(true);
+      clock += 75_000;
+      updateProgress('after recovery');
+      expect(await ingest.poll()).toMatchObject({ opened: 1, inserted: 0, activityChanged: false });
+      expect.soft(runningRoots(store, 'antigravity', clock)).toEqual([{ sessionId, lastActiveAt }]);
+
+      clock += 46_000;
+      expect(runningRoots(store, 'antigravity', clock)).toEqual([]);
+    });
   });
 
   it('摘要为 IDLE 时，新增步骤和原步骤的新用量仍分别计为活动', async () => {

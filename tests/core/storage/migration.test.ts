@@ -2,7 +2,7 @@ import { mkdtempDisposable } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import type { UsageEvent } from '../../../src/core/types';
 
@@ -75,4 +75,40 @@ it('新建的库直接升到最新版，再次打开不重复升级', async () =
   const b = UsageStore.open(file);
   expect(b.sumByTool(0, ts + 1).codex).toMatchObject({ events: 1 });
   b.close();
+});
+
+it('重新打开第 4 版用量库时只清除越界的开始和活动时间', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-migrate-'));
+  const file = join(dir.path, 'usage.db');
+  UsageStore.open(file).close();
+  const min = Date.UTC(2000, 0, 1);
+  const max = ts + 86_400_000;
+  {
+    using raw = new DatabaseSync(file);
+    const insert = raw.prepare('INSERT INTO sessions (tool, sessionId, firstTs, lastTs) VALUES (?, ?, ?, ?)');
+    insert.run('claude', 'before-min', min - 1, min - 1);
+    insert.run('codex', 'after-max', max + 1, 8_640_000_000_001_000);
+    insert.run('claude', 'first-valid', min, max + 1);
+    insert.run('codex', 'last-valid', min - 1, max);
+    insert.run('antigravity', 'normal', ts - 30_000, ts);
+    insert.run('antigravity', 'no-times', null, null);
+  }
+
+  const now = vi.spyOn(Date, 'now').mockReturnValue(ts);
+  try {
+    UsageStore.open(file).close();
+  } finally {
+    now.mockRestore();
+  }
+
+  using check = new DatabaseSync(file, { readOnly: true });
+  expect(check.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 });
+  expect(check.prepare('SELECT sessionId, firstTs, lastTs FROM sessions ORDER BY sessionId').all()).toEqual([
+    { sessionId: 'after-max', firstTs: null, lastTs: null },
+    { sessionId: 'before-min', firstTs: null, lastTs: null },
+    { sessionId: 'first-valid', firstTs: min, lastTs: null },
+    { sessionId: 'last-valid', firstTs: null, lastTs: max },
+    { sessionId: 'no-times', firstTs: null, lastTs: null },
+    { sessionId: 'normal', firstTs: ts - 30_000, lastTs: ts },
+  ]);
 });

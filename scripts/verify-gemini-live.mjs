@@ -62,9 +62,11 @@ app.whenReady().then(async () => {
     // -shm 变动（审查第 1 轮第 6 条）：派活对话自己的库不算，别的库每秒单独记数。
     // 一次有 5 个以上同时变 = 有程序把库全打开了一遍（旧版 TokenDock 每 30 秒一次）；
     // 不在这种成批变动前后 2 秒里的零星变动，才可能是这个新版实例打开了空闲的库，事后核对应为 0
-    // 审查第 2 轮第 6 条：派活对话只在派活结束 10 秒以前不算（结束后它也是空闲库）；某个库的 -shm 第一次出现也算一次变动
+    // 派活对话的库在整个核对期间都不算：同时跑的 evidence/round-06/spike_watch.py 每秒都会只读打开它（这会改它的 -shm），
+    // 这里分不清是谁开的。它空闲时新版开没开库，由单元测试（指纹没变不开库）证明（复审派活单 12 第 6 条，主控判断）。
+    // 某个库的 -shm 第一次出现也算一次变动（审查第 2 轮第 6 条）
     const shm = shmStamps();
-    const mine = doneAt !== null && Date.now() - doneAt > 10_000 ? [] : [...titles.keys()];
+    const mine = [...titles.keys()];
     const changedNames = [...shm].filter(([n, v]) => lastShm.get(n) !== v && !mine.some((id) => n.startsWith(id))).map(([n]) => n);
     const changed = changedNames.length;
     lastShm = shm;

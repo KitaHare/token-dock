@@ -7,8 +7,9 @@ const maxFutureActivityMs = 86_400_000;
 
 /** @internal 小条的会话数和悬停卡的列表使用同一批活跃根会话。 */
 export function runningRoots(store: UsageStore, tool: Tool, now: number) {
-  return store.activeSessionRoots(tool, now - activeWindow).filter(({ lastActiveAt }) =>
-    lastActiveAt <= now + maxFutureActivityMs && Number.isFinite(new Date(lastActiveAt).getTime()));
+  const until = now + maxFutureActivityMs;
+  return store.activeSessionRoots(tool, now - activeWindow, until).filter(({ lastActiveAt }) =>
+    lastActiveAt <= until && Number.isFinite(new Date(lastActiveAt).getTime()));
 }
 
 export function getActiveSessions(store: UsageStore, pricing: PricingLookup | null, tool: Tool, now: number):

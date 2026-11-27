@@ -277,6 +277,16 @@ export class UsageStore implements QuotaStore {
       // 第 4 版发布前后加的覆盖索引：开发时建的第 4 版库没有它，查全部历史时 INDEXED BY 会报错，所以每次打开都补
       db.exec(modelTsIndex);
       db.exec('CREATE INDEX IF NOT EXISTS sessions_parent ON sessions (tool, parentSessionId)');
+      // 清理旧版留下的越界时间。下限是 2000-01-01 UTC。
+      const max = Date.now() + 86_400_000;
+      db.prepare(`
+        UPDATE sessions SET lastTs = NULL
+        WHERE lastTs IS NOT NULL AND (lastTs < 946684800000 OR lastTs > :max)
+      `).run({ max });
+      db.prepare(`
+        UPDATE sessions SET firstTs = NULL
+        WHERE firstTs IS NOT NULL AND (firstTs < 946684800000 OR firstTs > :max)
+      `).run({ max });
       db.exec('COMMIT');
       return new UsageStore(db);
     } catch (error) {
@@ -495,12 +505,13 @@ export class UsageStore implements QuotaStore {
     return elapsed;
   }
 
-  activeSessionRoots(tool: Tool, since: number): { sessionId: string; lastActiveAt: number }[] {
+  activeSessionRoots(tool: Tool, since: number, until?: number): { sessionId: string; lastActiveAt: number }[] {
     return this.db.prepare(`
       SELECT COALESCE(parentSessionId, sessionId) AS rootId, MAX(lastTs) AS lastActiveAt
       FROM sessions INDEXED BY sessions_last_ts
-      WHERE lastTs >= ? AND tool = ? GROUP BY rootId ORDER BY lastActiveAt DESC, rootId
-    `).all(since, tool).map(({ rootId, lastActiveAt }) => ({
+      WHERE lastTs >= ? AND tool = ?${until === undefined ? '' : ' AND lastTs <= ?'}
+      GROUP BY rootId ORDER BY lastActiveAt DESC, rootId
+    `).all(since, tool, ...(until === undefined ? [] : [until])).map(({ rootId, lastActiveAt }) => ({
       sessionId: rootId as string, lastActiveAt: lastActiveAt as number,
     }));
   }

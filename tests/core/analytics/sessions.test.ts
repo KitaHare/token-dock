@@ -115,6 +115,21 @@ it('开始时间无效的会话使用最后活动时间并保留其他行', () =
   }
 });
 
+it('同一根下的坏时间不会盖掉另一条子会话的正常活动', () => {
+  const store = UsageStore.open(':memory:');
+  try {
+    const child = { tool: 'antigravity', parentSessionId: 'root' } as const;
+    const badLastTs = 8_640_000_000_001_000;
+    store.upsertSession(session('bad-child', badLastTs, child));
+    store.upsertSession(session('active-child', now - 30_000, child));
+
+    expect(store.activeSessionRoots('antigravity', now - 120_000)).toEqual([{ sessionId: 'root', lastActiveAt: badLastTs }]);
+    expect(runningRoots(store, 'antigravity', now)).toEqual([{ sessionId: 'root', lastActiveAt: now - 30_000 }]);
+  } finally {
+    store.close();
+  }
+});
+
 it('Gemini 孙会话的活动和用量算到根会话，上下文只看根会话', () => {
   const store = UsageStore.open(':memory:');
   try {

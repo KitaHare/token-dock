@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { getActiveSessions } from '../../../src/core/analytics/sessions';
 import { AntigravitySummaries } from '../../../src/core/ingest/antigravity-summaries';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import { makeTempDirectory, removeTempDirectory } from '../../fixtures/usage/fixtures';
@@ -84,13 +85,13 @@ it('摘要库只把允许的字段导入用量库，不存预览、摘要或搜�
   }
 });
 
-it('摘要读取源码只有明确的四列投影', () => {
+it('摘要读取源码使用明确的列投影', () => {
   const source = readFileSync(new URL('../../../src/core/ingest/antigravity-summaries.ts', import.meta.url), 'utf8');
   expect(source).toContain('SELECT conversation_id, title, parent_conversation_id, status FROM conversation_summaries');
   expect(source).not.toMatch(/\b(?:preview|raw_summary|user_body|agent_body)\b|conversations_fts|\bSELECT\s*\*/i);
 });
 
-it('摘要状态只留在内存，摘要行消失或读取失败后沿用上次状态', async () => {
+it('摘要状态只留在内存，指纹不变时沿用上次状态', async () => {
   const db = createSummaries();
   const statuses = [
     ['idle', 'CASCADE_RUN_STATUS_idle', true],
@@ -114,14 +115,32 @@ it('摘要状态只留在内存，摘要行消失或读取失败后沿用上次�
   expect(readFileSync(`${usageFile}-wal`).includes('CASCADE_RUN_STATUS')).toBe(false);
   expect(logs).toEqual([]);
 
-  db.exec("DELETE FROM conversation_summaries WHERE conversation_id = 'cancelled'");
-  expect(await summaries.sync()).toEqual({ opened: true, updated: 0 });
+  expect(await summaries.sync()).toEqual({ opened: false, updated: 0 });
   checkStatuses();
+});
 
-  db.exec('ALTER TABLE conversation_summaries RENAME COLUMN status TO run_status');
-  expect(await summaries.sync()).toEqual({ opened: true, updated: 0 });
-  expect(logs).toEqual(['Antigravity summaries: Error']);
-  checkStatuses();
+it('摘要表缺 status 时照常同步标题和上级，状态未知', async () => {
+  const db = new DatabaseSync(file);
+  writer = db;
+  db.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT
+    );
+    INSERT INTO conversation_summaries VALUES ('root', '合成顶层', NULL), ('child', '合成子对话', 'root');
+  `);
+  const now = Date.now();
+  store.upsertSession({
+    tool: 'antigravity', sessionId: 'child', parentSessionId: null, title: null,
+    firstTs: now - 60_000, lastTs: now - 30_000, lastModel: null, contextTokens: null, contextLimit: null,
+  });
+
+  expect.soft(await summaries.sync()).toEqual({ opened: true, updated: 2 });
+  expect.soft(getActiveSessions(store, null, 'antigravity', now)).toMatchObject({
+    total: 1,
+    list: [{ sessionId: 'root', title: '合成顶层', subagents: 1 }],
+  });
+  expect(summaries.isIdle('child')).toBeUndefined();
+  expect(logs).toEqual([]);
 });
 
 it('清洗与更新标题，归并多层上级，成环时归为顶层', async () => {

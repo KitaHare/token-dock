@@ -249,6 +249,7 @@ export class AntigravityIngest {
   private lastPoll?: Promise<AntigravityPollResult>;
   private lastPollAt?: number;
   private firstAttemptAt?: number;
+  private lastAttemptAt?: number;
   private readonly conversations = new Map<string, ConversationState>();
   private readonly pendingCatchUp = new Map<string, CatchUp>();
   private seenOutput: SeenOutput[] = [];
@@ -257,7 +258,12 @@ export class AntigravityIngest {
 
   /** Serialize timer and manual polls so each sees the cursor committed by the previous poll. */
   poll(): Promise<AntigravityPollResult> {
-    this.lastPoll = this.lastPoll ? this.lastPoll.then(() => this.scan()) : this.scan();
+    const attemptAt = this.options.now?.() ?? Date.now();
+    const wokeSinceAttempt = this.lastAttemptAt !== undefined && attemptAt - this.lastAttemptAt > WAKE_GAP_MS;
+    this.firstAttemptAt ??= attemptAt;
+    this.lastAttemptAt = attemptAt;
+    const scan = () => this.scan(wokeSinceAttempt);
+    this.lastPoll = this.lastPoll ? this.lastPoll.then(scan) : scan();
     return this.lastPoll;
   }
 
@@ -273,12 +279,13 @@ export class AntigravityIngest {
     return total;
   }
 
-  private async scan(): Promise<AntigravityPollResult> {
+  private async scan(wokeSinceAttempt: boolean): Promise<AntigravityPollResult> {
     const result: AntigravityPollResult = { inserted: 0, opened: 0, skipped: 0, activityChanged: false };
     const now = this.options.now?.() ?? Date.now();
-    // 第一次 poll 的时间在尝试读取目录前记下，目录尚未创建也算。
-    this.firstAttemptAt ??= now;
-    const catchUp = this.lastPollAt === undefined ? 'startup' : now - this.lastPollAt > WAKE_GAP_MS ? 'wake' : undefined;
+    let catchUp: CatchUp | undefined;
+    if (wokeSinceAttempt) catchUp = 'wake';
+    else if (this.lastPollAt === undefined) catchUp = 'startup';
+    else if (now - this.lastPollAt > WAKE_GAP_MS) catchUp = 'wake';
     this.seenOutput = this.seenOutput.filter(({ seenAt }) => seenAt >= now - WAKE_GAP_MS);
     let directory: string;
     let entries: Dirent[];
@@ -286,7 +293,7 @@ export class AntigravityIngest {
       directory = resolve(this.options.dir);
       entries = await fs.readdir(directory, { withFileTypes: true });
     } catch {
-      // 目录读不了时不算读过：下一次照旧按追平处理（Gemini 复核 2.2）
+      // 只有成功列目录才推进 lastPollAt。
       return result;
     }
     this.lastPollAt = now;

@@ -12,7 +12,7 @@ const privateTitleText = new RegExp([
   String.raw`(['"\x60]?)\b(?:${accountFieldWithSuffix}|${accountFieldWithOptionalId})\1\s*[:=]\s*(?:${accountValue})`,
   String.raw`\b${accountFieldWithSuffix}`,
   // 有后续路径分隔符时用户名可以带空格，否则只清洗到第一个空白。
-  String.raw`(?:\b[a-z]:)?[\\/](?:users|home)[\\/](?:[^\\/]+(?=[\\/])|[^\\/\s]+)`,
+  String.raw`(?:\b[a-z]:)?[\\/](?:users|home)[\\/](?:[^\\/"'\x60]+(?=[\\/])|[^\\/\s"'\x60]+)`,
 ].join('|'), 'gi');
 
 // 账号字段和路径先整段清洗，邮箱匹配才不会截断里面带空格的值。
