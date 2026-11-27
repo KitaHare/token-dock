@@ -92,7 +92,8 @@ export function homeRegex(home = homedir()) {
   const sep = String.raw`(?:\\+|/+)`;
   const seg = (p) => `(?:${[...new Set([p, encodeURI(p)])].map(escapeRe).join('|')})`;
   const prefix = drive ? `(?:${escapeRe(drive)}|/${drive[0]})` : '';
-  return new RegExp(`${prefix}${sep}${parts.map(seg).join(sep)}(?=$|[\\\\/'"\\s,;)\\]])`, 'gi');
+  // 复审派活单 22 改坏的第 2 条：后面跟冒号（报错里的「路径: 原因」）、反引号也算结束
+  return new RegExp(`${prefix}${sep}${parts.map(seg).join(sep)}(?=$|[\\\\/'"\`\\s,;:)\\]])`, 'gi');
 }
 const HOME_RE = homeRegex();
 

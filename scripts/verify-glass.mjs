@@ -412,7 +412,11 @@ async function run() {
     // 和本机验收值比（REQUIREMENTS.md 第 6 节：本机应为 Pro、Google AI Pro），不拿程序自己的数据当预期（第 03 轮审查第 1 轮第 6 条）。
     // 换了机器或套餐时用环境变量改：VERIFY_CLAUDE_PLAN、VERIFY_GEMINI_PLAN
     const want = { claude: process.env.VERIFY_CLAUDE_PLAN ?? 'Pro', gemini: process.env.VERIFY_GEMINI_PLAN ?? 'Google AI Pro' };
-    await waitFor(() => hook.wm.getSnapshot()?.providers.find((p) => p.id === 'gemini')?.plan, 10000);
+    // 复审派活单 22 第 5 条：套餐可能比额度晚到不少；会话过滤一直开着，套餐到了会照常更新，这里两家都等（最多 60 秒）
+    await waitFor(() => {
+      const snap = hook.wm.getSnapshot();
+      return ['claude', 'gemini'].every((id) => !snap?.providers.find((p) => p.id === id) || snap.providers.find((p) => p.id === id).plan);
+    }, 60000);
     const claudePlan = await planOf('claude');
     check(`悬停 Claude，标题行显示「${want.claude}」`, claudePlan === want.claude, { 显示: claudePlan });
     const geminiPlan = await planOf('gemini');

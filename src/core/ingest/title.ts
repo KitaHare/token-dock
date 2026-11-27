@@ -41,7 +41,7 @@ const privateJwt = /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]*={0,2}\.[A-Za-z0-9_-]+={0,2
 const privateTokens = new RegExp(String.raw`(?:${tokenPatterns.join('|')})(?:(?=([\p{L}\p{N}]))|)`, 'gu');
 const privateIdentifiers = /(?<!\S)\S[^@\s]*@\S+\.\S+|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi;
 const titleLimit = 48;
-const clippedPrivateToken = /(?<![A-Za-z0-9])(?:(?:sk-|gh[pousr]_|github_pat_|xox|AKIA|ASIA|AIza)[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_.=-]+)$/;
+const clippedPrivateToken = /(?<![A-Za-z0-9])(?:(?:sk-|gh[pousr]_|github_pat_|xox[abprs]-|AIza)[A-Za-z0-9_-]+|(?:AKIA|ASIA)[A-Z0-9]{1,16}|eyJ[A-Za-z0-9_.=-]+)$/;
 
 function redactTitle(title: string, replacement: string): string {
   const replaceToken = (_match: string, nextWordChar: string | undefined) =>

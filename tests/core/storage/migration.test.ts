@@ -112,6 +112,10 @@ it('打开第 4 版库时清掉旧标题末尾的令牌碎片，保留普通词�
   // 6d82f29 的 sanitizeTitle 对 heading 和合成令牌的实际输出，截断后只余前缀和 9 位。
   const legacyTitle = heading + 'sk-' + 'a1b2c3d4a';
   const legacyMarkdownTitle = heading + '_sk-' + 'a1b2c3d4';
+  const legacySlackTitle = heading + 'xoxb-a1b2c3d';
+  const legacyGitHubTitle = heading + 'ghp_a1b2c3d4';
+  expect(Array.from(legacySlackTitle)).toHaveLength(48);
+  expect(Array.from(legacyGitHubTitle)).toHaveLength(48);
   const plainTitle = '字'.repeat(41) + ' ask-me';
   const shortTitle = '讨论 sk-';
   const tools = ['claude', 'codex', 'antigravity'] as const;
@@ -122,6 +126,8 @@ it('打开第 4 版库时清掉旧标题末尾的令牌碎片，保留普通词�
       insert.run(tool, 'clipped', legacyTitle);
       insert.run(tool, 'clipped-markdown', legacyMarkdownTitle);
     }
+    insert.run('codex', 'clipped-slack', legacySlackTitle);
+    insert.run('codex', 'clipped-github', legacyGitHubTitle);
     insert.run('codex', 'plain', plainTitle);
     insert.run('codex', 'short', shortTitle);
   }
@@ -132,6 +138,8 @@ it('打开第 4 版库时清掉旧标题末尾的令牌碎片，保留普通词�
       expect.soft(store.rootSessionDetails(tool, 'clipped').title, tool).toBe(heading + '…');
       expect.soft(store.rootSessionDetails(tool, 'clipped-markdown').title, tool).toBe(heading + '_…');
     }
+    expect(store.rootSessionDetails('codex', 'clipped-slack').title).toBe(heading + '…');
+    expect(store.rootSessionDetails('codex', 'clipped-github').title).toBe(heading + '…');
     expect(store.rootSessionDetails('codex', 'plain').title).toBe(plainTitle);
     expect(store.rootSessionDetails('codex', 'short').title).toBe(shortTitle);
   } finally {
@@ -170,13 +178,16 @@ it('重洗旧标题后，主库和 WAL 的原始字节里都没有合成令牌',
   expect(await readFile(file + '-wal')).toHaveLength(0);
 });
 
-it('重开没有待重洗标题的库时保留空闲页', async () => {
+it.each([
+  '普通标题',
+  'Review the default email preview for footer_xoxo',
+])('重开没有待重洗标题的库时原样保留标题和空闲页（%s）', async (title) => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-migrate-'));
   const file = join(dir.path, 'usage.db');
   UsageStore.open(file).close();
   using raw = new DatabaseSync(file);
+  raw.prepare("INSERT INTO sessions (tool, sessionId, title) VALUES ('codex', 'plain', ?)").run(title);
   raw.exec(`
-    INSERT INTO sessions (tool, sessionId, title) VALUES ('codex', 'plain', '普通标题');
     CREATE TABLE discarded (payload BLOB);
     INSERT INTO discarded VALUES (zeroblob(131072));
     DROP TABLE discarded;
@@ -186,6 +197,7 @@ it('重开没有待重洗标题的库时保留空闲页', async () => {
 
   UsageStore.open(file).close();
 
+  expect.soft(raw.prepare("SELECT title FROM sessions WHERE sessionId = 'plain'").get()).toEqual({ title });
   expect(raw.prepare('PRAGMA freelist_count').get()).toEqual(before);
 });
 
