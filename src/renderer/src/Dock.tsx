@@ -129,9 +129,11 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
       + (backfill ? `；正在后台导入历史记录 ${backfill.percent}%，不影响看今天的数据` : '');
   const sessions = snapshot?.runningSessions ?? null;
   const tps = snapshot?.tokensPerSecond ?? null;
-  // 会话数、每秒 token 数只算 Claude、GPT（R-020），提示里写明（设计稿 7 审稿第 6 条）
-  const sTitle = sessions === null ? '正在读取' : `最近 2 分钟内运行中的会话：${sessions} 个（只算 Claude、GPT）`;
-  const pTitle = tps === null ? '正在读取' : `最近 1 分钟平均输出速度：每秒 ${tps} token（只算 Claude、GPT）`;
+  // 第 06 轮起会话数、每秒 token 数也算 Gemini（R-022、R-023）；开关关掉或 Q-001 退路时照旧写明「只算 Claude、GPT」
+  const sOnly = snapshot?.geminiSessionsIncluded ? '' : '（只算 Claude、GPT）';
+  const pOnly = snapshot?.geminiIncluded === false ? '（只算 Claude、GPT）' : '';
+  const sTitle = sessions === null ? '正在读取' : `最近 2 分钟内运行中的会话：${sessions} 个${sOnly}`;
+  const pTitle = tps === null ? '正在读取' : `最近 1 分钟平均输出速度：每秒 ${tps} token${pOnly}`;
   const refreshTitle = refresh === 'done' ? live : '立即刷新';
 
   return (

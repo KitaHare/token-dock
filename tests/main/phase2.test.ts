@@ -72,6 +72,11 @@ describe('快照（第二期）', () => {
     expect(sessionTitle(untitled)).toBe('未命名会话（19:42 开始）');
     expect(sessionMeta(session(), now)).toBe('刚刚 · 3 子代理 · claude-opus-5-5 +1 模型');
     expect(sessionMeta(untitled, now)).toBe('刚刚 · gpt-6.2-sol');
+    // 第 06 轮：还没回复的 Gemini 对话；时间转不成时不写 NaN（审查第 2 轮第 2 条）
+    expect(sessionMeta(session({ modelsCount: 0, primaryModel: 'unknown', subagents: 0 }), now)).toBe('刚刚 · 等待首条回复');
+    const broken = session({ title: null, startedAt: 'not a date', lastActiveAt: 'not a date', subagents: 0, modelsCount: 1, primaryModel: 'gemini-4-neon' });
+    expect(sessionTitle(broken)).toBe('未命名会话');
+    expect(sessionMeta(broken, now)).toBe('时间未知 · gemini-4-neon');
   });
 });
 

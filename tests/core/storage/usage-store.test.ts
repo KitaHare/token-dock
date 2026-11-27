@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UsageStore, type FileCursor } from '../../../src/core/storage/usage-store';
 import type { BalanceReading, QuotaReading, SessionInfo, UsageEvent } from '../../../src/core/types';
 import { makeTempDirectory, removeTempDirectory } from '../../fixtures/usage/fixtures';
@@ -71,6 +71,28 @@ describe('UsageStore', () => {
       ...session, firstTs: 80, lastTs: 300, parentSessionId: 'parent', lastModel: 'new-model', contextLimit: 700,
     }]);
     expect(store.sessionsActiveSince(301)).toEqual([]);
+  });
+
+  it('时钟回拨两天后重开库，保留三家的会话首尾时间', () => {
+    const now = Date.UTC(2026, 10, 25, 22);
+    const firstTs = now - 30_000;
+    const tools = ['claude', 'codex', 'antigravity'] as const;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(now);
+      for (const tool of tools) store.upsertSession({ ...session, tool, firstTs, lastTs: now });
+
+      store.close();
+      vi.setSystemTime(now - 2 * 86_400_000);
+      store = UsageStore.open(resolve(directory, 'usage.db'));
+
+      for (const tool of tools) {
+        expect.soft(store.rootSessionDetails(tool, session.sessionId).firstTs, tool).toBe(firstTs);
+        expect.soft(store.sessionLastTs(tool, session.sessionId), tool).toBe(now);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('事务失败时一起回滚事件、会话和游标，之后仍可写入', () => {

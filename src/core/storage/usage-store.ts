@@ -211,6 +211,11 @@ export class UsageStore implements QuotaStore {
         INSERT INTO sessions (tool, sessionId, title) VALUES ('claude', ?, ?)
         ON CONFLICT (tool, sessionId) DO UPDATE SET title = excluded.title
       `),
+      writeSessionParent: db.prepare(`
+        INSERT INTO sessions (tool, sessionId, parentSessionId) VALUES (?, ?, ?)
+        ON CONFLICT (tool, sessionId) DO UPDATE SET parentSessionId = excluded.parentSessionId
+      `),
+      sessionLastTs: db.prepare('SELECT lastTs FROM sessions WHERE tool = ? AND sessionId = ?'),
       getCursor: db.prepare('SELECT * FROM file_cursors WHERE path = ?'),
       setCursor: db.prepare(`
         INSERT INTO file_cursors (path, tool, headHash, offset, size, mtimeMs, state, lastEventTs)
@@ -271,6 +276,15 @@ export class UsageStore implements QuotaStore {
       if (version !== 4) throw new Error(`Unsupported usage database version: ${version}`);
       // 第 4 版发布前后加的覆盖索引：开发时建的第 4 版库没有它，查全部历史时 INDEXED BY 会报错，所以每次打开都补
       db.exec(modelTsIndex);
+      db.exec('CREATE INDEX IF NOT EXISTS sessions_parent ON sessions (tool, parentSessionId)');
+      // 固定范围从 2000-01-01 UTC 到 JS Date 的最大值，系统时钟回拨时也能保留合法时间。
+      const minTs = 946_684_800_000;
+      const maxTs = 8_640_000_000_000_000;
+      db.exec(`
+        UPDATE sessions SET lastTs = NULL WHERE lastTs < ${minTs} OR lastTs > ${maxTs};
+        UPDATE sessions SET firstTs = NULL WHERE firstTs < ${minTs} OR firstTs > ${maxTs};
+        UPDATE file_cursors SET lastEventTs = NULL WHERE lastEventTs < ${minTs} OR lastEventTs > ${maxTs};
+      `);
       db.exec('COMMIT');
       return new UsageStore(db);
     } catch (error) {
@@ -300,7 +314,7 @@ export class UsageStore implements QuotaStore {
     }
   }
 
-  upsertEvents(events: UsageEvent[]): number {
+  upsertEvents(events: UsageEvent[], onInsert?: (event: UsageEvent) => void): number {
     let inserted = 0;
     for (const event of events) {
       const counts = tokenColumns.map((column) => event[column]);
@@ -311,12 +325,13 @@ export class UsageStore implements QuotaStore {
         this.statements.mergeEvent.run(event.ts, ...counts, event.tool, event.key);
       } else {
         inserted++;
+        onInsert?.(event);
       }
     }
     return inserted;
   }
 
-  upsertSession(session: SessionInfo): void {
+  upsertSession(session: SessionWrite): void {
     this.writeSession(session);
   }
 
@@ -342,6 +357,14 @@ export class UsageStore implements QuotaStore {
       INSERT INTO sessions (tool, sessionId, title) VALUES (?, ?, ?)
       ON CONFLICT (tool, sessionId) DO UPDATE SET title = excluded.title
     `).run(tool, sessionId, title);
+  }
+
+  writeSessionParent(tool: Tool, sessionId: string, parentSessionId: string | null): void {
+    this.statements.writeSessionParent.run(tool, sessionId, parentSessionId);
+  }
+
+  sessionLastTs(tool: Tool, sessionId: string): number | null {
+    return (this.statements.sessionLastTs.get(tool, sessionId)?.lastTs as number | null | undefined) ?? null;
   }
 
   /**
@@ -480,12 +503,13 @@ export class UsageStore implements QuotaStore {
     return elapsed;
   }
 
-  activeSessionRoots(tool: Tool, since: number): { sessionId: string; lastActiveAt: number }[] {
+  activeSessionRoots(tool: Tool, since: number, until?: number): { sessionId: string; lastActiveAt: number }[] {
     return this.db.prepare(`
       SELECT COALESCE(parentSessionId, sessionId) AS rootId, MAX(lastTs) AS lastActiveAt
       FROM sessions INDEXED BY sessions_last_ts
-      WHERE lastTs >= ? AND tool = ? GROUP BY rootId ORDER BY lastActiveAt DESC, rootId
-    `).all(since, tool).map(({ rootId, lastActiveAt }) => ({
+      WHERE lastTs >= ? AND tool = ?${until === undefined ? '' : ' AND lastTs <= ?'}
+      GROUP BY rootId ORDER BY lastActiveAt DESC, rootId
+    `).all(since, tool, ...(until === undefined ? [] : [until])).map(({ rootId, lastActiveAt }) => ({
       sessionId: rootId as string, lastActiveAt: lastActiveAt as number,
     }));
   }
@@ -504,10 +528,16 @@ export class UsageStore implements QuotaStore {
   }
 
   sessionModelTotals(tool: Tool, sessionId: string): { model: string; tokens: number }[] {
+    // 两个分支都按工具和会话索引读，避免每次算运行中的会话都扫描该工具的全部用量。
     return this.db.prepare(`
       SELECT model, SUM(${inputTokens} + output) AS tokens
-      FROM usage_events WHERE tool = ? AND sessionId = ? GROUP BY model ORDER BY tokens DESC, model
-    `).all(tool, sessionId) as { model: string; tokens: number }[];
+      FROM usage_events INDEXED BY usage_events_session
+      WHERE (tool = ? AND sessionId = ?)
+        OR (tool = ? AND sessionId IN (
+          SELECT sessionId FROM sessions WHERE tool = ? AND parentSessionId = ?
+        ))
+      GROUP BY model ORDER BY tokens DESC, model
+    `).all(tool, sessionId, tool, tool, sessionId) as { model: string; tokens: number }[];
   }
 
   saveQuota(reading: QuotaReading): void {

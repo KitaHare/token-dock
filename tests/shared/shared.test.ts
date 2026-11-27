@@ -46,6 +46,10 @@ describe('时间说法', () => {
     expect(updatedText(now - 5 * 60_000, now)).toBe('5 分钟前更新');
     expect(agoText(now - 3 * 3600_000, now)).toBe('3 小时前');
     expect(agoText(now - 9 * 86400_000, now)).toBe('9 天前');
+    // 第 06 轮审查第 2 轮第 2 条：时间转不成数时
+    expect(agoText(Number.NaN, now)).toBe('时间未知');
+    expect(agoText(Date.parse('not a date'), now)).toBe('时间未知');
+    expect(updatedText(Number.NaN, now)).toBe('更新时间未知');
   });
   it('24 小时内说还有多久', () => {
     expect(resetText(now + (2 * 60 + 14) * 60_000, now)).toBe('2 小时 14 分钟后重置');

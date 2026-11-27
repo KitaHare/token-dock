@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { getActiveSessions } from '../../../src/core/analytics/sessions';
+import { getActiveSessions, runningRoots } from '../../../src/core/analytics/sessions';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import type { SessionInfo } from '../../../src/core/types';
 import { event, fakePricing } from './fixtures';
@@ -71,6 +71,112 @@ it('只有子会话先入库时仍能汇总根会话的用量和活动', () => {
         isRunning: true, totalTokens: 40, contextPercent: null,
       }],
     });
+  } finally {
+    store.close();
+  }
+});
+
+it('运行数与会话列表都跳过坏的最后活动时间和三天后的会话', () => {
+  const store = UsageStore.open(':memory:');
+  try {
+    store.upsertSession(session('bad-last', 8_640_000_000_001_000));
+    store.upsertSession(session('three-days-later', now + 3 * 86_400_000));
+    store.upsertSession(session('one-day-later', now + 86_400_000));
+    store.upsertSession(session('normal', now - 10));
+
+    expect(runningRoots(store, 'claude', now)).toEqual([
+      { sessionId: 'one-day-later', lastActiveAt: now + 86_400_000 },
+      { sessionId: 'normal', lastActiveAt: now - 10 },
+    ]);
+    const { list, total } = getActiveSessions(store, null, 'claude', now);
+    expect(total).toBe(2);
+    expect(list.map(({ sessionId }) => sessionId)).toEqual(['one-day-later', 'normal']);
+  } finally {
+    store.close();
+  }
+});
+
+it('开始时间无效的会话使用最后活动时间并保留其他行', () => {
+  const store = UsageStore.open(':memory:');
+  try {
+    const lastTs = now - 10;
+    store.upsertSession(session('bad-first', lastTs, { firstTs: -8_640_000_000_001_000 }));
+    store.upsertSession(session('normal', now - 20));
+
+    expect(getActiveSessions(store, null, 'claude', now)).toMatchObject({
+      total: 2,
+      list: [
+        { sessionId: 'bad-first', startedAt: new Date(lastTs).toISOString() },
+        { sessionId: 'normal', startedAt: new Date(firstTs).toISOString() },
+      ],
+    });
+  } finally {
+    store.close();
+  }
+});
+
+it('同一根下的坏时间不会盖掉另一条子会话的正常活动', () => {
+  const store = UsageStore.open(':memory:');
+  try {
+    const child = { tool: 'antigravity', parentSessionId: 'root' } as const;
+    const badLastTs = 8_640_000_000_001_000;
+    store.upsertSession(session('bad-child', badLastTs, child));
+    store.upsertSession(session('active-child', now - 30_000, child));
+
+    expect(store.activeSessionRoots('antigravity', now - 120_000)).toEqual([{ sessionId: 'root', lastActiveAt: badLastTs }]);
+    expect(runningRoots(store, 'antigravity', now)).toEqual([{ sessionId: 'root', lastActiveAt: now - 30_000 }]);
+  } finally {
+    store.close();
+  }
+});
+
+it('Gemini 孙会话的活动和用量算到根会话，上下文只看根会话', () => {
+  const store = UsageStore.open(':memory:');
+  try {
+    const root = { tool: 'antigravity' } as const;
+    const child = { ...root, parentSessionId: 'root' };
+    store.upsertSession(session('root', now - 300_000, { ...root, title: 'Gemini 根会话', contextTokens: 250_000 }));
+    store.upsertSession(session('child', now - 300_000, { ...child, contextTokens: 900_000, contextLimit: 1_000_000 }));
+    store.upsertSession(session('grandchild', now - 1, child));
+    store.upsertSession(session('grandchild', now, { tool: 'codex', parentSessionId: 'root' }));
+    store.upsertEvents([
+      event('reply-root', now - 300_000, 'root-model', 50, { ...root, output: 10 }),
+      event('reply-child', now - 300_000, 'child-model', 20, { ...root, sessionId: 'child', cacheRead: 10 }),
+      event('reply-grandchild', now - 1, 'child-model', 100, { ...root, sessionId: 'grandchild', output: 10, reasoning: 5 }),
+      event('reply-other', now, 'other-model', 200, { tool: 'codex', sessionId: 'grandchild' }),
+    ]);
+
+    expect(runningRoots(store, 'antigravity', now)).toEqual([{ sessionId: 'root', lastActiveAt: now - 1 }]);
+    const pricing = fakePricing({ contextLimit: (tool, model) => tool === 'antigravity' && model === 'root-model' ? 1_000_000 : null });
+    expect(getActiveSessions(store, pricing, 'antigravity', now)).toEqual({
+      total: 1,
+      list: [{
+        sessionId: 'root', title: 'Gemini 根会话', startedAt: new Date(firstTs).toISOString(),
+        lastActiveAt: new Date(now - 1).toISOString(), modelsCount: 2, primaryModel: 'child-model',
+        subagents: 2, isRunning: true, totalTokens: 200, contextPercent: 25,
+      }],
+    });
+    expect(getActiveSessions(store, null, 'antigravity', now).list[0]?.contextPercent).toBeNull();
+    expect(runningRoots(store, 'antigravity', now + 120_000)).toEqual([]);
+  } finally {
+    store.close();
+  }
+});
+
+it.each(['claude', 'codex'] as const)('%s 子会话行没有独立用量时，根会话的模型总量照旧', (tool) => {
+  const store = UsageStore.open(':memory:');
+  try {
+    store.upsertSession(session('root', now - 1, { tool, contextTokens: 100_000 }));
+    store.upsertEvents([
+      event('root-reply', now - 5, 'root-model', 20, { tool, output: 10, reasoning: 9 }),
+      event('child-reply-already-on-root', now - 1, 'root-model', 40, { tool, cacheRead: 30 }),
+      event('other-tool-child', now - 1, 'other-model', 100, { tool: 'antigravity', sessionId: 'child' }),
+    ]);
+    const before = store.sessionModelTotals(tool, 'root');
+    store.upsertSession(session('child', now - 1, { tool, parentSessionId: 'root' }));
+    expect(before).toEqual([{ model: 'root-model', tokens: 100 }]);
+    expect(store.sessionModelTotals(tool, 'root')).toEqual(before);
+    expect(getActiveSessions(store, null, tool, now).list[0]).toMatchObject({ totalTokens: 100, contextPercent: 50, subagents: 1 });
   } finally {
     store.close();
   }

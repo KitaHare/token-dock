@@ -3,8 +3,12 @@ import { promises as fs, type Dirent } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { UsageStore } from '../storage/usage-store';
-import type { SessionInfo, UsageEvent } from '../types';
+import type { UsageEvent } from '../types';
 import { readWireFields } from './protobuf-wire';
+
+export const SEEN_MAX_AGE_MS = 10 * 60_000;
+export const WAKE_GAP_MS = 2 * 60_000;
+export const IN_PROGRESS_STATUS: ReadonlySet<number> = new Set([1, 2, 8]);
 
 export interface AntigravityIngestOptions {
   store: UsageStore;
@@ -12,6 +16,7 @@ export interface AntigravityIngestOptions {
   dir: string;
   now?: () => number;
   log?: (line: string) => void;
+  conversationIdle?: (sessionId: string) => boolean | undefined;
 }
 
 export interface AntigravityPollResult {
@@ -21,29 +26,70 @@ export interface AntigravityPollResult {
   opened: number;
   /** Source databases skipped on open, read, or write errors. */
   skipped: number;
+  /** At least one session advanced to the current time, or usage was inserted. */
+  activityChanged: boolean;
 }
 
 interface ConversationBatch {
   events: UsageEvent[];
-  session: SessionInfo | null;
   offset: number;
+  firstTs: number | null;
+  lastStepTs: number | undefined;
+  maxIdx: bigint | undefined;
+  inProgress: boolean;
+  latest: UsageEvent | undefined;
 }
+
+interface SeenOutput { ts: number; seenAt: number; output: number }
 
 const modelNamePattern = /^[a-zA-Z0-9._:/-]{1,80}$/;
 const utf8 = new TextDecoder('utf-8', { ignoreBOM: true });
 
-async function fileStamp(path: string): Promise<{ size: number; mtimeMs: number }> {
+interface FileStamp { size: number; mtimeMs: number }
+
+async function fileStamp(path: string): Promise<FileStamp | null> {
   try {
     const { size, mtimeMs } = await fs.stat(path);
     return { size, mtimeMs };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    return { size: 0, mtimeMs: 0 };
+    return null;
   }
+}
+
+/** @internal Sample before opening so any racing commit can be detected on the next read. */
+export async function antigravityFingerprint(path: string) {
+  const [db, wal] = await Promise.all([fileStamp(path), fileStamp(`${path}-wal`)]);
+  return db ? { db, wal } : null;
 }
 
 /** 每个库的「模型编号 → 名字」表。只读上次之后新增的 gen_metadata 行（大的对话库几十 MB，不每次全读；主控审派活单 05 时加）。 */
 interface ModelNameCache { lastIdx: number; names: Map<number, string> }
+interface CommittedConversation { fingerprint: string; maxIdx?: bigint; modelNames?: ModelNameCache }
+interface ConversationState {
+  observedFingerprint: string;
+  committed?: CommittedConversation;
+}
+
+function readCursorState(state: string | null | undefined): CommittedConversation | undefined {
+  if (!state) return;
+  try {
+    const saved = JSON.parse(state) as { db?: FileStamp; wal?: FileStamp | null; maxIdx?: unknown } | null;
+    // 带 shm 的旧游标重新读库，补建最大步序号的基线。
+    if (!saved?.db || saved.wal === undefined || Object.hasOwn(saved, 'shm')) return;
+    const { db, wal, maxIdx } = saved;
+    if (maxIdx != null && (typeof maxIdx !== 'string' || !/^-?\d+$/.test(maxIdx))) return;
+    return {
+      fingerprint: JSON.stringify({
+        db: { size: db.size, mtimeMs: db.mtimeMs },
+        wal: wal === null ? null : { size: wal.size, mtimeMs: wal.mtimeMs },
+      }),
+      maxIdx: maxIdx == null ? undefined : BigInt(maxIdx),
+    };
+  } catch {
+    return undefined;
+  }
+}
 
 function readModelNames(db: DatabaseSync, cache: ModelNameCache | undefined): ModelNameCache {
   const maxRow = db.prepare('SELECT MAX(idx) AS m FROM gen_metadata').get() as { m: number | bigint | null } | undefined;
@@ -74,21 +120,41 @@ function readModelNames(db: DatabaseSync, cache: ModelNameCache | undefined): Mo
   return { lastIdx, names };
 }
 
+const minStepTs = Date.UTC(2000, 0, 1);
+const maxFutureStepMs = 86_400_000;
+
+function validTimestamp(ts: number | null | undefined, maxTs: number): number | undefined {
+  return ts != null && Number.isSafeInteger(ts) && ts >= minStepTs && ts <= maxTs ? ts : undefined;
+}
+
+function timestampMs(timestamp: Uint8Array | undefined, maxTs: number): number | undefined {
+  if (!timestamp) return;
+  const seconds = readWireFields(timestamp, { varints: [1] }).varints.get(1);
+  if (seconds === undefined) return;
+  return validTimestamp(seconds * 1000, maxTs);
+}
+
+function stepTime(metadata: unknown, maxTs: number): number | undefined {
+  if (!(metadata instanceof Uint8Array)) return;
+  try {
+    return timestampMs(readWireFields(metadata, { bytes: [1] }).bytes.get(1), maxTs);
+  } catch {
+    return undefined;
+  }
+}
+
 /** 有用量时返回记录，待补时返回时间戳，解码失败或没有有效时间时返回 undefined。 */
 function readStep(
   metadata: Uint8Array,
   sessionId: string,
   idx: number,
   modelNames: ReadonlyMap<number, string>,
+  maxTs: number,
 ): UsageEvent | number | undefined {
   try {
     const { bytes } = readWireFields(metadata, { bytes: [1, 9] });
-    const timestamp = bytes.get(1);
-    if (!timestamp) return;
-    const seconds = readWireFields(timestamp, { varints: [1] }).varints.get(1);
-    if (seconds === undefined) return;
-    const ts = seconds * 1000;
-    if (!Number.isSafeInteger(ts)) return;
+    const ts = timestampMs(bytes.get(1), maxTs);
+    if (ts === undefined) return;
 
     const usage = bytes.get(9);
     if (!usage) return ts;
@@ -118,18 +184,49 @@ function readStep(
 /** 还没带用量的行最多等多久：生成几分钟就结束，过了这么久还没用量多半是中途取消的。 */
 export const PENDING_WAIT_MS = 30 * 60_000;
 
-function readConversation(db: DatabaseSync, sessionId: string, offset: number, modelNames: ReadonlyMap<number, string>): ConversationBatch {
-  const steps = db.prepare('SELECT idx, metadata FROM steps WHERE step_type = 15 AND idx > ? ORDER BY idx DESC');
-  steps.setReadBigInts(true);
+/**
+ * 「还在进行中」看最后这么多步：并行调用工具时，序号最大的那一步可能先结束、前面的还在跑；
+ * 开始于 30 分钟以前、还标着进行中的不算：生成被强行中断时状态可能留在进行中（Gemini 复核 1.1.2、1.2.1，主控上机核实后补）。
+ */
+export const IN_PROGRESS_LOOKBACK = 10;
+export const IN_PROGRESS_MAX_AGE_MS = 30 * 60_000;
+
+function readRecentSteps(db: DatabaseSync) {
+  const select = (columns: string) => {
+    const query = db.prepare(`SELECT ${columns} FROM steps ORDER BY idx DESC LIMIT ${IN_PROGRESS_LOOKBACK}`);
+    query.setReadBigInts(true);
+    return query.all();
+  };
+  try {
+    return { recent: select('idx, step_type, status, metadata'), hasStepType: true };
+  } catch {
+    try {
+      return { recent: select('idx, step_type, metadata'), hasStepType: true };
+    } catch {
+      return { recent: select('idx, metadata'), hasStepType: false };
+    }
+  }
+}
+
+function readConversation(db: DatabaseSync, sessionId: string, offset: number, modelNames: ReadonlyMap<number, string>, now: number): ConversationBatch {
+  const { recent, hasStepType } = readRecentSteps(db);
+  const lastStep = recent[0];
+  const maxTs = now + maxFutureStepMs;
+  const inProgress = recent.some(({ status, metadata }) => typeof status === 'bigint' && IN_PROGRESS_STATUS.has(Number(status))
+    && (stepTime(metadata, maxTs) ?? -Infinity) >= now - IN_PROGRESS_MAX_AGE_MS);
+  const firstStep = db.prepare('SELECT metadata FROM steps ORDER BY idx ASC LIMIT 1').get();
+  // 缺少 step_type 时无法识别用量行，仍可更新会话的步骤序号和时间。
+  const steps = hasStepType ? db.prepare('SELECT idx, metadata FROM steps WHERE step_type = 15 AND idx > ? ORDER BY idx DESC') : undefined;
+  steps?.setReadBigInts(true);
   const events: UsageEvent[] = [];
-  let firstTs = Infinity;
+  let firstTs = stepTime(firstStep?.metadata, maxTs) ?? Infinity;
   let latest: UsageEvent | undefined;
   let nextOffset = offset;
   // 倒序读取时，latest 是当前行之后时间最新的用量。每条仍需等待的行都把游标往前留一行。
-  for (const { idx, metadata } of steps.iterate(offset - 3)) {
+  for (const { idx, metadata } of steps?.iterate(offset - 3) ?? []) {
     const index = typeof idx === 'bigint' ? Number(idx) : NaN;
     if (!Number.isSafeInteger(index) || !(metadata instanceof Uint8Array)) continue;
-    const step = readStep(metadata, sessionId, index, modelNames);
+    const step = readStep(metadata, sessionId, index, modelNames, maxTs);
     if (step === undefined) continue;
     if (typeof step === 'number') {
       if (index > offset && latest && latest.ts - step < PENDING_WAIT_MS) nextOffset = index - 1;
@@ -141,53 +238,90 @@ function readConversation(db: DatabaseSync, sessionId: string, offset: number, m
     if (!latest || step.ts > latest.ts) latest = step;
   }
 
-  const session: SessionInfo | null = latest ? {
-    tool: 'antigravity',
-    sessionId,
-    parentSessionId: null,
-    title: null,
-    firstTs,
-    lastTs: latest.ts,
-    lastModel: latest.model,
-    contextTokens: latest.uncachedInput + latest.cacheRead,
-    contextLimit: null,
-  } : null;
-  return { events: events.reverse(), session, offset: nextOffset };
+  return {
+    events: events.reverse(), offset: nextOffset, latest,
+    firstTs: Number.isFinite(firstTs) ? firstTs : null,
+    lastStepTs: stepTime(lastStep?.metadata, maxTs),
+    maxIdx: typeof lastStep?.idx === 'bigint' ? lastStep.idx : undefined,
+    inProgress,
+  };
 }
+
+type CatchUp = 'startup' | 'wake';
 
 export class AntigravityIngest {
   private lastPoll?: Promise<AntigravityPollResult>;
-  private readonly modelNames = new Map<string, ModelNameCache>();
+  private lastPollAt?: number;
+  private firstAttemptAt?: number;
+  private lastAttemptAt?: number;
+  private wakeCatchUpPending = false;
+  private readonly conversations = new Map<string, ConversationState>();
+  private readonly pendingCatchUp = new Map<string, CatchUp>();
+  private seenOutput: SeenOutput[] = [];
 
   constructor(private readonly options: AntigravityIngestOptions) {}
 
   /** Serialize timer and manual polls so each sees the cursor committed by the previous poll. */
   poll(): Promise<AntigravityPollResult> {
-    this.lastPoll = this.lastPoll ? this.lastPoll.then(() => this.scan()) : this.scan();
+    const attemptAt = this.options.now?.() ?? Date.now();
+    const wokeSinceAttempt = this.lastAttemptAt !== undefined && attemptAt - this.lastAttemptAt > WAKE_GAP_MS;
+    this.firstAttemptAt ??= attemptAt;
+    this.lastAttemptAt = attemptAt;
+    const scan = () => this.scan(wokeSinceAttempt);
+    this.lastPoll = this.lastPoll ? this.lastPoll.then(scan) : scan();
     return this.lastPoll;
   }
 
-  private async scan(): Promise<AntigravityPollResult> {
-    const result: AntigravityPollResult = { inserted: 0, opened: 0, skipped: 0 };
+  recentOutput(now: number, windowMs = 60_000): number {
+    const since = now - windowMs;
+    let total = 0;
+    for (const { ts, seenAt, output } of this.seenOutput) {
+      if (seenAt > now || seenAt <= since) continue;
+      const duration = seenAt - ts;
+      const overlap = seenAt - Math.max(since, ts);
+      total += duration <= 0 ? output : output * overlap / duration;
+    }
+    return total;
+  }
+
+  private async scan(wokeSinceAttempt: boolean): Promise<AntigravityPollResult> {
+    const result: AntigravityPollResult = { inserted: 0, opened: 0, skipped: 0, activityChanged: false };
+    const now = this.options.now?.() ?? Date.now();
+    this.wakeCatchUpPending ||= wokeSinceAttempt;
+    let catchUp: CatchUp | undefined;
+    if (this.wakeCatchUpPending) catchUp = 'wake';
+    else if (this.lastPollAt === undefined) catchUp = 'startup';
+    else if (now - this.lastPollAt > WAKE_GAP_MS) catchUp = 'wake';
+    this.seenOutput = this.seenOutput.filter(({ seenAt }) => seenAt >= now - WAKE_GAP_MS);
     let directory: string;
     let entries: Dirent[];
     try {
       directory = resolve(this.options.dir);
       entries = await fs.readdir(directory, { withFileTypes: true });
     } catch {
+      // 只有成功列目录才推进 lastPollAt。
       return result;
     }
+    this.lastPollAt = now;
 
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith('.db')) continue;
+    const files = entries.filter((entry) => entry.isFile() && entry.name.endsWith('.db'))
+      .map(({ name }) => ({ path: join(directory, name), sessionId: name.slice(0, -3) }));
+    if (catchUp) {
+      this.pendingCatchUp.clear();
+      for (const { path } of files) this.pendingCatchUp.set(path, catchUp);
+      this.wakeCatchUpPending = false;
+    }
+
+    for (const { path, sessionId } of files) {
       try {
-        await this.importFile(join(directory, entry.name), entry.name.slice(0, -3), result);
+        const completed = await this.importFile(path, sessionId, now, this.pendingCatchUp.get(path), result);
+        if (completed) this.pendingCatchUp.delete(path);
       } catch {
         result.skipped++;
       }
     }
 
-    // 30 秒读一次：只在有新用量或有库打不开时记一行，免得日志里每天几千行「inserted=0」
+    // 只在有新用量或有库打不开时记一行，免得日志里每天几千行「inserted=0」。
     if (result.inserted > 0 || result.skipped > 0) {
       try {
         this.options.log?.(`Antigravity: inserted=${result.inserted} opened=${result.opened} skipped=${result.skipped}`);
@@ -198,13 +332,26 @@ export class AntigravityIngest {
     return result;
   }
 
-  private async importFile(path: string, sessionId: string, result: AntigravityPollResult): Promise<void> {
-    // Sample before reading so a commit racing the read leaves a changed fingerprint for the next poll.
-    const [main, wal, shm] = await Promise.all([fileStamp(path), fileStamp(`${path}-wal`), fileStamp(`${path}-shm`)]);
-    const state = JSON.stringify({ db: main, wal, shm });
-    const { store } = this.options;
+  private async importFile(
+    path: string, sessionId: string, now: number, catchUp: CatchUp | undefined, result: AntigravityPollResult,
+  ): Promise<boolean> {
+    const fingerprint = await antigravityFingerprint(path);
+    if (!fingerprint) return false;
+    const fingerprintJson = JSON.stringify(fingerprint);
+    const remembered = this.conversations.get(path);
+    if (remembered?.observedFingerprint === fingerprintJson && remembered.committed?.fingerprint === fingerprintJson) return true;
+    const { store, conversationIdle } = this.options;
     const cursor = store.getCursor(path);
-    if (cursor?.state === state) return;
+    const previous = remembered?.committed ?? readCursorState(cursor?.state);
+    const previouslyObserved = remembered?.observedFingerprint ?? previous?.fingerprint;
+    const changed = previouslyObserved !== undefined && previouslyObserved !== fingerprintJson;
+    // 指纹观测独立于导入事务，重试同一个指纹时仍可读库，但不会重复计为变化。
+    const conversation: ConversationState = {
+      observedFingerprint: fingerprintJson,
+      committed: previous,
+    };
+    this.conversations.set(path, conversation);
+    if (previous?.fingerprint === fingerprintJson) return true;
 
     const db = new DatabaseSync(path, { readOnly: true });
     result.opened++;
@@ -213,34 +360,67 @@ export class AntigravityIngest {
     const named: [number, string][] = [];
     try {
       db.exec('PRAGMA busy_timeout = 50; PRAGMA query_only = ON; BEGIN');
-      const before = this.modelNames.get(path);
+      const before = previous?.modelNames;
       names = readModelNames(db, before);
       // 这次新配上的编号（启动后第一次读时是全部）：之前按占位名记的用量要改成真名
       for (const [id, name] of names.names) if (before?.names.get(id) !== name) named.push([id, name]);
       // 还没有游标时从 -1 起：第 0 行也可能是还在生成的行
-      batch = readConversation(db, sessionId, cursor?.offset ?? -1, names.names);
+      batch = readConversation(db, sessionId, cursor?.offset ?? -1, names.names, now);
       db.exec('COMMIT');
     } finally {
       db.close();
     }
 
-    result.inserted += store.transaction(() => {
+    // 只有启动追平时，第一步发生在启动秒及之后的库才按实时处理。
+    const live = catchUp === undefined || (catchUp === 'startup' && this.firstAttemptAt !== undefined
+      && batch.firstTs !== null && batch.firstTs >= Math.floor(this.firstAttemptAt / 1000) * 1000);
+    const seen: SeenOutput[] = [];
+    const maxTs = now + maxFutureStepMs;
+    const cursorLastTs = validTimestamp(cursor?.lastEventTs, maxTs);
+    const lastEventTs = Math.max(batch.latest?.ts ?? -Infinity, cursorLastTs ?? -Infinity);
+    const { inserted, movedToNow } = store.transaction(() => {
       for (const [id, name] of named) store.renameSessionModel('antigravity', sessionId, `gemini-model-${id}`, name);
-      const inserted = store.upsertEvents(batch.events);
-      if (batch.session) store.upsertSession(batch.session);
-      const previousTs = cursor?.lastEventTs ?? null;
+      const inserted = store.upsertEvents(batch.events, live ? ({ ts, output }) => {
+        if (ts >= now - SEEN_MAX_AGE_MS && ts <= now + 60_000) seen.push({ ts, seenAt: now, output });
+      } : undefined);
+
+      let movedToNow = false;
+      if (batch.maxIdx !== undefined) {
+        const previousLastTs = validTimestamp(store.sessionLastTs('antigravity', sessionId), maxTs) ?? null;
+        // 旧游标没有最大步序号，第一次读到变化时先补基线。全新的库从第一步起算。
+        const newStep = previous?.maxIdx !== undefined ? batch.maxIdx > previous.maxIdx : !cursor;
+        const active = live && (newStep || inserted > 0
+          || (batch.inProgress && changed && conversationIdle?.(sessionId) !== true));
+        const recordedTs = Math.max(batch.lastStepTs ?? -Infinity, lastEventTs);
+        const lastTs = Math.max(previousLastTs ?? -Infinity, live ? (active ? now : -Infinity) : recordedTs);
+        // 比用量时间而不是活动时间：尾部重读里较旧的回复不能替换最新模型和上下文。
+        const latest = batch.latest?.ts === lastEventTs ? batch.latest : undefined;
+        store.upsertSession({
+          tool: 'antigravity', sessionId, parentSessionId: null, title: null, firstTs: batch.firstTs,
+          lastTs: Number.isFinite(lastTs) ? lastTs : null,
+          lastModel: latest?.model ?? null,
+          contextTokens: latest ? latest.uncachedInput + latest.cacheRead : null,
+          contextLimit: null,
+        });
+        movedToNow = active && (previousLastTs === null || now > previousLastTs);
+      }
       store.setCursor({
         path,
         tool: 'antigravity',
-        headHash: createHash('sha256').update(state).digest('hex'),
+        headHash: createHash('sha256').update(fingerprintJson).digest('hex'),
         offset: batch.offset,
-        size: main.size,
-        mtimeMs: main.mtimeMs,
-        state,
-        lastEventTs: batch.session ? Math.max(batch.session.lastTs, previousTs ?? -Infinity) : previousTs,
+        size: fingerprint.db.size,
+        mtimeMs: fingerprint.db.mtimeMs,
+        // 空表记 -1（已知没有步骤），和旧游标的「不知道」分开：之后的第一步一定算新的一步（Gemini 复核 2.1）
+        state: JSON.stringify({ ...fingerprint, maxIdx: (batch.maxIdx ?? -1n).toString() }),
+        lastEventTs: Number.isFinite(lastEventTs) ? lastEventTs : null,
       });
-      return inserted;
+      return { inserted, movedToNow };
     });
-    this.modelNames.set(path, names);
+    for (const entry of seen) this.seenOutput.push(entry);
+    conversation.committed = { fingerprint: fingerprintJson, maxIdx: batch.maxIdx ?? -1n, modelNames: names };
+    result.inserted += inserted;
+    result.activityChanged ||= movedToNow || inserted > 0;
+    return true;
   }
 }

@@ -110,6 +110,37 @@ it('按工具列出今日和本月有用量的缺价模型，排序并去重', (
   }
 });
 
+it('Gemini 会话需要两个开关，速率只受用量开关影响', () => {
+  const store = UsageStore.open(':memory:');
+  try {
+    const now = Date.UTC(2026, 10, 25, 3);
+    const time = { now, todayStart: now - 3 * 60 * 60_000, monthStart: Date.UTC(2026, 10, 1) };
+    for (const tool of ['claude', 'codex', 'antigravity'] as const) {
+      store.upsertSession({
+        tool, sessionId: 'root', parentSessionId: null, firstTs: now - 600_000, lastTs: now - 1,
+        title: null, lastModel: null, contextTokens: null, contextLimit: null,
+      });
+    }
+    store.upsertEvents([
+      usageEvent('recent-claude', now - 59_000, 'claude-fixture', 0, { output: 60 }),
+      usageEvent('recent-codex', now - 60_000, 'codex-fixture', 0, { tool: 'codex', output: 120 }),
+      usageEvent('recent-gemini', now - 1, 'gemini-fixture', 0, { tool: 'antigravity', output: 18_000 }),
+    ]);
+
+    const metrics = (geminiIncluded: boolean, geminiSessions: boolean) => getDockMetrics(store, time, {
+      pricing: null, geminiIncluded, geminiSessions, geminiRecentOutput: 6000,
+    });
+    const all = { total: 3, byTool: { claude: 1, codex: 1, antigravity: 1 } };
+    const withoutGemini = { total: 2, byTool: { claude: 1, codex: 1, antigravity: 0 } };
+    expect(metrics(true, true)).toMatchObject({ activeSessions: all, tokensPerSecond: 103 });
+    expect(metrics(true, false)).toMatchObject({ activeSessions: withoutGemini, tokensPerSecond: 103 });
+    expect(metrics(false, true)).toMatchObject({ activeSessions: withoutGemini, tokensPerSecond: 3 });
+    expect(metrics(false, false)).toMatchObject({ activeSessions: withoutGemini, tokensPerSecond: 3 });
+  } finally {
+    store.close();
+  }
+});
+
 it('今天也是本月第一天时，今日和本月的空费用都是零', () => {
   const store = UsageStore.open(':memory:');
   try {

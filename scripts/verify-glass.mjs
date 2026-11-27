@@ -252,7 +252,18 @@ function phase2Snapshot(now) {
       p.sessions = [sess('修复小条自动隐藏的边角问题', 2, 2, 71), sess(null, 0, 1, 9)];
       p.activeSessions = 7;
     }
+    // 第 06 轮（R-022）：Gemini 卡片也列运行中的对话；还没回复的写「等待首条回复」
+    if (p.id === 'gemini') {
+      p.today = { tokens: 2_400_000, costUsd: 0.81 }; p.month = { tokens: 61_000_000, costUsd: 18.2 };
+      p.sessions = [
+        { ...sess('token-dock：06-gemini-sessions 方案', 1, 1, 12), primaryModel: 'gemini-4-neon' },
+        { ...sess(null, 0, 0, null), sessionId: 's-waiting', primaryModel: 'unknown', totalTokens: 0, lastActiveAt: iso(now - 4e3) },
+      ];
+      p.activeSessions = 2;
+    }
   }
+  s.geminiSessionsIncluded = true;
+  s.runningSessions = 9;
   return s;
 }
 
@@ -605,6 +616,20 @@ async function phase2(hook, wa, rightRegion) {
   await sleep(500);
   const claudeReset = await js(cardWin(), `!!document.querySelector('.reset-row')`);
   check('Claude 卡没有 reset 行（先留入口，读不到时不显示）', !claudeReset, {});
+
+  // 第 06 轮（R-022、R-023）：Gemini 卡也列运行中的对话；小条提示不再写「只算 Claude、GPT」
+  hook.wm.hoverEnter('gemini', await anchor('gemini'));
+  await sleep(600);
+  const gem = await js(cardWin(), `(() => [...document.querySelectorAll('.sess .srow2')].map((r) => ({ t: r.querySelector('.t')?.textContent, m: r.querySelector('.m')?.textContent, ctx: r.querySelector('.ctx')?.textContent ?? null })))()`);
+  check('Gemini 卡列出运行中的对话：标题、子代理、模型、上下文（R-022）', gem.length === 2 && gem[0].t === 'token-dock：06-gemini-sessions 方案' && /1 子代理 · gemini-4-neon$/.test(gem[0].m ?? '') && gem[0].ctx === '上下文 12%', gem);
+  check('还没回复的 Gemini 对话写「未命名会话」「等待首条回复」，不显示上下文', /^未命名会话（\d\d:\d\d 开始）$/.test(gem[1]?.t ?? '') && /· 等待首条回复$/.test(gem[1]?.m ?? '') && gem[1]?.ctx === null, gem[1]);
+  {
+    await showBackdrop('wall', rightRegion);
+    const s = await shoot(rightRegion);
+    save(s, 'round06-hover-gemini.png', [pxRect(s, cardWin().getBounds()), pxRect(s, dockWin().getBounds())]);
+  }
+  const tips = await js(dockWin(), `[...document.querySelectorAll('[title]')].map((e) => e.getAttribute('title')).filter((t) => /^最近 [12] 分钟/.test(t))`);
+  check('小条的会话数、速率提示不再写「只算 Claude、GPT」（第 06 轮）', tips.length === 2 && tips.every((t) => !/只算/.test(t)) && tips.some((t) => /会话：9 个$/.test(t)), tips);
 
   // 审查第 1 轮第 6、7、13 条：读数之后过期的卡要减掉；额度从没读到时照样显示用量；全没单价写「—」
   {

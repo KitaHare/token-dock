@@ -42,6 +42,19 @@ for (const path of files(join(appDir, 'out', 'renderer'), ['.js', '.css', '.html
   scanText(path, readFileSync(path, 'utf8'), { fields: true });
 }
 
+// 2b) 第 06 轮 C-010：Antigravity 的摘要库里也存着对话内容（预览、摘要、全文搜索表）。
+//     整个 src/ 不许提这几张表、这几列；会打开摘要库的那个模块连「preview」和「SELECT *」也不许出现
+const SUMMARY_CONTENT = /raw_summary|conversations_fts|user_body|agent_body/i;
+const SUMMARY_MODULE = join(appDir, 'src', 'core', 'ingest', 'antigravity-summaries.ts');
+for (const path of files(join(appDir, 'src'), ['.ts', '.tsx'])) {
+  const inModule = resolve(path) === resolve(SUMMARY_MODULE);
+  readFileSync(path, 'utf8').split(/\r?\n/).forEach((line, i) => {
+    if (SUMMARY_CONTENT.test(line) || (inModule && /preview|SELECT\s+\*/i.test(line))) {
+      problems.push(`${relative(appDir, path)}:${i + 1} 提到了 Antigravity 摘要库里不许读的内容（C-010）`);
+    }
+  });
+}
+
 // 3) 运行数据
 if (process.argv.includes('--runtime')) {
   const dataDir = process.env.TOKENDOCK_DATA_DIR || join(homedir(), '.token-dock');
@@ -64,6 +77,8 @@ if (process.argv.includes('--runtime')) {
           if (typeof v === 'string' && (EMAIL.test(v) || ACCOUNT_FIELDS.test(v))) problems.push(`tokendock.db 表 ${name} 列 ${c} 有邮箱或账号字段`);
           if (name === 'reset_credits' && typeof v === 'string' && ACCOUNT_ID.test(v)) problems.push(`tokendock.db 表 reset_credits 列 ${c} 有账号 id 形状的文字`);
         }
+        // 第 06 轮：会话标题只能是清洗过的标题（最多 48 个字），不能是一段对话内容
+        if (name === 'sessions' && typeof row.title === 'string' && Array.from(row.title).length > 48) problems.push(`tokendock.db 表 sessions 有超过 48 个字的标题（${row.tool}）`);
       }
     }
     conn.close();
