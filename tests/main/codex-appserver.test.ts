@@ -1,11 +1,13 @@
 // 第 05 轮：找本机 codex.exe、和 app-server 对话读额度。用 Node 写的假 app-server，不启动真的 Codex。
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { findCodexExe, readCodexRateLimits } from '../../src/main/core-host/codex-appserver';
 
 const dir = mkdtempSync(join(tmpdir(), 'tokendock-appserver-'));
+// 跑完删掉假脚本，不在系统临时目录里留文件夹（2026-11-27 发现每跑一次留一个）
+afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
 
 /** 写一个假 app-server 脚本：按行读 JSON-RPC，按 behave 决定怎么回。 */
 function fakeServer(name: string, body: string): string {
