@@ -2,7 +2,7 @@
 // 第二期：分「常规」「模型价格」两页（R-010、R-011；设计稿 draft-8 p1–p7），方向键切换。
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, CircleAlert, X } from 'lucide-react';
-import { DEEPSEEK_INTERVALS, type DeepSeekInterval, type GlassStatus, type ProviderId, type Settings, type SettingsTab } from '@shared/contracts';
+import { DEEPSEEK_INTERVALS, type ClaudeCodeKind, type ClaudePluginState, type DeepSeekInterval, type GlassStatus, type ProviderId, type Settings, type SettingsTab } from '@shared/contracts';
 import { GLASS_MAX, GLASS_MIN, GLASS_STEP } from '@shared/glass';
 import { Logo } from './components';
 import { PricingPage } from './PricingPage';
@@ -18,6 +18,70 @@ const ORIENTS: Array<{ value: Settings['orientation']; label: string }> = [
   { value: 'right', label: '屏幕右侧' },
   { value: 'top', label: '屏幕顶部' },
 ];
+
+// ---------- Claude 额度插件（issue #1） ----------
+// Claude 的 5 小时、周额度要靠 TokenDock 的 Claude Code 插件写出来。这里查它装没装，没装就一键安装：
+// 由找到的 Claude Code（外装的命令行版优先，其次 Claude 桌面版内置的）自己去 GitHub 下载，TokenDock 不联网。
+const CLAUDE_KIND: Record<ClaudeCodeKind, string> = { external: '命令行版 Claude Code', desktop: 'Claude 桌面版内置的 Claude Code' };
+type PluginView =
+  | { phase: 'checking' }
+  | { phase: 'state'; s: ClaudePluginState }
+  | { phase: 'installing'; claude: ClaudeCodeKind }
+  | { phase: 'done' }
+  | { phase: 'failed'; detail: string; claude: ClaudeCodeKind | null };
+
+function ClaudePluginRow() {
+  const [view, setView] = useState<PluginView>({ phase: 'checking' });
+  function check() {
+    setView({ phase: 'checking' });
+    api.getClaudePlugin().then((s) => setView({ phase: 'state', s }), () => setView({ phase: 'failed', detail: '没查到插件装没装', claude: null }));
+  }
+  useEffect(check, []);
+  async function install(claude: ClaudeCodeKind) {
+    setView({ phase: 'installing', claude });
+    try {
+      const r = await api.installClaudePlugin();
+      setView(r.ok ? { phase: 'done' } : { phase: 'failed', detail: r.detail, claude: r.reason === 'no-claude' ? null : claude });
+    } catch {
+      setView({ phase: 'failed', detail: '安装没有完成', claude });
+    }
+  }
+
+  let hint = '';
+  let button: { label: string; primary?: boolean; disabled?: boolean; onClick?: () => void } | null = null;
+  if (view.phase === 'checking') hint = '正在检查…';
+  else if (view.phase === 'installing') {
+    hint = `${CLAUDE_KIND[view.claude]}正在从 GitHub 下载插件，可能要一两分钟。`;
+    button = { label: '正在安装…', disabled: true };
+  } else if (view.phase === 'done') hint = '装好了。在新开的 Claude Code 会话里回复一次，就会显示额度。';
+  else if (view.phase === 'failed') {
+    hint = `安装没成功：${view.detail}`;
+    const claude = view.claude;
+    button = claude ? { label: '重试', onClick: () => void install(claude) } : { label: '重新检查', onClick: check };
+  } else {
+    const s = view.s;
+    if (s.state === 'no-claude') {
+      hint = '没找到 Claude Code。装好命令行版 Claude Code 或 Claude 桌面版以后，点「重新检查」。';
+      button = { label: '重新检查', onClick: check };
+    } else if (s.state === 'installed') {
+      hint = s.tokendock ? '已安装。用 Claude Code 时会自动更新额度。' : '已装旧版额度插件（quota-widget），额度照常显示。';
+    } else if (s.state === 'not-installed') {
+      hint = `Claude 的 5 小时和周额度要靠这个插件读出来。点「安装」后，${CLAUDE_KIND[s.claude]}会从 GitHub 下载它。`;
+      button = { label: '安装', primary: true, onClick: () => void install(s.claude) };
+    } else {
+      hint = `没查到插件装没装：${s.detail}`;
+      button = { label: '安装', primary: true, onClick: () => void install(s.claude) };
+    }
+  }
+  return (
+    <div className="line">
+      <span>Claude 额度插件<span className="hint" aria-live="polite">{hint}</span></span>
+      {button && (
+        <button className={`btn small${button.primary ? ' primary' : ''}`} disabled={button.disabled} onClick={button.onClick}>{button.label}</button>
+      )}
+    </div>
+  );
+}
 
 export function SettingsView({ settings: initial, glass }: { settings: Settings; glass: GlassStatus }) {
   const [settings, setSettings] = useState(initial);
@@ -214,6 +278,9 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
             ))}
           </ul>
           <div className="hint" aria-live="polite">{shownCount === 1 ? '至少要显示一家。' : ''}</div>
+        </section>
+        <section>
+          <ClaudePluginRow />
         </section>
         <section>
           <div className={`line${dsOff ? ' disabled' : ''}`}>

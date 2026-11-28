@@ -187,6 +187,10 @@ export class WindowManager {
     return [this.dock, this.card, this.edge, this.settingsWin, this.dashWin].some((win) => isWindowSender(win, wc));
   }
 
+  isSettingsSender(wc: WebContents): boolean {
+    return isWindowSender(this.settingsWin, wc);
+  }
+
   // ---------- 设置 ----------
 
   /** 给界面用的设置：拖滑块时带上还没写盘的透明度。 */

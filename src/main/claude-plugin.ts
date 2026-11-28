@@ -1,0 +1,266 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { readdirSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
+import { parseJson, record } from '../core/providers/parse';
+import type { ClaudeCodeKind, ClaudePluginInstallResult, ClaudePluginState } from '../shared/contracts';
+import { log } from './log';
+
+export const CLAUDE_QUOTA_PLUGIN = 'tokendock-quota';
+export const CLAUDE_QUOTA_MARKETPLACE = 'weit0529/token-dock';
+
+export interface FoundClaudeCode {
+  path: string;
+  kind: ClaudeCodeKind;
+}
+
+function fileMtime(path: string): number | null {
+  try {
+    const stat = statSync(path, { throwIfNoEntry: false });
+    return stat?.isFile() ? stat.mtimeMs : null;
+  } catch {
+    return null;
+  }
+}
+
+function directories(root: string): string[] {
+  try {
+    return readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map(({ name }) => name);
+  } catch {
+    return [];
+  }
+}
+
+function findDesktopClaude(root: string): FoundClaudeCode | null {
+  const versions = directories(root)
+    .filter((name) => /^\d+\.\d+\.\d+$/.test(name))
+    .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+  for (const version of versions) {
+    const base = join(root, version);
+    const bins = [base, ...directories(base).map((name) => join(base, name))];
+    let newest: { path: string; mtime: number } | null = null;
+    for (const dir of bins) {
+      const path = join(dir, 'claude.exe');
+      const mtime = fileMtime(path);
+      if (mtime !== null && (!newest || mtime > newest.mtime)) newest = { path, mtime };
+    }
+    if (newest) return { path: newest.path, kind: 'desktop' };
+  }
+  return null;
+}
+
+/** 先查 PATH、官方安装和 npm 的目录，最后找桌面版内置的 Claude Code。 */
+export function findClaudeCode(env: NodeJS.ProcessEnv = process.env): FoundClaudeCode | null {
+  const home = env['USERPROFILE'];
+  const appData = env['APPDATA'];
+  const desktopRoot = appData ? resolve(appData, 'Claude', 'claude-code') : null;
+  const candidates = (env['PATH'] ?? env['Path'] ?? '').split(delimiter).flatMap((entry) => {
+    const dir = entry.trim().replace(/^"(.*)"$/, '$1');
+    return dir ? [resolve(dir, 'claude.exe'), resolve(dir, 'claude.cmd')] : [];
+  });
+  if (home) candidates.push(resolve(home, '.local', 'bin', 'claude.exe'));
+  if (appData) candidates.push(resolve(appData, 'npm', 'claude.cmd'));
+
+  for (const path of candidates) {
+    if (fileMtime(path) === null) continue;
+    const location = desktopRoot ? relative(desktopRoot, path) : null;
+    const inDesktop = location !== null && location !== '..' && !location.startsWith(`..${sep}`) && !isAbsolute(location);
+    return { path, kind: inDesktop ? 'desktop' : 'external' };
+  }
+  return desktopRoot ? findDesktopClaude(desktopRoot) : null;
+}
+
+const CLAUDE_ENV_NAMES = new Set([
+  'SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATH', 'PATHEXT', 'OS', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
+  'TEMP', 'TMP', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'HOME', 'APPDATA', 'LOCALAPPDATA',
+  'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432',
+  'CommonProgramFiles', 'CommonProgramFiles(x86)', 'CommonProgramW6432',
+  'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'GIT_SSH_COMMAND', 'GIT_CONFIG_GLOBAL',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+  'LANG', 'LC_ALL', 'TZ',
+]);
+const WINDOWS_CLAUDE_ENV_NAMES = new Set([...CLAUDE_ENV_NAMES].map((name) => name.toUpperCase()));
+const CREDENTIAL_ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|SESSION/i;
+
+function claudeCodeEnv(parent: NodeJS.ProcessEnv, windows: boolean): NodeJS.ProcessEnv {
+  const allowed = windows ? WINDOWS_CLAUDE_ENV_NAMES : CLAUDE_ENV_NAMES;
+  const env: NodeJS.ProcessEnv = Object.create(null);
+  // 阻止 Node 自动把父进程的覆盖率目录加回子进程环境。
+  Object.defineProperty(env, 'NODE_V8_COVERAGE', { value: undefined });
+  for (const name of Object.keys(parent)) {
+    if (allowed.has(windows ? name.toUpperCase() : name) && !CREDENTIAL_ENV_NAME.test(name)) env[name] = parent[name];
+  }
+  if (windows) {
+    // 防止 libuv 从原生进程环境补回三项账号信息。
+    env['LOGONSERVER'] = '';
+    env['USERDOMAIN'] = '';
+    env['USERNAME'] = '';
+  }
+  env['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'] = '1';
+  return env;
+}
+
+async function stopProcessTree(child: ChildProcess, env: NodeJS.ProcessEnv): Promise<void> {
+  if (child.pid === undefined) return;
+  try {
+    if (process.platform !== 'win32') {
+      process.kill(-child.pid, 'SIGKILL');
+      return;
+    }
+    const systemRoot = process.env['SystemRoot'] || process.env['windir'] || 'C:\\Windows';
+    const taskkill = join(systemRoot, 'System32', 'taskkill.exe');
+    const killed = await new Promise<boolean>((done) => {
+      const killer = spawn(taskkill, ['/pid', String(child.pid), '/t', '/f'], { env, windowsHide: true, stdio: 'ignore' });
+      killer.once('error', () => done(false));
+      killer.once('close', (code) => done(code === 0));
+    });
+    if (killed) return;
+  } catch {
+    // 系统无法结束进程树时，仍尝试结束直接启动的进程。
+  }
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    // 进程可能已经退出。
+  }
+}
+
+type CompletedRun =
+  | { type: 'spawn-error' }
+  | { type: 'exit'; code: number | null; stdout: string; stderr: string };
+type ClaudeRun = CompletedRun | { type: 'timeout' };
+
+function runClaude(found: FoundClaudeCode, args: string[], timeoutMs: number): Promise<ClaudeRun> {
+  const windows = process.platform === 'win32';
+  const env = claudeCodeEnv(process.env, windows);
+  const batch = extname(found.path).toLowerCase() === '.cmd';
+  const exe = batch ? process.env['ComSpec'] || 'cmd.exe' : found.path;
+  // cmd 的 /s 去掉最外层引号，里面的引号保留带空格的路径；参数均为固定字面量。
+  const commandArgs = batch ? ['/d', '/s', '/c', `""${found.path}" ${args.join(' ')}"`] : args;
+  return new Promise((done) => {
+    let child;
+    try {
+      child = spawn(exe, commandArgs, {
+        env, windowsHide: true, windowsVerbatimArguments: batch,
+        stdio: ['ignore', 'pipe', 'pipe'], detached: !windows,
+      });
+    } catch {
+      done({ type: 'spawn-error' });
+      return;
+    }
+
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      void stopProcessTree(child, env).then(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        done({ type: 'timeout' });
+      });
+    }, timeoutMs);
+    const finish = (result: CompletedRun) => {
+      if (timedOut) return;
+      clearTimeout(timer);
+      done(result);
+    };
+    child.stdout.setEncoding('utf8').on('data', (part: string) => { stdout += part; });
+    child.stderr.setEncoding('utf8').on('data', (part: string) => { stderr += part; });
+    child.once('error', () => finish({ type: 'spawn-error' }));
+    child.once('close', (code) => finish({ type: 'exit', code, stdout, stderr }));
+  });
+}
+
+const USER_HOME_PATH = /(?:\b[a-z]:)?[\\/]+(?:users|home)[\\/]+(?:[^\\/\r\n"'<>:]+(?=[\\/])|[^\\/\s"'<>:,;)\]}]+)/gi;
+const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
+// 采用会话标题清洗里的常见令牌形状，以及同时含字母和数字的长串。
+const KNOWN_TOKEN = /(?<![A-Za-z0-9])(?:eyJ[A-Za-z0-9_-]*={0,2}\.[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]*={0,2}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9_-]+|A[KS]IA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{30,})/g;
+const LONG_TOKEN = /(?<![A-Za-z0-9_+/-])(?=[A-Za-z0-9_+/-]*[A-Za-z])(?=[A-Za-z0-9_+/-]*[0-9])[A-Za-z0-9_+/-]{32,}={0,2}/g;
+
+function cleanDetail(value: string): string {
+  const { USERPROFILE, HOME, HOMEDRIVE, HOMEPATH } = process.env;
+  const homes = [USERPROFILE, HOME, HOMEDRIVE && HOMEPATH ? HOMEDRIVE + HOMEPATH : undefined, homedir()];
+  let text = stripVTControlCharacters(value);
+  for (const home of homes) {
+    const path = home?.replace(/[\\/]+$/, '');
+    if (!path) continue;
+    const escaped = path.split(/[\\/]+/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\\\/]+');
+    text = text.replace(new RegExp(escaped, process.platform === 'win32' ? 'gi' : 'g'), '~');
+  }
+  text = text
+    .replace(USER_HOME_PATH, '~')
+    .replace(EMAIL, '<邮箱>')
+    .replace(KNOWN_TOKEN, '<令牌>')
+    .replace(LONG_TOKEN, '<令牌>')
+    .replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .trim();
+  return Array.from(text).slice(0, 200).join('');
+}
+
+function lastLine(text: string): string {
+  return text.trimEnd().split(/[\r\n]/).at(-1)?.trim() ?? '';
+}
+
+function failureDetail(result: CompletedRun): string {
+  if (result.type === 'spawn-error') return '无法启动 Claude Code';
+  const data = record(parseJson(lastLine(result.stdout)));
+  const fields = [data?.error, record(data?.error)?.message, data?.message, data?.detail, data?.reason];
+  const message = fields.find((value): value is string => typeof value === 'string' && value.trim() !== '');
+  const fallback = result.code === null ? 'Claude Code 提前退出' : `Claude Code 退出（代码 ${result.code}）`;
+  return cleanDetail(message ?? lastLine(result.stderr)) || fallback;
+}
+
+export async function readClaudePluginState(
+  found: FoundClaudeCode | null = findClaudeCode(),
+  timeoutMs = 30_000,
+): Promise<ClaudePluginState> {
+  if (!found) return { state: 'no-claude' };
+  const result = await runClaude(found, ['plugin', 'list', '--json'], timeoutMs);
+  const claude = found.kind;
+  if (result.type === 'timeout') return { state: 'unknown', claude, detail: '查询 Claude Code 插件超时' };
+  if (result.type !== 'exit' || result.code !== 0) {
+    return { state: 'unknown', claude, detail: failureDetail(result) };
+  }
+
+  const start = result.stdout.indexOf('[');
+  const plugins = start === -1 ? null : parseJson(result.stdout.slice(start));
+  if (!Array.isArray(plugins)) return { state: 'unknown', claude, detail: 'Claude Code 插件列表格式无效' };
+  const enabled = (name: string) => plugins.some((item: unknown) => {
+    const plugin = record(item);
+    const id = plugin?.id;
+    return typeof id === 'string' && id.startsWith(`${name}@`) && plugin?.enabled !== false;
+  });
+  const tokendock = enabled(CLAUDE_QUOTA_PLUGIN);
+  const legacy = enabled('quota-widget');
+  return tokendock || legacy ? { state: 'installed', claude, tokendock, legacy } : { state: 'not-installed', claude };
+}
+
+let installing: Promise<ClaudePluginInstallResult> | null = null;
+
+export function installClaudeQuotaPlugin(found?: FoundClaudeCode | null, timeoutMs = 180_000): Promise<ClaudePluginInstallResult> {
+  if (installing) return installing;
+  const claude = found === undefined ? findClaudeCode() : found;
+  if (!claude) {
+    log('Claude 额度插件：安装失败（没找到 Claude Code）');
+    return Promise.resolve({ ok: false, reason: 'no-claude', detail: '没找到 Claude Code' });
+  }
+  const args = ['plugin', 'install', CLAUDE_QUOTA_PLUGIN, '--marketplace', CLAUDE_QUOTA_MARKETPLACE, '--scope', 'user', '--json'];
+  installing = runClaude(claude, args, timeoutMs).then((result): ClaudePluginInstallResult => {
+    if (result.type === 'timeout') {
+      log('Claude 额度插件：安装失败（timeout）');
+      return { ok: false, reason: 'timeout', detail: 'Claude Code 安装插件超过 3 分钟没有完成' };
+    }
+    if (result.type === 'exit' && result.code === 0) {
+      log(claude.kind === 'desktop'
+        ? 'Claude 额度插件：安装成功（桌面版内置的 Claude Code）'
+        : 'Claude 额度插件：安装成功（外装的 Claude Code）');
+      return { ok: true, claude: claude.kind };
+    }
+    log('Claude 额度插件：安装失败（failed）');
+    return { ok: false, reason: 'failed', detail: failureDetail(result) };
+  }).finally(() => { installing = null; });
+  return installing;
+}

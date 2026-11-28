@@ -82,6 +82,10 @@ function quotaVerdict(id: 'claude' | 'codex' | 'gemini', state: ProviderState | 
     if (code === 'bad-format') {
       return { status: 'never', issue: 'bad-format', notice: { title: `还没读到 ${name} 的额度`, text: `${tool} 记下的数据格式不认识，可能 ${tool} 刚升级；稍后自动重试。`, badge: BADGE.never } };
     }
+    if (id === 'claude') {
+      // issue #1：Claude 的额度要靠 TokenDock 的 Claude 额度插件写出来，光用 Claude Code 不会有
+      return { status: 'never', issue: 'no-data', notice: { title: '还没读到 Claude 的额度', text: '先在设置里装上「Claude 额度插件」，再用一次 Claude Code 就会显示。token、费用和会话不受影响，照常统计。', badge: BADGE.never } };
+    }
     return { status: 'never', issue: 'no-data', notice: { title: `还没读到 ${name} 的额度`, text: `用一次 ${tool} 后自动显示。`, badge: BADGE.never } };
   }
 

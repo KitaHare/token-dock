@@ -31,7 +31,7 @@ it('主进程同一拍先读摘要状态，IDLE 会话只有指纹变化时不�
     db: join(dir, 'usage.db'),
     claudeProjects: join(dir, 'claude-projects'),
     codexRoots: [],
-    claudeQuotaDir: join(dir, 'claude-quota'),
+    claudeQuotaDirs: [join(dir, 'claude-quota'), join(dir, 'old-claude-quota')],
     claudeConfigFile: join(dir, 'claude.json'),
     antigravityHubDir: join(dir, 'hub'),
     antigravityConversations: join(dir, 'conversations'),

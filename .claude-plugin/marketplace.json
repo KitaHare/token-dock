@@ -1,0 +1,11 @@
+{
+  "name": "token-dock",
+  "owner": { "name": "weit0529" },
+  "plugins": [
+    {
+      "name": "tokendock-quota",
+      "source": "./claude-plugin",
+      "description": "把 Claude Code 自己收到的 5 小时、周额度存到本机文件，给 TokenDock 显示"
+    }
+  ]
+}

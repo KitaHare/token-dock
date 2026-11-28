@@ -6,7 +6,7 @@ TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，用来看�
 - 今天用了多少 token，以及按 API 单价折算的费用；
 - 现在有几个会话在运行。
 
-点开小条是一个用量仪表盘。用量都从你电脑上的日志里读，只存在本机，不会上传。程序联网只做三件事：查 DeepSeek 余额、更新公开的价格表、让本机的 Codex 查重置卡，详见[往哪里联网](#往哪里联网)。
+点开小条是一个用量仪表盘。用量都从你电脑上的日志里读，只存在本机，不会上传。程序自己联网只做两件事：查 DeepSeek 余额、更新公开的价格表；另外会让本机的 Codex 查重置卡，在你点「安装」时让本机的 Claude Code 下载额度插件。详见[往哪里联网](#往哪里联网)。
 
 <p>
   <img src="docs/images/dock-hover.png" alt="小条和 Claude 的悬停卡" width="230">
@@ -24,7 +24,7 @@ TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，用来看�
 - **额度圈**：
   - 每家一个 Logo，外圈是周额度，内圈是 5 小时额度，下面写剩余的百分比；
   - DeepSeek 只显示 API 余额；
-  - Claude 的额度要靠一个外部脚本写出的数据文件，见[读哪些本机数据](#读哪些本机数据)。没有这些文件时读不到 Claude 的额度，但它的 token、费用和会话照常统计。
+  - Claude 的额度要先装上 TokenDock 自带的 [Claude 额度插件](#claude-额度插件)。没装的话读不到 Claude 的额度，但它的 token、费用和会话照常统计。
 - **今日数字**：今日 token 和费用、运行中的会话数、最近一分钟平均每秒多少 token。
 - **悬停卡**：鼠标移到 Logo 上会弹出，内容有：
   - 额度和重置时间；
@@ -67,13 +67,19 @@ TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，用来看�
    - 里面有别的文件、却没有 TokenDock.exe，先停下来问我，不要删除或覆盖里面的文件。
 5. 在当前用户的开始菜单文件夹（%APPDATA%\Microsoft\Windows\Start Menu\Programs）里建一个名叫 TokenDock 的快捷方式，指向安装位置里的 TokenDock.exe。
 6. 删掉第 1 步下载的文件。
-7. 启动安装位置里的 TokenDock.exe，不用等它退出。
-8. 告诉我：
+7. 装 Claude 额度插件（让 TokenDock 能显示 Claude 的 5 小时和周额度）：
+   - 先找外装的命令行版 Claude Code：PATH 里的 claude，或者 %USERPROFILE%\.local\bin\claude.exe、%APPDATA%\npm\claude.cmd；
+   - 找不到，再找 Claude 桌面版内置的：%APPDATA%\Claude\claude-code\<版本号>\<子文件夹>\claude.exe，取版本号最高的那个；
+   - 用找到的那个运行：claude plugin install tokendock-quota --marketplace weit0529/token-dock --scope user
+   - 两个都没有，就跳过这一步，告诉我没找到 Claude Code。
+8. 启动安装位置里的 TokenDock.exe，不用等它退出。
+9. 告诉我：
    - 实际装在哪个文件夹，写出完整路径，不要用 %LOCALAPPDATA% 这种写法；
+   - Claude 额度插件装上了没有，用的是哪个 Claude Code；
    - 以后怎么启动：开始菜单里的 TokenDock，或者双击安装文件夹里的 TokenDock.exe；
-   - 以后怎么卸载：开过「开机自动启动」的话先在设置里关掉，退出 TokenDock，删掉安装文件夹和开始菜单里的快捷方式；想连用量记录一起删，再删掉 %USERPROFILE%\.token-dock。
+   - 以后怎么卸载：开过「开机自动启动」的话先在设置里关掉，退出 TokenDock，删掉安装文件夹和开始菜单里的快捷方式；装过插件的话运行 claude plugin uninstall tokendock-quota；想连用量记录一起删，再删掉 %USERPROFILE%\.token-dock。
 
-除了临时文件夹、安装位置和开始菜单里的快捷方式，不要改动别的文件。不需要管理员权限，也不要改注册表或者打开开机自动启动。
+除了临时文件夹、安装位置、开始菜单里的快捷方式，以及第 7 步由 Claude Code 自己完成的插件安装，不要改动别的文件。不需要管理员权限，也不要改注册表或者打开开机自动启动。
 ```
 
 ### 方法二：下载解压直接用
@@ -82,6 +88,7 @@ TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，用来看�
 2. （可选）核对：在下载文件夹里打开 PowerShell，运行 `Get-FileHash .\TokenDock-win-x64.zip -Algorithm SHA256`，看结果和 `.sha256` 文件开头的哈希值是不是一样（不分大小写）。
 3. 如果是升级旧版，先退出正在运行的 TokenDock。然后在 zip 上点右键 →「全部解压缩」，解压到一个固定的文件夹，比如 `D:\Apps\TokenDock`。不要在压缩包里直接双击运行。
 4. 双击解压出来的 `TokenDock.exe`。Windows 提示「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。之后小条会出现在屏幕右侧。
+5. 用 Claude Code 的话，再装上 [Claude 额度插件](#claude-额度插件)：单击托盘图标打开设置，在「Claude 额度插件」那一行点「安装」。
 
 ### 方法三：从命令行安装（从源码构建）
 
@@ -98,18 +105,46 @@ TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，用来看�
 
 2. 构建好的程序在 `release\TokenDock-win32-x64\` 里。整个文件夹可以留在原地，也可以挪到别处。
 3. 双击里面的 `TokenDock.exe`，小条会出现在屏幕右侧。
-4. 以后重新打包之前，先退出从这个文件夹启动的 TokenDock，不然文件被占用，打包会失败。
+4. 用 Claude Code 的话，再装上 [Claude 额度插件](#claude-额度插件)：在设置里点「安装」，或者直接运行 `claude plugin install tokendock-quota --marketplace weit0529/token-dock`。
+5. 以后重新打包之前，先退出从这个文件夹启动的 TokenDock，不然文件被占用，打包会失败。
 
 ### 安装遇到问题
 
 - **校验不一致**：不要解压，也不要运行。重新下载一次再核对；还是不一致，请到仓库的 [Issues](https://github.com/weit0529/token-dock/issues) 反馈。
 - **Windows 提示「Windows 已保护你的电脑」**：`TokenDock.exe` 没有数字签名，第一次运行时 Windows 会拦一下。确认安装包是从本仓库的 Releases 下载、校验也一致以后，点「更多信息」→「仍要运行」。
 - **提示文件被占用、无法覆盖**：旧版 TokenDock 还在运行。在小条上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」，然后再试一次。
+- **Claude 的额度一直不显示**：
+  1. 先到设置里看「Claude 额度插件」装上没有；
+  2. 装上了的话，在新开的 Claude Code 会话里回复一次；
+  3. 用 API Key（不是 Pro、Max 这类订阅）登录 Claude Code 时，Claude Code 本身就没有额度数据，这种情况显示不了。
+
+## Claude 额度插件
+
+Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带一个 Claude Code 插件 `tokendock-quota` 来做这件事：
+
+- **它做什么**：Claude Code 每次回复后，插件把 Claude Code 自己收到的额度写到 `%USERPROFILE%\.token-dock\claude-quota\`，TokenDock 再去读；
+- **它不做什么**：不发任何请求，不读对话，也不读登录信息。代码在 [`claude-plugin/`](claude-plugin)；
+- **对哪些 Claude Code 生效**：命令行版和 Claude 桌面版内置的 Claude Code 共用 `~/.claude`，装一次两边都生效；
+- **版本要求**：Claude Code 2.1.275 或更新。
+
+三种装法，任选一种：
+
+1. **在 TokenDock 里装**：单击托盘图标打开设置，在「Claude 额度插件」那一行点「安装」。TokenDock 会先找外装的命令行版 Claude Code，找不到再找 Claude 桌面版内置的，然后让它从 GitHub 下载插件。
+2. **在命令行版 Claude Code 里装**：在 Claude Code 里输入下面这行，按 `y` 添加插件市场，再选用户范围：
+
+   ```text
+   /plugin install tokendock-quota --marketplace weit0529/token-dock
+   ```
+
+   也可以直接在终端里运行 `claude plugin install tokendock-quota --marketplace weit0529/token-dock`。
+3. **在 Claude 桌面版里装**：点输入框旁边的 + → Plugins → 添加插件市场，填 `weit0529/token-dock`，再添加 `tokendock-quota`。
+
+装好以后，在新开的 Claude Code 会话里回复一次，TokenDock 就会显示 Claude 的额度。要卸载插件，运行 `claude plugin uninstall tokendock-quota`。
 
 ## 用起来
 
 - **打开仪表盘**：点小条上的图表按钮，或者在小条、托盘图标上点右键 →「打开仪表盘」。
-- **设置**：单击托盘图标，或者在小条上点右键 →「设置…」。可以改位置和显示方式、透明度、显示哪几家、模型单价，也可以打开「开机自动启动」。
+- **设置**：单击托盘图标，或者在小条上点右键 →「设置…」。可以改位置和显示方式、透明度、显示哪几家、模型单价，装 Claude 额度插件，也可以打开「开机自动启动」。
 - **DeepSeek 余额**（可选）：在开始菜单搜索「编辑账户的环境变量」，新建用户变量 `DEEPSEEK_API_KEY`，填上你的 Key，然后点小条上的刷新按钮，不用重启 TokenDock。不用 DeepSeek 的话，可以在设置里不显示它。
 - **退出**：在小条上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」。
 
@@ -118,7 +153,8 @@ TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，用来看�
 1. 如果打开过「开机自动启动」，先到设置里把它关掉。
 2. 退出 TokenDock。
 3. 删掉安装文件夹。用方法一装的，再删掉开始菜单里的 TokenDock 快捷方式。快捷方式在 `%APPDATA%\Microsoft\Windows\Start Menu\Programs` 里；也可以在开始菜单搜索 TokenDock，右键 →「打开文件位置」找到它。
-4. 想连用量记录、设置和日志一起清掉，再删掉 `%USERPROFILE%\.token-dock` 文件夹。
+4. 装过 Claude 额度插件的话，运行 `claude plugin uninstall tokendock-quota` 卸载它。
+5. 想连用量记录、设置、日志和插件写的额度文件一起清掉，再删掉 `%USERPROFILE%\.token-dock` 文件夹。
 
 ## 读哪些本机数据
 
@@ -132,7 +168,8 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 | Antigravity 的对话库 `~/.gemini/antigravity/conversations/*.db` | 只取 token 数字和模型名，不读对话内容 |
 | Antigravity 的摘要库 `~/.gemini/antigravity/conversation_summaries.db` | 只读对话 id、标题、状态、上级对话、时间这几列；不读预览、摘要和全文搜索表 |
 | `~/.claude.json` | 只用文本匹配取套餐（`organizationType`）这一个字段 |
-| `~/.quota-widget/claude-*.json` | Claude 的 5 小时和周额度。这些文件是一个 Claude Code 状态栏脚本写的，脚本不在本仓库里。没有这些文件只影响 Claude 的额度，不影响它的 token、费用和会话统计 |
+| `~/.token-dock/claude-quota/claude-*.json` | Claude 的 5 小时和周额度，由 [Claude 额度插件](#claude-额度插件)写出。没有这些文件只影响 Claude 的额度，不影响它的 token、费用和会话统计 |
+| `~/.quota-widget/claude-*.json` | 同上，是更早的一个旧插件写的位置，照样会读 |
 | `~/.gemini/antigravity/daemon` | 本机 Antigravity 服务的端口和访问令牌，只在内存里用，不存、不写日志 |
 
 - Claude Code 和 Codex 的数据目录，分别可以用环境变量 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 改。
@@ -147,6 +184,10 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 | `127.0.0.1`（本机，不出网） | 问本机的 Antigravity 服务要 Gemini 的额度和套餐名 |
 
 - **重置卡**：重置卡张数是 TokenDock 启动本机 Codex 应用自带的 `codex app-server` 问到的。登录和联网都由 Codex 自己做（它会连 OpenAI），TokenDock 不读 Codex 的登录文件。
+- **Claude 额度插件**：
+  - 打开设置时，TokenDock 会运行一次本机 Claude Code 的 `claude plugin list`，看插件装没装；
+  - 只有你点了「安装」，才会运行 `claude plugin install`，由 Claude Code 自己从 GitHub 下载插件。TokenDock 自己不发请求；
+  - 插件装好以后也不联网。
 - **联网扫描**：除了上面这些，TokenDock 不连任何地方。请求只许发到上表的三个地址；`npm run check` 里的联网扫描，会检查代码和构建出的界面里有没有别的网址。
 
 ## 隐私
@@ -163,6 +204,8 @@ npm run dev        # 开发模式
 npm run check      # 类型检查、测试、构建、联网扫描、隐私扫描（要装 Python 3）
 npm run package    # 打包成 release\TokenDock-win32-x64\TokenDock.exe
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-release-zip.ps1   # 把打包结果做成发布用的 zip 和校验文件
+claude plugin validate .           # 检查 Claude 额度插件和插件市场文件
+claude plugin test claude-plugin   # 跑 Claude 额度插件自己的测试
 ```
 
 ## 第三方来源
