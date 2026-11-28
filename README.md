@@ -101,7 +101,7 @@ TokenDock 只读下面这些文件，不会改动它们。
 1. [weit0529](https://github.com/weit0529)：提出需求，拍板每一轮的方案，验收。
 2. [Claude](https://github.com/claude)（Anthropic）：理解需求，出方案和设计稿，写界面，定接口，审查改动，测试，合并和发布。
 3. [Codex](https://github.com/codex)（OpenAI）：写数据核心等后端代码，审查合并请求，做隐私审计。
-4. [Google Antigravity](https://github.com/google-antigravity)（Gemini）：独立出第二份方案，审设计稿的交互和文案，复核实测结果。
+4. [Gemini](https://github.com/gemini-code-assist)（Google，在 Google Antigravity 里使用）：独立出第二份方案，审设计稿的交互和文案，复核实测结果。
 
 ## 许可证
 
