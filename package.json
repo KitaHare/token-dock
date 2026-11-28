@@ -3,6 +3,7 @@
   "productName": "TokenDock",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "屏幕边上的透明玻璃小条：各家 AI 的 5 小时和周额度、token 用量。只在本机使用。",
   "main": "./out/main/index.js",
   "type": "module",
@@ -14,10 +15,8 @@
     "test:perf": "vitest run tests/core/analytics/dashboard-performance.test.ts",
     "check": "npm run typecheck && npm run test && npm run test:perf && npm run check:totals-script && npm run check:dashboard-script && npm run build && npm run check:network && npm run check:privacy",
     "package": "npm run build && node scripts/package.mjs",
-    "spike": "electron spike/main.cjs",
     "check:network": "node scripts/check-network.mjs",
     "check:privacy": "node scripts/check-privacy.mjs",
-    "verify:glass": "electron scripts/verify-glass.mjs",
     "status": "electron scripts/print-status.mjs",
     "check:totals-script": "python -I scripts/verify-totals.py --self-test",
     "check:dashboard-script": "python -I scripts/verify-dashboard.py --self-test"

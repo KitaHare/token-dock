@@ -4,3 +4,7 @@ release/
 .cache/
 *.log
 __pycache__/
+# 只在本机开发流程里用的验证脚本，不进仓库（第 07 轮 R-027）
+spike/
+scripts/verify-glass.mjs
+scripts/verify-gemini-live.mjs
