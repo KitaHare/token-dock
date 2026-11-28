@@ -1,6 +1,6 @@
 import { ChildProcess, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join, win32 } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,34 +12,61 @@ vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return { ...actual, spawn: vi.fn(actual.spawn) };
 });
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  return { ...actual, homedir: vi.fn() };
+});
 
 const windows = process.platform === 'win32';
 const spawnMock = vi.mocked(spawn);
 const accountNames = ['USERNAME', 'USERDOMAIN', 'LOGONSERVER'];
-const forwardedNames = ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'GIT_SSH_COMMAND', 'GIT_CONFIG_GLOBAL'];
+const forwardedNames = [
+  'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'GIT_SSH_COMMAND', 'GIT_CONFIG_GLOBAL',
+  'NoDefaultCurrentDirectoryInExePath',
+];
 const versionArgs = ['--version'];
 const listArgs = ['plugin', 'list', '--json'];
 const installArgs = ['plugin', 'install', 'tokendock-quota', '--marketplace', 'weit0529/token-dock', '--scope', 'user', '--json'];
 const enableArgs = ['plugin', 'enable', 'tokendock-quota@token-dock', '--scope', 'user'];
 const quotaPlugin = { id: 'tokendock-quota@token-dock' };
-const legacyPlugin = { id: 'quota-widget@inline', enabled: true };
+const legacyPlugin = { id: 'quota-widget@inline', enabled: true, scope: 'session' };
 const currentVersion = { stdout: '2.1.330 (Claude Code)\n' };
 const enabledList = { stdout: JSON.stringify([{ ...quotaPlugin, enabled: true }]) };
 const disabledList = { stdout: JSON.stringify([{ ...quotaPlugin, enabled: false }]) };
 const privateError = 'token=' + 'a'.repeat(44) + ', PaSsWoRd: synthetic-password, "user_id":"synthetic-user", Authorization: Bearer synthetic-bearer';
 const maskedError = 'token=<已遮>, PaSsWoRd: <已遮>, "user_id":<已遮>, Authorization: <已遮>';
+const privateHeaders = [
+  { name: 'Cookie', error: 'Cookie: a=1; b=2; c=3\n保留下一行', masked: 'Cookie: <已遮> 保留下一行' },
+  { name: '带引号的 cookie', error: '"cookie":"a=1; b=2", "note":"保留"', masked: '"cookie":<已遮>, "note":"保留"' },
+  { name: 'Set-Cookie', error: 'Set-Cookie: sid=x; Path=/', masked: 'Set-Cookie: <已遮>' },
+  { name: 'Authorization', error: 'Authorization: Bearer synthetic; extra=abc', masked: 'Authorization: <已遮>' },
+  {
+    name: '带引号的 Proxy-Authorization',
+    error: String.raw`'Proxy-Authorization': 'Basic synthetic\'; more', note=保留`,
+    masked: "'Proxy-Authorization': <已遮>, note=保留",
+  },
+];
+const loadErrors = [
+  { name: '字符串', error: 'Cookie: a=1; b=2; c=3', detail: '插件装了但加载出错：Cookie: <已遮>，可以点「安装」重装' },
+  { name: '对象', error: { message: '加载失败 someone@example.com' }, detail: '插件装了但加载出错：加载失败 <邮箱>，可以点「安装」重装' },
+];
 let dir: string;
 let originalEnv: NodeJS.ProcessEnv;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'tokendock fake claude '));
+  const home = join(dir, 'synthetic-home');
+  const profile = join(dir, 'synthetic-profile');
+  mkdirSync(home);
+  mkdirSync(profile);
+  vi.mocked(homedir).mockReturnValue(home);
   originalEnv = process.env;
   const systemRoot = originalEnv['SystemRoot'] || originalEnv['windir'] || 'C:\\Windows';
   process.env = {
     ...(windows ? { SystemRoot: systemRoot } : {}),
     PATH: dir,
-    HOME: join(dir, 'synthetic-home'),
-    USERPROFILE: join(dir, 'synthetic-profile'),
+    HOME: home,
+    USERPROFILE: profile,
     APPDATA: join(dir, 'synthetic-appdata'),
     CLAUDE_CONFIG_DIR: join(dir, 'synthetic-config'),
   };
@@ -62,7 +89,7 @@ function touch(...parts: string[]): string {
 
 type CommandOutput = { stdout?: string; stderr?: string; code?: number };
 type FakeOptions = CommandOutput & { hang?: boolean };
-type Invocation = { args: string[]; names: string[]; values: Record<string, string | null>; pid: number };
+type Invocation = { args: string[]; names: string[]; values: Record<string, string | null>; pid: number; cwd: string };
 
 function invocations(): Invocation[] {
   return readFileSync(join(dir, 'invocations.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
@@ -82,7 +109,7 @@ const values = Object.fromEntries(${JSON.stringify([...forwardedNames, ...accoun
   (name) => [name, process.env[name] ?? null],
 ));
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify({
-  args, pid: process.pid, names, values,
+  args, pid: process.pid, cwd: process.cwd(), names, values,
 }) + '\\n');
 if (options.stdout) process.stdout.write(options.stdout);
 if (options.stderr) process.stderr.write(options.stderr);
@@ -136,9 +163,9 @@ describe('找 Claude Code', () => {
     expect(findClaudeCode({ PATH: second })).toEqual({ path: exe, kind: 'external' });
   });
 
-  it.each(['%OS%', '^', '!'])('跳过路径带 %s 的 cmd，继续查找', (component) => {
+  it.each(['%OS%', '^', '!', '&'])('跳过路径带 %s 的 cmd，继续查找', (component) => {
     const skipped = touch('bin ' + component, 'claude.cmd');
-    const fallback = touch('second', 'claude.cmd');
+    const fallback = touch('Program Files (x86)', 'claude.cmd');
     const path = [dirname(skipped), dirname(fallback)].join(delimiter);
     expect(findClaudeCode({ PATH: path })).toEqual({ path: fallback, kind: 'external' });
   });
@@ -191,7 +218,7 @@ describe('找 Claude Code', () => {
 describe('查询 Claude 插件', () => {
   it.each([
     { name: '只有新插件', plugins: [quotaPlugin], wanted: { state: 'installed', tokendock: true, legacy: false } },
-    { name: '只有旧插件', plugins: [legacyPlugin], wanted: { state: 'installed', tokendock: false, legacy: true } },
+    { name: '只有 session 范围的旧插件', plugins: [legacyPlugin], wanted: { state: 'installed', tokendock: false, legacy: true } },
     { name: '两个插件都有', plugins: [quotaPlugin, legacyPlugin], wanted: { state: 'installed', tokendock: true, legacy: true } },
     { name: '没有插件', plugins: [], wanted: { state: 'not-installed' } },
     { name: '插件均已停用', plugins: [{ ...quotaPlugin, enabled: false }, { ...legacyPlugin, enabled: false }], wanted: { state: 'not-installed' } },
@@ -200,12 +227,61 @@ describe('查询 Claude 插件', () => {
     await expect(readClaudePluginState(found)).resolves.toEqual({ claude: 'external', ...wanted });
   });
 
-  it('没有 ComSpec 仍能查询，忽略 JSON 数组前的文字并传递参数', async () => {
+  it.each([
+    { name: '新插件装在用户范围且错误数组为空', plugins: [{ ...quotaPlugin, scope: 'user', errors: [] }], wanted: { state: 'installed', tokendock: true, legacy: false } },
+    { name: '新插件只装在项目范围', plugins: [{ ...quotaPlugin, scope: 'project' }], wanted: { state: 'not-installed' } },
+    { name: '新插件只装在本地范围', plugins: [{ ...quotaPlugin, scope: 'local', errors: ['加载失败'] }], wanted: { state: 'not-installed' } },
+    { name: '只有旧插件且加载出错', plugins: [{ ...legacyPlugin, errors: [{ message: '加载失败' }] }], wanted: { state: 'not-installed' } },
+    { name: '新插件加载出错但旧插件可用', plugins: [{ ...quotaPlugin, errors: ['加载失败'] }, legacyPlugin], wanted: { state: 'installed', tokendock: false, legacy: true } },
+    { name: '同名新插件中有一个可用', plugins: [quotaPlugin, { ...quotaPlugin, id: 'tokendock-quota@other', errors: ['加载失败'] }], wanted: { state: 'installed', tokendock: true, legacy: false } },
+  ])('$name', async ({ plugins, wanted }) => {
+    const found = mockClaude({ stdout: JSON.stringify(plugins) });
+    await expect(readClaudePluginState(found)).resolves.toEqual({ claude: 'external', ...wanted });
+  });
+
+  it.each(loadErrors)('新插件加载出错时清洗第一条$name错误并提示重装', async ({ error, detail }) => {
+    const plugins = [{ ...quotaPlugin, scope: 'user', errors: [error, '第二条错误'] }];
+    const found = mockClaude({ stdout: JSON.stringify(plugins) });
+    await expect(readClaudePluginState(found)).resolves.toEqual({ state: 'unknown', claude: 'external', detail });
+  });
+
+  it('没有 ComSpec 仍能在用户目录查询，忽略 JSON 数组前的文字并传递参数', async () => {
+    process.env['NoDefaultCurrentDirectoryInExePath'] = '0';
     fakeClaude({ list: { stdout: '插件列表载入中\n' + JSON.stringify([quotaPlugin], null, 2) + '\n' } });
     await expect(readClaudePluginState()).resolves.toEqual({
       state: 'installed', claude: 'external', tokendock: true, legacy: false,
     });
-    expect(invocations().map(({ args }) => args)).toEqual([listArgs]);
+    expect(invocations()).toEqual([expect.objectContaining({
+      args: listArgs,
+      cwd: realpathSync(join(dir, windows ? 'synthetic-profile' : 'synthetic-home')),
+      values: expect.objectContaining({ NoDefaultCurrentDirectoryInExePath: windows ? '1' : null }),
+    })]);
+  });
+
+  it.each([undefined, 'relative-profile'])('USERPROFILE 为 %s 时在系统用户目录查询', async (profile) => {
+    process.env['USERPROFILE'] = profile;
+    const found = mockClaude(enabledList);
+    await expect(readClaudePluginState(found)).resolves.toMatchObject({ state: 'installed' });
+    expect(spawnMock.mock.calls[0]?.[2]).toMatchObject({ cwd: join(dir, 'synthetic-home') });
+  });
+
+  it.skipIf(!windows)('批处理按名称从 PATH 启动依赖，跳过项目和用户目录中的同名程序', async () => {
+    const { spawn: realSpawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    const found = fakeClaude();
+    const dependency = 'synthetic-dependency';
+    writeFileSync(join(dir, `${dependency}.cmd`), readFileSync(found.path));
+    writeFileSync(found.path, `@${dependency} %*\r\n`, 'utf8');
+    const marker = join(dir, 'unexpected-invocation.txt');
+    const shadow = `@echo unexpected>"${marker}"\r\n`;
+    writeFileSync(touch('project', `${dependency}.cmd`), shadow, 'utf8');
+    writeFileSync(join(dir, 'synthetic-profile', `${dependency}.cmd`), shadow, 'utf8');
+    process.env['PATHEXT'] = '.CMD';
+    // 模拟应用从临时项目目录启动，同时保留被测函数显式设置的 cwd。
+    spawnMock.mockImplementationOnce((file, args, options) => realSpawn(file, args, { cwd: join(dir, 'project'), ...options }));
+
+    const result = await readClaudePluginState(found);
+    expect(existsSync(marker)).toBe(false);
+    expect(result).toEqual({ state: 'installed', claude: 'external', tokendock: true, legacy: false });
   });
 
   it.each([
@@ -222,7 +298,11 @@ describe('查询 Claude 插件', () => {
     expect(spawnMock).toHaveBeenCalledExactlyOnceWith(
       win32.join(root, 'System32', 'cmd.exe'),
       ['/d', '/s', '/c', `""${found.path}" plugin list --json"`],
-      expect.objectContaining({ windowsVerbatimArguments: true }),
+      expect.objectContaining({
+        cwd: join(dir, windows ? 'synthetic-profile' : 'synthetic-home'),
+        env: expect.objectContaining({ NoDefaultCurrentDirectoryInExePath: windows ? '1' : undefined }),
+        windowsVerbatimArguments: true,
+      }),
     );
   });
 
@@ -238,6 +318,11 @@ describe('查询 Claude 插件', () => {
     await expect(readClaudePluginState(found)).resolves.toEqual({
       state: 'unknown', claude: 'external', detail: maskedError,
     });
+  });
+
+  it.each(privateHeaders)('查询错误遮掉 $name 的完整值', async ({ error, masked }) => {
+    const found = mockClaude({ code: 2, stdout: JSON.stringify({ error }) });
+    await expect(readClaudePluginState(found)).resolves.toEqual({ state: 'unknown', claude: 'external', detail: masked });
   });
 
   it('无法解析插件列表时返回 unknown', async () => {
@@ -392,10 +477,20 @@ describe('安装 Claude 额度插件', () => {
     expect(vi.mocked(log).mock.calls).toEqual([['Claude 额度插件：安装成功（外装的 Claude Code）']]);
   });
 
+  it.each(loadErrors)('复查发现新插件加载出错时返回脱敏后的$name错误', async ({ error, detail }) => {
+    const plugins = [{ ...quotaPlugin, scope: 'user', enabled: true, errors: [error, '第二条错误'] }, legacyPlugin];
+    const found = mockClaude(currentVersion, {}, { stdout: JSON.stringify(plugins) });
+    await expect(installClaudeQuotaPlugin(found)).resolves.toEqual({ ok: false, reason: 'failed', detail });
+    expect(spawnedArgs()).toEqual([versionArgs, installArgs, listArgs]);
+    expect(vi.mocked(log).mock.calls).toEqual([['Claude 额度插件：安装失败（failed）']]);
+  });
+
   it.each([
     { name: '启用失败后仍停用', outputs: [disabledList, { code: 1, stderr: privateError }, disabledList], args: [listArgs, enableArgs, listArgs] },
     { name: '启用退出码为 0 但仍停用', outputs: [disabledList, {}, disabledList], args: [listArgs, enableArgs, listArgs] },
     { name: '安装复查只找到旧插件', outputs: [{ stdout: JSON.stringify([legacyPlugin]) }], args: [listArgs] },
+    { name: '安装复查只找到项目范围的新插件', outputs: [{ stdout: JSON.stringify([{ ...quotaPlugin, scope: 'project' }]) }], args: [listArgs] },
+    { name: '安装复查只找到本地范围的新插件', outputs: [{ stdout: JSON.stringify([{ ...quotaPlugin, scope: 'local', enabled: false }]) }], args: [listArgs] },
     { name: '安装复查命令失败', outputs: [{ code: 2, stderr: privateError }], args: [listArgs] },
   ])('$name 时提示在 Claude Code 里启用', async ({ outputs, args }) => {
     const found = mockClaude(currentVersion, {}, ...outputs);
@@ -422,6 +517,7 @@ describe('安装 Claude 额度插件', () => {
     const invocation = invocations().find(({ args }) => args[1] === 'install');
     expect(invocation?.values).toEqual({
       ...git, CLAUDE_CONFIG_DIR: process.env['CLAUDE_CONFIG_DIR'], CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      NoDefaultCurrentDirectoryInExePath: windows ? '1' : null,
       ...Object.fromEntries(accountNames.map((name) => [name, windows ? '' : null])),
     });
     expect(invocation?.names.filter((name) => name.toUpperCase() in blocked)).toEqual([]);
@@ -465,6 +561,11 @@ describe('安装 Claude 额度插件', () => {
     });
     expect(spawnedArgs()).toEqual([versionArgs, installArgs]);
     expect(vi.mocked(log).mock.calls).toEqual([['Claude 额度插件：安装失败（failed）']]);
+  });
+
+  it.each(privateHeaders)('安装错误遮掉 $name 的完整值', async ({ error, masked }) => {
+    const found = mockClaude(currentVersion, { code: 1, stdout: JSON.stringify({ error }) });
+    await expect(installClaudeQuotaPlugin(found)).resolves.toEqual({ ok: false, reason: 'failed', detail: masked });
   });
 
   it('超时结束进程树并返回固定说明', async () => {

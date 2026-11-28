@@ -13,7 +13,7 @@ export const CLAUDE_QUOTA_MARKETPLACE = 'weit0529/token-dock';
 const MIN_INSTALL_VERSION = '2.1.292';
 const CLAUDE_QUERY_TIMEOUT_MS = 30_000;
 const OUTPUT_DRAIN_TIMEOUT_MS = 2_000;
-const UNSAFE_CMD_PATH = /[%"^!]/;
+const UNSAFE_CMD_PATH = /[%"^!&|<>]/;
 
 export interface FoundClaudeCode {
   path: string;
@@ -103,6 +103,7 @@ function claudeCodeEnv(parent: NodeJS.ProcessEnv, windows: boolean): NodeJS.Proc
     if (allowed.has(windows ? name.toUpperCase() : name) && !CREDENTIAL_ENV_NAME.test(name)) env[name] = parent[name];
   }
   if (windows) {
+    env['NoDefaultCurrentDirectoryInExePath'] = '1';
     // 防止 libuv 从原生进程环境补回三项账号信息。
     env['LOGONSERVER'] = '';
     env['USERDOMAIN'] = '';
@@ -157,8 +158,14 @@ function runClaude(found: FoundClaudeCode, args: string[], timeoutMs: number): P
   return new Promise((done) => {
     let child: ChildProcess;
     try {
+      const profile = windows ? process.env['USERPROFILE'] : undefined;
+      const cwd = profile && isAbsolute(profile) ? profile : homedir();
+      if (!isAbsolute(cwd)) {
+        done({ type: 'spawn-error' });
+        return;
+      }
       child = spawn(exe, commandArgs, {
-        env, windowsHide: true, windowsVerbatimArguments: batch,
+        cwd, env, windowsHide: true, windowsVerbatimArguments: batch,
         stdio: ['ignore', 'pipe', 'pipe'], detached: !windows,
       });
     } catch {
@@ -213,25 +220,29 @@ function runClaude(found: FoundClaudeCode, args: string[], timeoutMs: number): P
 
 const USER_HOME_PATH = /(?:\b[a-z]:)?[\\/]+(?:users|home)[\\/]+(?:[^\\/\r\n"'<>:]+(?=[\\/])|[^\\/\s"'<>:,;)\]}]+)/gi;
 const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
-const PRIVATE_DETAIL_FIELDS = 'user_id|userId|account|accountId|email|password|passwd|pwd|token|access_token|refresh_token|api_key|apikey|secret|session|cookie|authorization|bearer';
-const PRIVATE_DETAIL_VALUE = [
+const MAX_DETAIL_LENGTH = 200;
+const PRIVATE_DETAIL_FIELDS = 'user_id|userId|account|accountId|email|password|passwd|pwd|token|access_token|refresh_token|api_key|apikey|secret|session|bearer';
+const PRIVATE_HEADER_FIELDS = 'cookie|set-cookie|authorization|proxy-authorization';
+const QUOTED_PRIVATE_DETAIL_VALUE = [
   String.raw`"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)`,
   String.raw`'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)`,
   String.raw`\x60(?:[^\x60\\]|\\[\s\S])*(?:\x60|\\?$)`,
-  String.raw`[^\s,，、;；)）}\]]+`,
 ].join('|');
 const LABELED_PRIVATE_DETAIL = new RegExp(
-  String.raw`(?<![\w-])(?<label>(?<quote>['"\x60]?)(?:${PRIVATE_DETAIL_FIELDS})\k<quote>\s*[:=]\s*)(?:(?:bearer|basic)[^\S\r\n]+)?(?:${PRIVATE_DETAIL_VALUE})`,
+  [
+    String.raw`(?<![\w-])(?<header>(?<headerQuote>['"\x60]?)(?:${PRIVATE_HEADER_FIELDS})\k<headerQuote>[^\S\r\n]*[:=][^\S\r\n]*)(?:${QUOTED_PRIVATE_DETAIL_VALUE}|[^\r\n]+)`,
+    String.raw`(?<![\w-])(?<label>(?<quote>['"\x60]?)(?:${PRIVATE_DETAIL_FIELDS})\k<quote>\s*[:=]\s*)(?:(?:bearer|basic)[^\S\r\n]+)?(?:${QUOTED_PRIVATE_DETAIL_VALUE}|[^\s,，、;；)）}\]]+)`,
+  ].join('|'),
   'gi',
 );
 // 采用会话标题清洗里的常见令牌形状，以及同时含字母和数字的长串。
 const KNOWN_TOKEN = /(?<![A-Za-z0-9])(?:eyJ[A-Za-z0-9_-]*={0,2}\.[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]*={0,2}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9_-]+|A[KS]IA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{30,})/g;
 const LONG_TOKEN = /(?<![A-Za-z0-9_+/-])(?=[A-Za-z0-9_+/-]*[A-Za-z])(?=[A-Za-z0-9_+/-]*[0-9])[A-Za-z0-9_+/-]{32,}={0,2}/g;
 
-function cleanDetail(value: string): string {
+function cleanDetail(value: string, maxLength = MAX_DETAIL_LENGTH): string {
   const { USERPROFILE, HOME, HOMEDRIVE, HOMEPATH } = process.env;
   const homes = [USERPROFILE, HOME, HOMEDRIVE && HOMEPATH ? HOMEDRIVE + HOMEPATH : undefined, homedir()];
-  let text = stripVTControlCharacters(value).replace(LABELED_PRIVATE_DETAIL, '$<label><已遮>');
+  let text = stripVTControlCharacters(value).replace(LABELED_PRIVATE_DETAIL, '$<header>$<label><已遮>');
   for (const home of homes) {
     const path = home?.replace(/[\\/]+$/, '');
     if (!path) continue;
@@ -245,7 +256,7 @@ function cleanDetail(value: string): string {
     .replace(LONG_TOKEN, '<令牌>')
     .replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ')
     .trim();
-  return Array.from(text).slice(0, 200).join('');
+  return Array.from(text).slice(0, maxLength).join('');
 }
 
 function lastLine(text: string): string {
@@ -262,7 +273,15 @@ function failureDetail(result: CompletedRun): string {
 }
 
 type PluginStatus = 'missing' | 'disabled' | 'enabled';
-type ClaudePluginList = { tokendock: PluginStatus; legacy: PluginStatus } | { detail: string };
+type ClaudePluginList = { tokendock: PluginStatus; legacy: boolean; loadError?: string } | { detail: string };
+
+function pluginLoadErrorDetail(error: unknown): string {
+  const message = typeof error === 'string' ? error : record(error)?.message;
+  const prefix = '插件装了但加载出错：';
+  const suffix = '，可以点「安装」重装';
+  const detail = cleanDetail(typeof message === 'string' ? message : '', MAX_DETAIL_LENGTH - prefix.length - suffix.length);
+  return `${prefix}${detail || '未提供错误说明'}${suffix}`;
+}
 
 async function listClaudePlugins(found: FoundClaudeCode, timeoutMs = CLAUDE_QUERY_TIMEOUT_MS): Promise<ClaudePluginList> {
   const result = await runClaude(found, ['plugin', 'list', '--json'], timeoutMs);
@@ -274,18 +293,27 @@ async function listClaudePlugins(found: FoundClaudeCode, timeoutMs = CLAUDE_QUER
   const start = result.stdout.indexOf('[');
   const plugins = start === -1 ? null : parseJson(result.stdout.slice(start));
   if (!Array.isArray(plugins)) return { detail: 'Claude Code 插件列表格式无效' };
-  const status = (name: string): PluginStatus => {
-    const prefix = `${name}@`;
-    let state: PluginStatus = 'missing';
-    for (const item of plugins) {
-      const plugin = record(item);
-      if (typeof plugin?.id !== 'string' || !plugin.id.startsWith(prefix)) continue;
-      if (plugin.enabled !== false) return 'enabled';
-      state = 'disabled';
+  let tokendock: PluginStatus = 'missing';
+  let legacy = false;
+  let loadError: string | undefined;
+  for (const item of plugins) {
+    const plugin = record(item);
+    if (typeof plugin?.id !== 'string') continue;
+    const { errors, scope, enabled } = plugin;
+    const hasErrors = Array.isArray(errors) && errors.length > 0;
+    if (plugin.id.startsWith('quota-widget@')) {
+      if (enabled !== false && !hasErrors) legacy = true;
+      continue;
     }
-    return state;
-  };
-  return { tokendock: status(CLAUDE_QUOTA_PLUGIN), legacy: status('quota-widget') };
+    if (!plugin.id.startsWith(`${CLAUDE_QUOTA_PLUGIN}@`) || (scope !== undefined && scope !== 'user')) continue;
+    if (hasErrors) {
+      loadError ??= pluginLoadErrorDetail(errors[0]);
+      continue;
+    }
+    if (errors !== undefined && !Array.isArray(errors)) continue;
+    if (tokendock !== 'enabled') tokendock = enabled === false ? 'disabled' : 'enabled';
+  }
+  return { tokendock, legacy, loadError };
 }
 
 export async function readClaudePluginState(
@@ -297,8 +325,10 @@ export async function readClaudePluginState(
   const plugins = await listClaudePlugins(found, timeoutMs);
   if ('detail' in plugins) return { state: 'unknown', claude, detail: plugins.detail };
   const tokendock = plugins.tokendock === 'enabled';
-  const legacy = plugins.legacy === 'enabled';
-  return tokendock || legacy ? { state: 'installed', claude, tokendock, legacy } : { state: 'not-installed', claude };
+  const { legacy, loadError } = plugins;
+  if (tokendock || legacy) return { state: 'installed', claude, tokendock, legacy };
+  if (loadError) return { state: 'unknown', claude, detail: loadError };
+  return { state: 'not-installed', claude };
 }
 
 async function installWithClaude(claude: FoundClaudeCode, timeoutMs: number): Promise<ClaudePluginInstallResult> {
@@ -327,7 +357,10 @@ async function installWithClaude(claude: FoundClaudeCode, timeoutMs: number): Pr
     await runClaude(claude, ['plugin', 'enable', `${CLAUDE_QUOTA_PLUGIN}@token-dock`, '--scope', 'user'], CLAUDE_QUERY_TIMEOUT_MS);
     plugins = await listClaudePlugins(claude);
   }
-  if ('tokendock' in plugins && plugins.tokendock === 'enabled') return { ok: true, claude: claude.kind };
+  if ('tokendock' in plugins) {
+    if (plugins.tokendock === 'enabled') return { ok: true, claude: claude.kind };
+    if (plugins.loadError) return { ok: false, reason: 'failed', detail: plugins.loadError };
+  }
   return { ok: false, reason: 'failed', detail: '插件装上了，但没能启用；请在 Claude Code 的插件管理里启用 tokendock-quota' };
 }
 

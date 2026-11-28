@@ -7,12 +7,14 @@ import type { EngineInterface, Register } from 'claude-code'
 type Limit = { kind: string; percentUsed: number; resetsAt?: string }
 type Saved = { percentUsed: number; resetsAt?: string; seenAt: string }
 type Windows = Record<string, Saved>
+// observed：这个会话现在知道的读数；written：上次成功写进文件的内容。两者不一样就要（再）写
+type SessionState = { observed: Windows; written: string }
 
 const KINDS = ['five_hour', 'seven_day']
 
 // 每个会话一份，按会话 id 分开：同一个进程里可能先后跑几个会话，不能共用（审查第 1 轮第 6 条）。
 // 每个会话只写自己的文件，由 TokenDock 合并；多个会话写同一个文件，较旧的数字会盖掉较新的
-const bySession = new Map<string, Windows>()
+const bySession = new Map<string, SessionState>()
 
 function savedWindow(value: unknown): Saved | null {
   const v = value as Partial<Saved> | null
@@ -22,22 +24,31 @@ function savedWindow(value: unknown): Saved | null {
 }
 
 // 这个会话以前写过的窗口：Claude Code 重启后恢复旧会话时，内存是空的，要先接上文件里的，
-// 免得第一条只带 5 小时的读数把周额度冲掉（审查第 1 轮第 6 条）
-async function load($: EngineInterface, file: string): Promise<Windows> {
+// 免得第一条只带 5 小时的读数把周额度冲掉（审查第 1 轮第 6 条）。
+// 返回 null：文件在、但这次读不了（比如正被占用）。这次先不写，下次再试，
+// 不能当成空的，不然会把文件里的读数盖掉（审查第 2 轮第 3 条）
+async function load($: EngineInterface, file: string): Promise<Windows | null> {
+  if (!(await $.fs.exists(file))) return {}
+  let text: string
   try {
-    const data = JSON.parse(String(await $.fs.read(file))) as { windows?: Record<string, unknown> } | null
-    const out: Windows = {}
+    text = String(await $.fs.read(file))
+  } catch {
+    return null
+  }
+  const out: Windows = {}
+  try {
+    const data = JSON.parse(text) as { windows?: Record<string, unknown> } | null
     for (const kind of KINDS) {
       const saved = savedWindow(data?.windows?.[kind])
       if (saved) out[kind] = saved
     }
-    return out
   } catch {
-    return {} // 还没写过，或者文件坏了
+    // 文件坏了：当成空的，下面会用新读数重写
   }
+  return out
 }
 
-async function save($: EngineInterface, limits: readonly Limit[]): Promise<void> {
+async function save($: EngineInterface, limits: readonly Limit[], changed: readonly string[]): Promise<void> {
   // 用 API Key（不是订阅）时没有额度窗口；spend_limit 是网关自己的估算，不记
   const shown = limits.filter(l => KINDS.includes(l.kind))
   if (shown.length === 0) return
@@ -46,29 +57,35 @@ async function save($: EngineInterface, limits: readonly Limit[]): Promise<void>
   if (!home) return
   const id = await $.session.id()
   const file = `${home}\\.token-dock\\claude-quota\\claude-${id}.json`
-  let windows = bySession.get(id)
-  if (!windows) {
-    windows = await load($, file)
-    bySession.set(id, windows)
+  let state = bySession.get(id)
+  if (!state) {
+    const loaded = await load($, file)
+    if (!loaded) return
+    state = { observed: loaded, written: JSON.stringify(loaded) }
+    bySession.set(id, state)
   }
+  // 事件标了额度有变化：说明这次运行里刚收到一次回复报来的读数（Claude Code 在拿到第一次读数之前不给额度），
+  // 哪怕和以前的数一样，也是现在看到的，要刷新时间（审查第 2 轮第 4 条：5 小时额度是滚动的，会降回到以前的数）
+  const fresh = changed.includes('rateLimits')
   const now = new Date().toISOString()
-  let changed = false
   for (const l of shown) {
-    const old = windows[l.kind]
-    // 数和重置时间都没变（比如只是上下文变了的事件），保留原来看到它的时间，
+    const old = state.observed[l.kind]
+    // 没标额度变化、数和重置时间也都没变（比如只是上下文变了）：保留原来看到它的时间，
     // 免得这个旧数字在 TokenDock 那里显得比别的会话刚读到的新数字还新（审查第 1 轮第 7 条）
-    if (old && old.percentUsed === l.percentUsed && old.resetsAt === l.resetsAt) continue
-    windows[l.kind] = { percentUsed: l.percentUsed, resetsAt: l.resetsAt, seenAt: now }
-    changed = true
+    if (!fresh && old && old.percentUsed === l.percentUsed && old.resetsAt === l.resetsAt) continue
+    state.observed[l.kind] = { percentUsed: l.percentUsed, resetsAt: l.resetsAt, seenAt: now }
   }
-  if (!changed) return
-  // 文件格式和旧的 quota-widget 插件一样，TokenDock 两个目录都读
-  await $.fs.write(file, JSON.stringify({ schema: 1, windows }))
+  const text = JSON.stringify(state.observed)
+  if (text === state.written) return
+  // 文件格式和旧的 quota-widget 插件一样，TokenDock 两个目录都读。
+  // 写失败会抛出去，written 不变，下次事件带着原来的时间再写（审查第 2 轮第 3 条）
+  await $.fs.write(file, JSON.stringify({ schema: 1, windows: state.observed }))
+  state.written = text
 }
 
 export const register: Register = on => {
   on('session.measure', async ($, e, next) => {
-    await save($, e.rateLimits).catch(() => {})
+    await save($, e.rateLimits, e.changed).catch(() => {})
     return next(e)
   })
 }
