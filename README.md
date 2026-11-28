@@ -184,3 +184,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-release-zip.ps1
 ## 许可证
 
 [MIT](LICENSE)。安装包里的许可文本是 `TokenDock-LICENSE.txt`。
+
+## 参与改进
+
+TokenDock 会持续改进和迭代。发现问题、有想法、想加功能，欢迎大大方方地提 [Issue](https://github.com/weit0529/token-dock/issues) 和 [PR](https://github.com/weit0529/token-dock/pulls)。
+
+提 PR 之前，请先到 [Pull requests](https://github.com/weit0529/token-dock/pulls?q=is%3Apr) 里搜一下，包括已经关闭的，看看有没有人提交过相似的改动。
