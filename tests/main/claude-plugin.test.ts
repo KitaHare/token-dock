@@ -1,6 +1,6 @@
 import { ChildProcess, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { delimiter, dirname, join, win32 } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -47,8 +47,8 @@ const privateHeaders = [
   },
 ];
 const loadErrors = [
-  { name: '字符串', error: 'Cookie: a=1; b=2; c=3', detail: '插件装了但加载出错：Cookie: <已遮>，可以点「安装」重装' },
-  { name: '对象', error: { message: '加载失败 someone@example.com' }, detail: '插件装了但加载出错：加载失败 <邮箱>，可以点「安装」重装' },
+  { name: '字符串', error: 'Cookie: a=1; b=2; c=3', cleaned: 'Cookie: <已遮>' },
+  { name: '对象', error: { message: '加载失败 someone@example.com' }, cleaned: '加载失败 <邮箱>' },
 ];
 let dir: string;
 let originalEnv: NodeJS.ProcessEnv;
@@ -239,10 +239,12 @@ describe('查询 Claude 插件', () => {
     await expect(readClaudePluginState(found)).resolves.toEqual({ claude: 'external', ...wanted });
   });
 
-  it.each(loadErrors)('新插件加载出错时清洗第一条$name错误并提示重装', async ({ error, detail }) => {
+  it.each(loadErrors)('新插件加载出错时清洗第一条错误并提示重装（$name）', async ({ error, cleaned }) => {
     const plugins = [{ ...quotaPlugin, scope: 'user', errors: [error, '第二条错误'] }];
     const found = mockClaude({ stdout: JSON.stringify(plugins) });
-    await expect(readClaudePluginState(found)).resolves.toEqual({ state: 'unknown', claude: 'external', detail });
+    await expect(readClaudePluginState(found)).resolves.toEqual({
+      state: 'unknown', claude: 'external', detail: `插件装了但加载出错：${cleaned}，可以点「安装」重装`,
+    });
   });
 
   it('没有 ComSpec 仍能在用户目录查询，忽略 JSON 数组前的文字并传递参数', async () => {
@@ -258,11 +260,13 @@ describe('查询 Claude 插件', () => {
     })]);
   });
 
-  it.each([undefined, 'relative-profile'])('USERPROFILE 为 %s 时在系统用户目录查询', async (profile) => {
+  it.skipIf(!windows).each([undefined, 'relative-profile'])('USERPROFILE 为 %s 时用系统登记的用户目录作 cwd', async (profile) => {
     process.env['USERPROFILE'] = profile;
+    // 模拟 Windows 的 homedir() 返回相对路径，userInfo() 使用真实实现。
+    vi.mocked(homedir).mockReturnValue('relative-profile');
     const found = mockClaude(enabledList);
     await expect(readClaudePluginState(found)).resolves.toMatchObject({ state: 'installed' });
-    expect(spawnMock.mock.calls[0]?.[2]).toMatchObject({ cwd: join(dir, 'synthetic-home') });
+    expect(spawnMock.mock.calls[0]?.[2]?.cwd === userInfo().homedir).toBe(true);
   });
 
   it.skipIf(!windows)('批处理按名称从 PATH 启动依赖，跳过项目和用户目录中的同名程序', async () => {
@@ -477,10 +481,19 @@ describe('安装 Claude 额度插件', () => {
     expect(vi.mocked(log).mock.calls).toEqual([['Claude 额度插件：安装成功（外装的 Claude Code）']]);
   });
 
-  it.each(loadErrors)('复查发现新插件加载出错时返回脱敏后的$name错误', async ({ error, detail }) => {
+  it.each([
+    ...loadErrors,
+    { name: '超长字符串', error: '加载失败 someone@example.com ' + '续'.repeat(250), cleaned: '加载失败 <邮箱> ' + '续'.repeat(250) },
+  ])('安装成功但复查仍有加载错误时提示去插件管理处理（$name）', async ({ error, cleaned }) => {
     const plugins = [{ ...quotaPlugin, scope: 'user', enabled: true, errors: [error, '第二条错误'] }, legacyPlugin];
-    const found = mockClaude(currentVersion, {}, { stdout: JSON.stringify(plugins) });
-    await expect(installClaudeQuotaPlugin(found)).resolves.toEqual({ ok: false, reason: 'failed', detail });
+    const found = mockClaude(currentVersion, { code: 0 }, { stdout: JSON.stringify(plugins) });
+    const result = await installClaudeQuotaPlugin(found);
+    const prefix = '插件装了，但加载还是出错：';
+    const suffix = '；请到 Claude Code 的插件管理里处理';
+    expect(result).toEqual({
+      ok: false, reason: 'failed', detail: prefix + cleaned.slice(0, 200 - prefix.length - suffix.length) + suffix,
+    });
+    if (!result.ok) expect(result.detail).not.toContain('重装');
     expect(spawnedArgs()).toEqual([versionArgs, installArgs, listArgs]);
     expect(vi.mocked(log).mock.calls).toEqual([['Claude 额度插件：安装失败（failed）']]);
   });

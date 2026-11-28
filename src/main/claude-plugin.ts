@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readdirSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { delimiter, extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { parseJson, record } from '../core/providers/parse';
@@ -147,6 +147,18 @@ type CompletedRun =
   | { type: 'exit'; code: number | null; stdout: string; stderr: string };
 type ClaudeRun = CompletedRun | { type: 'timeout' };
 
+function claudeWorkingDirectory(): string | undefined {
+  if (process.platform !== 'win32') return homedir();
+  const profile = process.env['USERPROFILE'];
+  if (profile && isAbsolute(profile)) return profile;
+  // Windows 上 homedir() 会优先使用 USERPROFILE，回退时直接向系统查询。
+  try {
+    return userInfo().homedir;
+  } catch {
+    return undefined;
+  }
+}
+
 function runClaude(found: FoundClaudeCode, args: string[], timeoutMs: number): Promise<ClaudeRun> {
   const windows = process.platform === 'win32';
   const batch = isBatchFile(found.path);
@@ -158,9 +170,8 @@ function runClaude(found: FoundClaudeCode, args: string[], timeoutMs: number): P
   return new Promise((done) => {
     let child: ChildProcess;
     try {
-      const profile = windows ? process.env['USERPROFILE'] : undefined;
-      const cwd = profile && isAbsolute(profile) ? profile : homedir();
-      if (!isAbsolute(cwd)) {
+      const cwd = claudeWorkingDirectory();
+      if (!cwd || !isAbsolute(cwd)) {
         done({ type: 'spawn-error' });
         return;
       }
@@ -241,7 +252,9 @@ const LONG_TOKEN = /(?<![A-Za-z0-9_+/-])(?=[A-Za-z0-9_+/-]*[A-Za-z])(?=[A-Za-z0-
 
 function cleanDetail(value: string, maxLength = MAX_DETAIL_LENGTH): string {
   const { USERPROFILE, HOME, HOMEDRIVE, HOMEPATH } = process.env;
-  const homes = [USERPROFILE, HOME, HOMEDRIVE && HOMEPATH ? HOMEDRIVE + HOMEPATH : undefined, homedir()];
+  const homes = [
+    claudeWorkingDirectory(), USERPROFILE, HOME, HOMEDRIVE && HOMEPATH ? HOMEDRIVE + HOMEPATH : undefined, homedir(),
+  ];
   let text = stripVTControlCharacters(value).replace(LABELED_PRIVATE_DETAIL, '$<header>$<label><已遮>');
   for (const home of homes) {
     const path = home?.replace(/[\\/]+$/, '');
@@ -273,12 +286,10 @@ function failureDetail(result: CompletedRun): string {
 }
 
 type PluginStatus = 'missing' | 'disabled' | 'enabled';
-type ClaudePluginList = { tokendock: PluginStatus; legacy: boolean; loadError?: string } | { detail: string };
+type ClaudePluginList = { tokendock: PluginStatus; legacy: boolean; loadError?: unknown } | { detail: string };
 
-function pluginLoadErrorDetail(error: unknown): string {
+function pluginLoadErrorDetail(error: unknown, prefix: string, suffix: string): string {
   const message = typeof error === 'string' ? error : record(error)?.message;
-  const prefix = '插件装了但加载出错：';
-  const suffix = '，可以点「安装」重装';
   const detail = cleanDetail(typeof message === 'string' ? message : '', MAX_DETAIL_LENGTH - prefix.length - suffix.length);
   return `${prefix}${detail || '未提供错误说明'}${suffix}`;
 }
@@ -295,7 +306,7 @@ async function listClaudePlugins(found: FoundClaudeCode, timeoutMs = CLAUDE_QUER
   if (!Array.isArray(plugins)) return { detail: 'Claude Code 插件列表格式无效' };
   let tokendock: PluginStatus = 'missing';
   let legacy = false;
-  let loadError: string | undefined;
+  let loadError: unknown;
   for (const item of plugins) {
     const plugin = record(item);
     if (typeof plugin?.id !== 'string') continue;
@@ -307,7 +318,7 @@ async function listClaudePlugins(found: FoundClaudeCode, timeoutMs = CLAUDE_QUER
     }
     if (!plugin.id.startsWith(`${CLAUDE_QUOTA_PLUGIN}@`) || (scope !== undefined && scope !== 'user')) continue;
     if (hasErrors) {
-      loadError ??= pluginLoadErrorDetail(errors[0]);
+      if (loadError === undefined) loadError = errors[0];
       continue;
     }
     if (errors !== undefined && !Array.isArray(errors)) continue;
@@ -327,7 +338,12 @@ export async function readClaudePluginState(
   const tokendock = plugins.tokendock === 'enabled';
   const { legacy, loadError } = plugins;
   if (tokendock || legacy) return { state: 'installed', claude, tokendock, legacy };
-  if (loadError) return { state: 'unknown', claude, detail: loadError };
+  if (loadError !== undefined) {
+    return {
+      state: 'unknown', claude,
+      detail: pluginLoadErrorDetail(loadError, '插件装了但加载出错：', '，可以点「安装」重装'),
+    };
+  }
   return { state: 'not-installed', claude };
 }
 
@@ -359,7 +375,12 @@ async function installWithClaude(claude: FoundClaudeCode, timeoutMs: number): Pr
   }
   if ('tokendock' in plugins) {
     if (plugins.tokendock === 'enabled') return { ok: true, claude: claude.kind };
-    if (plugins.loadError) return { ok: false, reason: 'failed', detail: plugins.loadError };
+    if (plugins.loadError !== undefined) {
+      return {
+        ok: false, reason: 'failed',
+        detail: pluginLoadErrorDetail(plugins.loadError, '插件装了，但加载还是出错：', '；请到 Claude Code 的插件管理里处理'),
+      };
+    }
   }
   return { ok: false, reason: 'failed', detail: '插件装上了，但没能启用；请在 Claude Code 的插件管理里启用 tokendock-quota' };
 }

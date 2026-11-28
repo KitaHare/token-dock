@@ -51,7 +51,7 @@ function ClaudePluginRow() {
   let button: { label: string; primary?: boolean; disabled?: boolean; onClick?: () => void } | null = null;
   if (view.phase === 'checking') hint = '正在检查…';
   else if (view.phase === 'installing') {
-    hint = `${CLAUDE_KIND[view.claude]}正在从 GitHub 下载插件，可能要一两分钟。`;
+    hint = `${CLAUDE_KIND[view.claude]} 正在从 GitHub 下载插件，可能要一两分钟。`;
     button = { label: '正在安装…', disabled: true };
   } else if (view.phase === 'done') hint = '装好了。在新开的 Claude Code 会话里回复一次，就会显示额度。';
   else if (view.phase === 'failed') {
@@ -66,7 +66,7 @@ function ClaudePluginRow() {
     } else if (s.state === 'installed') {
       hint = s.tokendock ? '已安装。用 Claude Code 时会自动更新额度。' : '已装旧版额度插件（quota-widget），额度照常显示。';
     } else if (s.state === 'not-installed') {
-      hint = `Claude 的 5 小时和周额度要靠这个插件读出来。点「安装」后，${CLAUDE_KIND[s.claude]}会从 GitHub 下载它。`;
+      hint = `Claude 的 5 小时和周额度要靠这个插件读出来。点「安装」后，${CLAUDE_KIND[s.claude]} 会从 GitHub 下载它。`;
       button = { label: '安装', primary: true, onClick: () => void install(s.claude) };
     } else {
       hint = `没查到插件装没装：${s.detail}`;

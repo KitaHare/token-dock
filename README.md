@@ -117,7 +117,7 @@ TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，用来看�
 - **Claude 的额度一直不显示**：
   1. 先到设置里看「Claude 额度插件」装上没有；
   2. 装上了的话，在新开的 Claude Code 会话里回复一次；
-  3. Claude Code 低于 2.1.287 时，插件不会运行，先升级 Claude Code；
+  3. Claude Code 版本太旧时，插件不会运行，先升级（最低版本见 [Claude 额度插件](#claude-额度插件)）；
   4. 用 API Key（不是 Pro、Max 这类订阅）登录 Claude Code 时，Claude Code 本身就没有额度数据，这种情况显示不了。
 
 ## Claude 额度插件
@@ -127,9 +127,9 @@ Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带�
 - **它做什么**：Claude Code 每次回复后，插件把 Claude Code 自己收到的额度写到 `%USERPROFILE%\.token-dock\claude-quota\`，TokenDock 再去读；
 - **它不做什么**：不发任何请求，不读对话，也不读登录信息。代码在 [`claude-plugin/`](claude-plugin)；
 - **对哪些 Claude Code 生效**：命令行版和 Claude 桌面版内置的 Claude Code 共用 `~/.claude`，装一次两边都生效；
-- **版本要求**：
-  - 插件本身要 Claude Code 2.1.287 或更新才会运行；
-  - 在 TokenDock 里装、或者在终端运行 `claude plugin install …`，要 2.1.292 或更新。版本太旧时，TokenDock 会提示你先升级。
+- **版本要求**（Claude Code 的版本）：
+  - 插件要能运行：命令行版 2.1.287 或更新，Claude 桌面版内置的 2.1.286 或更新；
+  - 装插件：在 TokenDock 里装、或者在终端运行 `claude plugin install …`，要 2.1.292 或更新，版本太旧时 TokenDock 会提示你先升级；在 Claude Code 会话里输入 `/plugin install …`，要 2.1.275 或更新。
 
 三种装法，任选一种：
 

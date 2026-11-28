@@ -7,8 +7,9 @@ import type { EngineInterface, Register } from 'claude-code'
 type Limit = { kind: string; percentUsed: number; resetsAt?: string }
 type Saved = { percentUsed: number; resetsAt?: string; seenAt: string }
 type Windows = Record<string, Saved>
-// observed：这个会话现在知道的读数；written：上次成功写进文件的内容。两者不一样就要（再）写
-type SessionState = { observed: Windows; written: string }
+// observed：这个会话现在知道的读数；written：上次成功写进文件的内容，两者不一样就要（再）写；
+// loaded：有没有接上过文件里原来的读数。没接上之前 observed 只有这次运行收到的，先记着、不写
+type SessionState = { observed: Windows; written: string; loaded: boolean }
 
 const KINDS = ['five_hour', 'seven_day']
 
@@ -59,22 +60,38 @@ async function save($: EngineInterface, limits: readonly Limit[], changed: reado
   const file = `${home}\\.token-dock\\claude-quota\\claude-${id}.json`
   let state = bySession.get(id)
   if (!state) {
-    const loaded = await load($, file)
-    if (!loaded) return
-    state = { observed: loaded, written: JSON.stringify(loaded) }
+    state = { observed: {}, written: '', loaded: false }
     bySession.set(id, state)
   }
   // 事件标了额度有变化：说明这次运行里刚收到一次回复报来的读数（Claude Code 在拿到第一次读数之前不给额度），
   // 哪怕和以前的数一样，也是现在看到的，要刷新时间（审查第 2 轮第 4 条：5 小时额度是滚动的，会降回到以前的数）
   const fresh = changed.includes('rateLimits')
-  const now = new Date().toISOString()
-  for (const l of shown) {
-    const old = state.observed[l.kind]
-    // 没标额度变化、数和重置时间也都没变（比如只是上下文变了）：保留原来看到它的时间，
-    // 免得这个旧数字在 TokenDock 那里显得比别的会话刚读到的新数字还新（审查第 1 轮第 7 条）
-    if (!fresh && old && old.percentUsed === l.percentUsed && old.resetsAt === l.resetsAt) continue
-    state.observed[l.kind] = { percentUsed: l.percentUsed, resetsAt: l.resetsAt, seenAt: now }
+  const observe = (windows: Windows, now: string) => {
+    for (const l of shown) {
+      const old = windows[l.kind]
+      // 没标额度变化、数和重置时间也都没变（比如只是上下文变了）：保留原来看到它的时间，
+      // 免得这个旧数字在 TokenDock 那里显得比别的会话刚读到的新数字还新（审查第 1 轮第 7 条）
+      if (!fresh && old && old.percentUsed === l.percentUsed && old.resetsAt === l.resetsAt) continue
+      windows[l.kind] = { percentUsed: l.percentUsed, resetsAt: l.resetsAt, seenAt: now }
+    }
   }
+  const now = new Date().toISOString()
+  if (!state.loaded) {
+    const fromFile = await load($, file)
+    if (fromFile) {
+      // 文件里原来的读数垫底，这次运行已经记下的（可能是上次读不了文件时收到的）盖在上面，各带自己的时间
+      const pending = state.observed
+      state.observed = { ...fromFile, ...pending }
+      state.written = JSON.stringify(fromFile)
+      state.loaded = true
+    } else if (fresh) {
+      // 文件在但这次读不了：这次的读数和看到它的时间先记着，等文件能读了再合并（审查第 2 轮复审）。
+      // 先不写，免得把文件里别的窗口冲掉
+      observe(state.observed, now)
+      return
+    } else return
+  }
+  observe(state.observed, now)
   const text = JSON.stringify(state.observed)
   if (text === state.written) return
   // 文件格式和旧的 quota-widget 插件一样，TokenDock 两个目录都读。

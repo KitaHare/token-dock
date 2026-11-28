@@ -131,6 +131,35 @@ test('恢复旧会话时文件暂时读不了：这次不写，下次读到了�
   expect(saved.windows.seven_day.percentUsed).toBe(40)
 })
 
+test('文件读不了的那次只报了一个窗口：读数先记着，等能读了再合并，不丢', async ($, on) => {
+  const file = DIR + 'claude-resumed.json'
+  const { writes, state } = engine(on, { [file]: resumedFile(6) })
+  state.session = 'resumed'
+  state.failReads = 1
+  await $.session.measure({ context: CONTEXT, changed: ['rateLimits'], rateLimits: [{ kind: 'five_hour', percentUsed: 9 }] })
+  expect(writes.length).toBe(0)
+  await $.session.measure({ context: CONTEXT, changed: ['rateLimits'], rateLimits: [{ kind: 'seven_day', percentUsed: 50 }] })
+  const saved = last(writes)
+  expect(saved.windows.five_hour.percentUsed).toBe(9)
+  expect(saved.windows.seven_day.percentUsed).toBe(50)
+})
+
+test('读不了时记下的读数，以后合并时保留当时的时间，不显得比别的会话的新读数还新', async ($, on) => {
+  const file = DIR + 'claude-resumed.json'
+  const { writes, state } = engine(on, { [file]: resumedFile(6) })
+  state.session = 'resumed'
+  state.failReads = 1
+  await $.session.measure({ context: CONTEXT, changed: ['rateLimits'], rateLimits: [{ kind: 'five_hour', percentUsed: 9 }] })
+  const between = new Date().toISOString()
+  await new Promise(r => setTimeout(r, 20))
+  // 同样的数、没标额度变化（比如只是上下文变了）：不能因为现在能读文件了就刷新时间
+  await $.session.measure({ context: CONTEXT, changed: ['context'], rateLimits: [{ kind: 'five_hour', percentUsed: 9 }] })
+  const saved = last(writes)
+  expect(saved.windows.five_hour.percentUsed).toBe(9)
+  expect(saved.windows.five_hour.seenAt <= between).toBe(true)
+  expect(saved.windows.seven_day.seenAt).toBe(OLD)
+})
+
 test('写文件失败后，下一个事件带着原来的时间再写', async ($, on) => {
   const { writes, state } = engine(on)
   state.failWrites = 1
