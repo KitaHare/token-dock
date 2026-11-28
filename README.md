@@ -1,12 +1,12 @@
 # TokenDock
 
-TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，可以显示：
+TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，用来看几家 AI 编程助手的用量：
 
 - Claude、GPT（Codex）、Gemini（Antigravity）各自的 5 小时额度和周额度；
 - 今天用了多少 token，以及按 API 单价折算的费用；
 - 现在有几个会话在运行。
 
-点开小条是一个用量仪表盘。所有数据都从本机读，程序只在本机运行。
+点开小条是一个用量仪表盘。用量都从你电脑上的日志里读，只存在本机，不会上传。程序联网只做三件事：查 DeepSeek 余额、更新公开的价格表、让本机的 Codex 查重置卡，详见[往哪里联网](#往哪里联网)。
 
 <p>
   <img src="docs/images/dock-hover.png" alt="小条和 Claude 的悬停卡" width="230">
@@ -19,11 +19,12 @@ TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，可以显�
 ## 功能
 
 - **小条**：
-  - 可以竖着贴在屏幕右边，也可以横着贴在顶部；
-  - 有三种摆法可选：一直浮在最上面、占一条停靠位置（别的窗口最大化时会让开）、贴边自动隐藏。
+  - 位置：竖着贴在屏幕右侧，或者横着贴在屏幕顶部；
+  - 显示方式三选一：一直在最上面、占一条屏幕边（别的窗口最大化时会让开）、自动隐藏（平时只露一条细线，鼠标移到屏幕边上时出现）。
 - **额度圈**：
   - 每家一个 Logo，外圈是周额度，内圈是 5 小时额度，下面写剩余的百分比；
-  - DeepSeek 只显示 API 余额。
+  - DeepSeek 只显示 API 余额；
+  - Claude 的额度要靠一个外部脚本写出的数据文件，见[读哪些本机数据](#读哪些本机数据)。没有这些文件时读不到 Claude 的额度，但它的 token、费用和会话照常统计。
 - **今日数字**：今日 token 和费用、运行中的会话数、最近一分钟平均每秒多少 token。
 - **悬停卡**：鼠标移到 Logo 上会弹出，内容有：
   - 额度和重置时间；
@@ -34,27 +35,94 @@ TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，可以显�
   - 总览：总 token、总费用、活跃天数、每天用量热力图、按模型和按工具的占比；
   - 趋势：柱状图或 K 线，时间范围从 7 天到全部。
 - **费用**：
-  - 按 LiteLLM 的公开价格表折算成美元，价格表每天更新一次，单价可以在设置里改；
+  - 按 LiteLLM 的公开价格表折算成美元，价格表每天更新一次；
   - 这是按 API 价格算的，不是订阅的实际花费。
-- **设置**：玻璃透明度、显示哪几家、开机自启。
+- **设置**：位置和显示方式、玻璃透明度、显示哪几家、模型单价、开机自动启动。
 
-## 环境
+## 安装
 
-- **系统**：Windows 11。磨砂玻璃和停靠栏用的是 Windows 的系统接口，只在 Windows 11 上测过。
-- **开发和打包**：需要 Node.js 24 和 npm。`npm run check` 里有两个 Python 3 脚本的自检，所以也要装 Python 3。
+只支持 Windows 11（64 位）。安装包是一个 zip，解压出来就能用，不用管理员权限，也不写注册表（打开「开机自动启动」时除外）。
 
-## 运行
+三种方法任选一种。
 
+### 方法一：交给你的 Agent 安装（最快）
+
+把下面这段话复制给你的 AI 编程助手（比如 Claude Code、Codex 这类能在本机运行命令的 Agent），它会替你装好。
+
+**安装位置**写在第二行，默认是 `%LOCALAPPDATA%\Programs\TokenDock`，也就是你自己用户目录下的程序文件夹。想装到别处，先改掉第二行再发。
+
+```text
+请帮我在这台 Windows 电脑上安装 TokenDock（https://github.com/weit0529/token-dock）。
+安装位置：%LOCALAPPDATA%\Programs\TokenDock
+
+请按下面的步骤直接做。只有校验不一致、或者安装位置有问题时，才停下来问我。
+1. 在系统临时目录（%TEMP%）里新建一个文件夹，把安装包和校验文件下载到那里：
+   https://github.com/weit0529/token-dock/releases/latest/download/TokenDock-win-x64.zip
+   https://github.com/weit0529/token-dock/releases/latest/download/TokenDock-win-x64.zip.sha256
+2. 算出安装包的 SHA256，和校验文件开头的哈希值比较（不分大小写）。不一致就删掉下载的文件，停下来告诉我。
+3. 看 TokenDock.exe 有没有在运行。在运行的话，请我自己退出它（在小条或托盘图标上点右键 →「退出 TokenDock」），等我说退出了再继续；不要强行结束进程。
+4. 把安装包解压到安装位置，解压后 TokenDock.exe 要直接在安装位置里：
+   - 安装位置不存在就新建；
+   - 里面已经有 TokenDock.exe（旧版本），直接覆盖；
+   - 里面有别的文件、却没有 TokenDock.exe，先停下来问我，不要删除或覆盖里面的文件。
+5. 在当前用户的开始菜单文件夹（%APPDATA%\Microsoft\Windows\Start Menu\Programs）里建一个名叫 TokenDock 的快捷方式，指向安装位置里的 TokenDock.exe。
+6. 删掉第 1 步下载的文件。
+7. 启动安装位置里的 TokenDock.exe，不用等它退出。
+8. 告诉我：
+   - 实际装在哪个文件夹，写出完整路径，不要用 %LOCALAPPDATA% 这种写法；
+   - 以后怎么启动：开始菜单里的 TokenDock，或者双击安装文件夹里的 TokenDock.exe；
+   - 以后怎么卸载：开过「开机自动启动」的话先在设置里关掉，退出 TokenDock，删掉安装文件夹和开始菜单里的快捷方式；想连用量记录一起删，再删掉 %USERPROFILE%\.token-dock。
+
+除了临时文件夹、安装位置和开始菜单里的快捷方式，不要改动别的文件。不需要管理员权限，也不要改注册表或者打开开机自动启动。
 ```
-npm install
-npm run dev        # 开发模式
-npm run check      # 类型检查、测试、构建、联网扫描、隐私扫描
-npm run package    # 打包成 release/TokenDock-win32-x64/TokenDock.exe
-```
+
+### 方法二：下载解压直接用
+
+1. 打开 [Releases 页面](https://github.com/weit0529/token-dock/releases/latest)，下载 `TokenDock-win-x64.zip`。想核对文件有没有下坏，再下载 `TokenDock-win-x64.zip.sha256`。
+2. （可选）核对：在下载文件夹里打开 PowerShell，运行 `Get-FileHash .\TokenDock-win-x64.zip -Algorithm SHA256`，看结果和 `.sha256` 文件开头的哈希值是不是一样（不分大小写）。
+3. 如果是升级旧版，先退出正在运行的 TokenDock。然后在 zip 上点右键 →「全部解压缩」，解压到一个固定的文件夹，比如 `D:\Apps\TokenDock`。不要在压缩包里直接双击运行。
+4. 双击解压出来的 `TokenDock.exe`。Windows 提示「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。之后小条会出现在屏幕右侧。
+
+### 方法三：从命令行安装（从源码构建）
+
+适合想自己构建、或者想改代码的人。需要先装 [Git](https://git-scm.com) 和 [Node.js](https://nodejs.org) 24。
+
+1. 打开 PowerShell，切到你想放源码的文件夹，运行下面四行。`npm install` 会下载 Electron，大约 100 MB。
+
+   ```powershell
+   git clone https://github.com/weit0529/token-dock.git
+   cd token-dock
+   npm install
+   npm run package
+   ```
+
+2. 构建好的程序在 `release\TokenDock-win32-x64\` 里。整个文件夹可以留在原地，也可以挪到别处。
+3. 双击里面的 `TokenDock.exe`，小条会出现在屏幕右侧。
+4. 以后重新打包之前，先退出从这个文件夹启动的 TokenDock，不然文件被占用，打包会失败。
+
+### 安装遇到问题
+
+- **校验不一致**：不要解压，也不要运行。重新下载一次再核对；还是不一致，请到仓库的 [Issues](https://github.com/weit0529/token-dock/issues) 反馈。
+- **Windows 提示「Windows 已保护你的电脑」**：`TokenDock.exe` 没有数字签名，第一次运行时 Windows 会拦一下。确认安装包是从本仓库的 Releases 下载、校验也一致以后，点「更多信息」→「仍要运行」。
+- **提示文件被占用、无法覆盖**：旧版 TokenDock 还在运行。在小条上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」，然后再试一次。
+
+## 用起来
+
+- **打开仪表盘**：点小条上的图表按钮，或者在小条、托盘图标上点右键 →「打开仪表盘」。
+- **设置**：单击托盘图标，或者在小条上点右键 →「设置…」。可以改位置和显示方式、透明度、显示哪几家、模型单价，也可以打开「开机自动启动」。
+- **DeepSeek 余额**（可选）：在开始菜单搜索「编辑账户的环境变量」，新建用户变量 `DEEPSEEK_API_KEY`，填上你的 Key，然后点小条上的刷新按钮，不用重启 TokenDock。不用 DeepSeek 的话，可以在设置里不显示它。
+- **退出**：在小条上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」。
+
+## 卸载
+
+1. 如果打开过「开机自动启动」，先到设置里把它关掉。
+2. 退出 TokenDock。
+3. 删掉安装文件夹。用方法一装的，再删掉开始菜单里的 TokenDock 快捷方式。快捷方式在 `%APPDATA%\Microsoft\Windows\Start Menu\Programs` 里；也可以在开始菜单搜索 TokenDock，右键 →「打开文件位置」找到它。
+4. 想连用量记录、设置和日志一起清掉，再删掉 `%USERPROFILE%\.token-dock` 文件夹。
 
 ## 读哪些本机数据
 
-TokenDock 只读下面这些文件，不会改动它们。
+TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你的用户文件夹 `%USERPROFILE%`，比如 `C:\Users\你的用户名`。
 
 | 来源 | 读什么 |
 |---|---|
@@ -64,7 +132,7 @@ TokenDock 只读下面这些文件，不会改动它们。
 | Antigravity 的对话库 `~/.gemini/antigravity/conversations/*.db` | 只取 token 数字和模型名，不读对话内容 |
 | Antigravity 的摘要库 `~/.gemini/antigravity/conversation_summaries.db` | 只读对话 id、标题、状态、上级对话、时间这几列；不读预览、摘要和全文搜索表 |
 | `~/.claude.json` | 只用文本匹配取套餐（`organizationType`）这一个字段 |
-| `~/.quota-widget/claude-*.json` | Claude 的 5 小时和周额度。这些文件是一个 Claude Code 状态栏脚本写的，脚本不在本仓库里；没有这些文件，就读不到 Claude 的额度 |
+| `~/.quota-widget/claude-*.json` | Claude 的 5 小时和周额度。这些文件是一个 Claude Code 状态栏脚本写的，脚本不在本仓库里。没有这些文件只影响 Claude 的额度，不影响它的 token、费用和会话统计 |
 | `~/.gemini/antigravity/daemon` | 本机 Antigravity 服务的端口和访问令牌，只在内存里用，不存、不写日志 |
 
 - Claude Code 和 Codex 的数据目录，分别可以用环境变量 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 改。
@@ -76,7 +144,7 @@ TokenDock 只读下面这些文件，不会改动它们。
 |---|---|
 | `api.deepseek.com` | 查 DeepSeek 余额。Key 读 Windows 环境变量 `DEEPSEEK_API_KEY`，只在内存里用；没设这个变量就不查 |
 | `raw.githubusercontent.com`（LiteLLM 价格表） | 每天下载一次，只下载，不发送任何本机信息 |
-| `127.0.0.1` | 问本机的 Antigravity 服务要 Gemini 的额度和套餐名 |
+| `127.0.0.1`（本机，不出网） | 问本机的 Antigravity 服务要 Gemini 的额度和套餐名 |
 
 - **重置卡**：重置卡张数是 TokenDock 启动本机 Codex 应用自带的 `codex app-server` 问到的。登录和联网都由 Codex 自己做（它会连 OpenAI），TokenDock 不读 Codex 的登录文件。
 - **联网扫描**：除了上面这些，TokenDock 不连任何地方。请求只许发到上表的三个地址；`npm run check` 里的联网扫描，会检查代码和构建出的界面里有没有别的网址。
@@ -86,13 +154,23 @@ TokenDock 只读下面这些文件，不会改动它们。
 - 界面上不显示账号和邮箱。
 - 不读 Claude、Codex 的登录令牌。
 - 会话标题存进库之前会先清洗：去掉邮箱、账号 id、像令牌的长串和用户目录，最多保留 48 个字。
-- 数据存在 `~/.token-dock`：用量库、设置、日志和价格表缓存。可以用环境变量 `TOKENDOCK_DATA_DIR` 换位置。
+- 数据存在 `%USERPROFILE%\.token-dock`：用量库、设置、日志和价格表缓存。可以用环境变量 `TOKENDOCK_DATA_DIR` 换位置。
+
+## 开发
+
+```powershell
+npm run dev        # 开发模式
+npm run check      # 类型检查、测试、构建、联网扫描、隐私扫描（要装 Python 3）
+npm run package    # 打包成 release\TokenDock-win32-x64\TokenDock.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-release-zip.ps1   # 把打包结果做成发布用的 zip 和校验文件
+```
 
 ## 第三方来源
 
 - **各家 Logo**：来自 [Lobe Icons](https://github.com/lobehub/lobe-icons)（MIT），许可文本见 `src/renderer/src/assets/logos/LICENSE.md`。
 - **模型单价**：来自 [LiteLLM](https://github.com/BerriAI/litellm) 的公开价格表（MIT）。仓库里带了一份快照 `src/core/pricing/bundled-prices.json`，联网后每天更新。
 - **界面图标**：[Lucide](https://lucide.dev)（ISC）。
+- **安装包里的 Electron 和 Chromium**：许可文本在安装包里的 `LICENSE` 和 `LICENSES.chromium.html`。
 
 ## 贡献者
 
@@ -105,4 +183,4 @@ TokenDock 只读下面这些文件，不会改动它们。
 
 ## 许可证
 
-[MIT](LICENSE)
+[MIT](LICENSE)。安装包里的许可文本是 `TokenDock-LICENSE.txt`。
