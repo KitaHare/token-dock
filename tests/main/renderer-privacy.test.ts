@@ -1,0 +1,324 @@
+import { EventEmitter } from 'node:events';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { buildSnapshot } from '../../src/main/core-host/snapshot';
+import { DEFAULT_SETTINGS, IPC, type ActiveSession, type DockSnapshot, type InitialState, type ViewName } from '../../src/shared/contracts';
+
+const windows: TestWindow[] = [];
+
+class TestWindow extends EventEmitter {
+  readonly webContents = {
+    mainFrame: { url: '' },
+    setWindowOpenHandler: vi.fn(),
+    on: vi.fn(),
+    send: vi.fn(),
+  };
+
+  readonly loadURL = vi.fn(async (url: string) => {
+    this.webContents.mainFrame.url = url;
+  });
+
+  readonly loadFile = vi.fn(async (path: string, { query }: { query: Record<string, string> }) => {
+    const url = pathToFileURL(path);
+    url.search = new URLSearchParams(query).toString();
+    this.webContents.mainFrame.url = url.href;
+  });
+
+  constructor() {
+    super();
+    windows.push(this);
+  }
+
+  readonly hookWindowMessage = vi.fn();
+  readonly setIgnoreMouseEvents = vi.fn();
+  isDestroyed() { return false; }
+}
+
+const app = Object.assign(new EventEmitter(), {
+  isPackaged: false,
+  requestSingleInstanceLock: () => true,
+  getPath: () => resolve('tests/fixtures/synthetic-home'),
+  getVersion: () => 'synthetic-build',
+  whenReady: async () => {},
+});
+const core = Object.assign(new EventEmitter(), { postMessage: vi.fn() });
+type IpcListener = (event: { sender: TestWindow['webContents']; senderFrame: { url: string } | null }, ...args: unknown[]) => unknown;
+type RequestListener = (details: { url: string }, callback: (response: { cancel: boolean }) => void) => void;
+const handle = vi.fn<(channel: string, listener: IpcListener) => void>();
+const on = vi.fn<(channel: string, listener: IpcListener) => void>();
+const onBeforeRequest = vi.fn<(listener: RequestListener) => void>();
+
+vi.mock('electron', () => {
+  const display = { workArea: { x: 0, y: 0, width: 1600, height: 1000 } };
+  return {
+    app,
+    BrowserWindow: TestWindow,
+    ipcMain: { handle, on },
+    session: { defaultSession: { webRequest: { onBeforeRequest } } },
+    utilityProcess: { fork: () => core },
+    screen: { on: vi.fn(), getPrimaryDisplay: () => display, getDisplayMatching: () => display },
+    powerMonitor: { on: vi.fn() },
+    nativeTheme: { on: vi.fn() },
+    Menu: { buildFromTemplate: vi.fn() },
+    Tray: class { setToolTip = vi.fn(); setContextMenu = vi.fn(); on = vi.fn(); },
+  };
+});
+vi.mock('../../src/main/log', () => ({ initLog: vi.fn(), log: vi.fn() }));
+vi.mock('../../src/main/settings-store', () => ({ SettingsStore: class { get() { return DEFAULT_SETTINGS; } } }));
+vi.mock('../../src/main/tray-icon', () => ({ trayIcon: vi.fn() }));
+vi.mock('../../src/main/win32/registry', () => ({ deepSeekKeyInjectedAtStartup: () => false }));
+vi.mock('../../src/main/win32/ffi', () => ({ win32: vi.fn(), hwndOf: vi.fn() }));
+
+const processEvents = ['exit', 'uncaughtException'] as const;
+const processEmitter: EventEmitter = process;
+const originalListeners = new Map<string, Set<Function>>();
+
+beforeEach(() => {
+  for (const event of processEvents) originalListeners.set(event, new Set(processEmitter.listeners(event)));
+  vi.resetModules();
+  vi.clearAllMocks();
+  vi.useFakeTimers();
+  vi.stubEnv('TOKENDOCK_TEST_HOOK', undefined);
+});
+
+afterEach(() => {
+  for (const event of processEvents) {
+    for (const listener of processEmitter.listeners(event)) {
+      if (!originalListeners.get(event)?.has(listener)) processEmitter.removeListener(event, listener as () => void);
+    }
+  }
+  windows.length = 0;
+  app.removeAllListeners();
+  core.removeAllListeners();
+  delete (globalThis as Record<string, unknown>)['__tokendock'];
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+});
+
+async function startMain(isPackaged: boolean, devUrl?: string): Promise<void> {
+  app.isPackaged = isPackaged;
+  vi.stubEnv('ELECTRON_RENDERER_URL', devUrl);
+  await import('../../src/main/index');
+}
+
+function windowFor(view: ViewName): TestWindow {
+  const win = windows.find((w) => new URL(w.webContents.mainFrame.url).searchParams.get('view') === view);
+  if (!win) throw new Error(`找不到窗口 ${view}`);
+  return win;
+}
+
+function getInitial(win: TestWindow, senderFrame: { url: string } | null = win.webContents.mainFrame): InitialState {
+  const listener = handle.mock.calls.find(([channel]) => channel === IPC.getInitial)![1];
+  return listener({ sender: win.webContents, senderFrame }) as InitialState;
+}
+
+function openFrom(win: TestWindow, channel: typeof IPC.openSettings | typeof IPC.openDashboard): void {
+  const listener = on.mock.calls.find(([name]) => name === channel)![1];
+  listener({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
+}
+
+function requestAllowed(url: string): boolean {
+  const reply = vi.fn<(response: { cancel: boolean }) => void>();
+  onBeforeRequest.mock.calls[0]![0]({ url }, reply);
+  return reply.mock.calls[0]![0].cancel === false;
+}
+
+async function startTestHook() {
+  vi.stubEnv('TOKENDOCK_TEST_HOOK', '1');
+  await startMain(true);
+  return (globalThis as Record<string, unknown>)['__tokendock'] as {
+    setSessionFilter(on: boolean): void;
+    setFixedSnapshot(snapshot: DockSnapshot | null): void;
+  };
+}
+
+function snapshotWithSessions(plan: string | null, remainingPercent: number): DockSnapshot {
+  const now = Date.UTC(2026, 10, 27);
+  const timestamp = new Date(now).toISOString();
+  const session: ActiveSession = {
+    sessionId: 'synthetic-id', title: '合成会话标题', startedAt: timestamp, modelsCount: 1, primaryModel: 'synthetic-model',
+    subagents: 0, lastActiveAt: timestamp, isRunning: true, totalTokens: 10, contextPercent: null,
+  };
+  const snapshot = buildSnapshot({
+    now, settings: DEFAULT_SETTINGS, states: [], metrics: null, backfillPercent: null, geminiSessionsIncluded: true,
+    sessions: {
+      claude: { total: 2, list: [session] },
+      codex: { total: 1, list: [session] },
+      antigravity: { total: 1, list: [session] },
+    },
+  });
+  return {
+    ...snapshot, todayCostUsd: remainingPercent / 100,
+    providers: snapshot.providers.map((provider) => provider.id === 'gemini' ? {
+      ...provider, plan,
+      fiveHour: { remainingPercent, resetsAt: null, isReset: false, isLow: false, seenAt: timestamp },
+      today: { ...provider.today, costUsd: remainingPercent / 100 },
+    } : provider),
+  };
+}
+
+function expectFilteredSnapshot(dock: TestWindow, snapshot: DockSnapshot): void {
+  const filtered = { ...snapshot, providers: snapshot.providers.map((provider) => ({ ...provider, sessions: [] })) };
+  expect(getInitial(dock).snapshot).toEqual(filtered);
+  expect(dock.webContents.send).toHaveBeenCalledWith(IPC.snapshot, filtered);
+}
+
+it('测试接口即时过滤会话，新的套餐、额度和费用仍更新，关闭时恢复会话', async () => {
+  const hook = await startTestHook();
+  const dock = windowFor('dock');
+  const current = snapshotWithSessions(null, 88);
+  core.emit('message', { type: 'snapshot', snapshot: current });
+  expect(getInitial(dock).snapshot).toEqual(current);
+
+  hook.setSessionFilter(true);
+  expectFilteredSnapshot(dock, current);
+
+  const first = snapshotWithSessions(null, 77);
+  core.emit('message', { type: 'snapshot', snapshot: first });
+  expectFilteredSnapshot(dock, first);
+  const latest = snapshotWithSessions('Pro', 66);
+  core.emit('message', { type: 'snapshot', snapshot: latest });
+  expectFilteredSnapshot(dock, latest);
+
+  hook.setSessionFilter(false);
+  expect(getInitial(dock).snapshot).toEqual(latest);
+  expect(getInitial(dock).snapshot?.providers.find((provider) => provider.id === 'gemini')?.sessions[0]?.title).toBe('合成会话标题');
+  expect(dock.webContents.send).toHaveBeenCalledWith(IPC.snapshot, latest);
+});
+
+it('固定快照优先，取消固定后会话过滤继续作用于核心快照', async () => {
+  const hook = await startTestHook();
+  const dock = windowFor('dock');
+  const fixed = snapshotWithSessions('Synthetic Fixed', 100);
+  hook.setFixedSnapshot(fixed);
+  hook.setSessionFilter(true);
+  const latest = snapshotWithSessions('Pro', 66);
+  core.emit('message', { type: 'snapshot', snapshot: latest });
+  expect(getInitial(dock).snapshot).toEqual(fixed);
+
+  hook.setFixedSnapshot(null);
+  expectFilteredSnapshot(dock, latest);
+  const next = snapshotWithSessions('Ultra', 55);
+  core.emit('message', { type: 'snapshot', snapshot: next });
+  expectFilteredSnapshot(dock, next);
+});
+
+const devUrl = 'http://127.0.0.1:5173/';
+
+it('打包版即使配置了开发地址，也只加载包内 index.html', async () => {
+  await startMain(true, devUrl);
+  const dock = windowFor('dock');
+  expect(dock.loadFile).toHaveBeenCalledWith(expect.stringMatching(/[\\/]renderer[\\/]index\.html$/), { query: { view: 'dock' } });
+  expect(dock.loadURL).not.toHaveBeenCalled();
+  expect('__tokendock' in globalThis).toBe(false);
+});
+
+it('打包版请求只放行 file、devtools 和 data，拦截配置及其他端口的开发地址', async () => {
+  await startMain(true, devUrl);
+  for (const url of ['file:///app/index.html', 'devtools://devtools/bundled/inspector.html', 'data:text/plain,synthetic']) {
+    expect(requestAllowed(url), url).toBe(true);
+  }
+  for (const url of [devUrl, 'http://localhost:5173/']) expect(requestAllowed(url), url).toBe(false);
+});
+
+it('开发版加载开发服务，资源请求的协议、主机和端口必须与开发服务一致', async () => {
+  await startMain(false, devUrl);
+  expect(windowFor('dock').loadURL).toHaveBeenCalledWith(devUrl + '?view=dock');
+  expect(requestAllowed(devUrl + 'src/main.tsx')).toBe(true);
+  for (const url of ['http://127.0.0.1:9999/', 'https://127.0.0.1:5173/', 'http://localhost:5173/', 'blob:' + devUrl + 'synthetic']) {
+    expect(requestAllowed(url), url).toBe(false);
+  }
+});
+
+it.each(['https://localhost:5173/', 'http://[::1]:5173/'])('开发版接受本机开发地址 %s 的请求和 IPC', async (url) => {
+  await startMain(false, url);
+  const dock = windowFor('dock');
+  expect(dock.loadURL).toHaveBeenCalledWith(url + '?view=dock');
+  expect(requestAllowed(url)).toBe(true);
+  expect(getInitial(dock)).toMatchObject({ snapshot: null });
+});
+
+it.each(['http://dev.example.test:5173/', 'http://127.0.0.2:5173/', 'ftp://127.0.0.1:5173/'])('开发版拒绝开发地址 %s 并回退到包内页面', async (url) => {
+  await startMain(false, url);
+  const dock = windowFor('dock');
+  const frame = dock.webContents.mainFrame;
+  const renderer = frame.url;
+  expect.soft(dock.loadURL).not.toHaveBeenCalled();
+  expect.soft(dock.loadFile).toHaveBeenCalledWith(expect.stringMatching(/[\\/]renderer[\\/]index\.html$/), { query: { view: 'dock' } });
+  expect.soft(requestAllowed(url)).toBe(false);
+  expect(requestAllowed(renderer)).toBe(true);
+  expect(getInitial(dock)).toMatchObject({ snapshot: null });
+
+  for (const other of [url, new URL('other.html', renderer).href]) {
+    frame.url = other;
+    expect.soft(() => getInitial(dock), other).toThrow('拒绝');
+  }
+});
+
+it('打包版拒绝来自其他页面、子帧或其他窗口的 IPC', async () => {
+  await startMain(true, devUrl);
+  const dock = windowFor('dock');
+  const frame = dock.webContents.mainFrame;
+  const renderer = frame.url;
+  expect(getInitial(dock)).toMatchObject({ snapshot: null });
+  expect(() => getInitial(dock, null)).toThrow('拒绝');
+  expect(() => getInitial(dock, { url: renderer })).toThrow('拒绝');
+  const foreignWindow = new TestWindow();
+  foreignWindow.webContents.mainFrame.url = renderer;
+  expect(() => getInitial(foreignWindow)).toThrow('拒绝');
+  for (const url of [devUrl, new URL('other.html', renderer).href]) {
+    frame.url = url;
+    expect(() => getInitial(dock)).toThrow('拒绝');
+    openFrom(dock, IPC.openSettings);
+    expect(windows).toHaveLength(4);
+  }
+});
+
+it('开发版的 IPC 只接受开发服务的来源', async () => {
+  await startMain(false, devUrl);
+  const dock = windowFor('dock');
+  expect(getInitial(dock)).toMatchObject({ snapshot: null });
+  for (const url of ['http://127.0.0.1:9999/', 'https://127.0.0.1:5173/', 'http://localhost:5173/', 'file:///app/index.html']) {
+    dock.webContents.mainFrame.url = url;
+    expect(() => getInitial(dock)).toThrow('拒绝');
+  }
+});
+
+// 主控读派活单 19 时改：没打包、也没配开发地址时（核对脚本直接跑构建结果），页面从包里的文件加载，要能用；回环 HTTP 照样拒绝
+it('开发版未配置开发地址时只接受包里的页面文件，不接受回环 HTTP 请求', async () => {
+  await startMain(false);
+  expect(requestAllowed(devUrl)).toBe(false);
+  expect(() => getInitial(windowFor('dock'))).not.toThrow();
+});
+
+it('getInitial 只给小条和悬停卡会话明细，其余三个窗口仍能拿到会话计数', async () => {
+  await startMain(true);
+  const dock = windowFor('dock');
+  openFrom(dock, IPC.openSettings);
+  openFrom(dock, IPC.openDashboard);
+  const now = Date.UTC(2026, 10, 27);
+  const timestamp = new Date(now).toISOString();
+  const session: ActiveSession = {
+    sessionId: 'synthetic-id', title: '合成标题', startedAt: timestamp, modelsCount: 1, primaryModel: 'synthetic-model',
+    subagents: 0, lastActiveAt: timestamp, isRunning: true, totalTokens: 10, contextPercent: null,
+  };
+  const snapshot = buildSnapshot({
+    now, settings: DEFAULT_SETTINGS, states: [], metrics: null, backfillPercent: null,
+    sessions: { claude: { total: 2, list: [session] }, codex: { total: 1, list: [session] } },
+  });
+  core.emit('message', { type: 'snapshot', snapshot });
+  for (const view of ['settings', 'dashboard', 'edge'] as const) {
+    const win = windowFor(view);
+    const initial = getInitial(win).snapshot;
+    expect(initial?.providers.map(({ sessions }) => sessions), view).toEqual(snapshot.providers.map(() => []));
+    expect(initial?.providers.map(({ activeSessions }) => activeSessions), view)
+      .toEqual(snapshot.providers.map(({ activeSessions }) => activeSessions));
+    expect(win.webContents.send).not.toHaveBeenCalledWith(IPC.snapshot, expect.anything());
+  }
+  for (const view of ['dock', 'card'] as const) {
+    const win = windowFor(view);
+    expect(getInitial(win).snapshot).toEqual(snapshot);
+    expect(win.webContents.send).toHaveBeenCalledWith(IPC.snapshot, snapshot);
+  }
+});

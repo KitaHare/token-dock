@@ -4,8 +4,9 @@
 // 配合：同时派一次 Gemini（tools/gemini.ps1），并用 evidence/round-06/spike_watch.py 记下用量出现的时间。
 // 只记标题有几个字；派活对话的标题（脚本传进去的，不是用户内容）照记，方便对照。结果写进 evidence/round-06/live.jsonl。
 import { app } from 'electron';
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { cleanAfterExit, cleanStaleRunDirs, makeRunDir } from './lib/script-privacy.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -14,7 +15,11 @@ const appDir = resolve(here, '..');
 const OUT = resolve(appDir, '../evidence/round-06');
 mkdirSync(OUT, { recursive: true });
 const outFile = join(OUT, 'live.jsonl');
-const tmp = mkdtempSync(join(tmpdir(), 'tokendock-live-'));
+// 隐私审计第 10 条、审查第 1 轮第 4 条：临时数据目录里有真实用量的副本。只清建它的进程已经退出的旧目录；
+// 这次的目录等本进程退出、数据核心关库以后再删
+const tmp = makeRunDir('tokendock-live-');
+cleanStaleRunDirs('tokendock-live-', tmp);
+cleanAfterExit(tmp);
 app.setPath('userData', join(tmp, 'userData'));
 process.env.TOKENDOCK_DATA_DIR = join(tmp, 'data');
 process.env.TOKENDOCK_TEST_HOOK = '1';
@@ -88,7 +93,8 @@ app.whenReady().then(async () => {
     const gem = card('gemini');
     const sessions = (gem?.sessions ?? []).map((x) => ({
       id8: x.sessionId.slice(0, 8),
-      title: [...titles.keys()].some((k) => k === x.sessionId) ? x.title : undefined,
+      // 隐私审计第 8 条：不记标题原文，只记派活对话的标题和派活时传进去的是否一致
+      titleMatches: titles.has(x.sessionId) ? x.title === titles.get(x.sessionId) : undefined,
       titleLen: x.title === null ? null : [...x.title].length,
       modelsCount: x.modelsCount, primaryModel: x.primaryModel, subagents: x.subagents,
       totalTokens: x.totalTokens, contextPercent: x.contextPercent, lastActiveAt: x.lastActiveAt,

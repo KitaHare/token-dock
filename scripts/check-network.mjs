@@ -108,6 +108,63 @@ function* rawViolations(source) {
 }
 
 let passed = true;
+
+// 隐私审计第 15 条：页面和样式里引用的外部资源（远程字体、脚本、图片、样式）。扫源码里的 .html、.css，
+// 以及构建出的 out/renderer（npm run check 里这一步排在构建之后）。界面一律只许用包里的资源。
+const remoteRef = /(?:\b(?:src|href|action|poster|srcset)\s*=\s*["']?\s*|url\(\s*["']?\s*|@import\s+(?:url\(\s*)?["']?\s*)(?:https?:|wss?:)?\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/gi;
+// 审查第 1 轮第 7 条：JSX 属性（src="…"、src={'…'}、srcSet）和构建后 JS 里的属性（src:"…"）也查；srcset 逐项查
+// 审查第 2 轮第 6 条：属性名带引号（"src":"…"）也查；TSX 内联样式、构建 JS 里的 url(…) 也查
+const remoteProp = /["']?\b(?:src|href|srcSet|srcset|poster|action)["']?\s*(?:=\s*\{?|:)\s*["'`]\s*(?:https?:|wss?:)?\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/g;
+// 复审派活单 22 改坏的第 4 条：只在样式属性的值里查 url(…)（帮助文字、注释里的示例不算），扫之前先去掉注释
+const remoteCssUrl = /\b(?:background(?:-?image)?|mask(?:-?image)?|border-?image(?:-?source)?|list-?style(?:-?image)?|content|cursor)["']?\s*:\s*["'`]?[^"'`;\n]*?url\(\s*["'`]?\s*(?:https?:|wss?:)?\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/gi;
+const withoutComments = (text) => {
+  const blank = (m) => m.replace(/[^\r\n]/g, ' '); // 等长换成空格，行号不变
+  return text.replace(/\/\*[\s\S]*?\*\//g, blank).replace(/(^|\s)\/\/[^\r\n]*/g, blank).replace(/\{\/\*[\s\S]*?\*\/\}/g, blank);
+};
+const srcsetAttr = /\bsrc[sS]et\s*(?:=\s*\{?|:)\s*["'`]([^"'`]*)["'`]/g;
+const remoteUrl = /^\s*(?:https?:|wss?:)?\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/i;
+function* resourceFiles(dir, exts) {
+  let entries;
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const entry of entries) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) yield* resourceFiles(path, exts);
+    else if (entry.isFile() && exts.test(entry.name)) yield path;
+  }
+}
+function reportAt(file, text, index) {
+  const line = text.slice(0, index).split(/\r\n|[\r\n]/).length;
+  console.error(relative(process.cwd(), file).split(sep).join('/') + ':' + line + ' 引用了外部资源（界面只许用包里的资源）');
+  passed = false;
+}
+const scans = [
+  [sourceRoot, /\.(?:html|css|tsx|jsx)$/i],
+  [resolve(sourceRoot, '..', 'out', 'renderer'), /\.(?:html|css|js)$/i],
+];
+for (const [dir, exts] of scans) {
+  for (const file of resourceFiles(dir, exts)) {
+    const text = readFileSync(file, 'utf8');
+    const seen = new Set();
+    const hit = (index) => { if (!seen.has(index)) { seen.add(index); reportAt(file, text, index); } };
+    if (/\.(?:html|css)$/i.test(file)) for (const m of text.matchAll(remoteRef)) hit(m.index);
+    else for (const m of withoutComments(text).matchAll(remoteCssUrl)) hit(m.index);
+    for (const m of text.matchAll(remoteProp)) hit(m.index);
+    for (const m of text.matchAll(srcsetAttr)) {
+      if (m[1].split(',').some((candidate) => remoteUrl.test(candidate))) hit(m.index);
+    }
+  }
+}
+
+// 用系统浏览器打开外部链接也算联网出口（隐私审计「网络」一行）：整个 src/ 不许出现
+for (const file of sourceFiles(sourceRoot)) {
+  const text = readFileSync(file, 'utf8');
+  for (const m of text.matchAll(/\bopenExternal\b/g)) {
+    const line = text.slice(0, m.index).split(/\r\n|[\r\n]/).length;
+    console.error(relative(process.cwd(), file).split(sep).join('/') + ':' + line + ' 发现 openExternal（会用系统浏览器联网）');
+    passed = false;
+  }
+}
+
 for (const file of sourceFiles(sourceRoot)) {
   const source = readFileSync(file, 'utf8');
   const name = relative(sourceRoot, file).split(sep).join('/');

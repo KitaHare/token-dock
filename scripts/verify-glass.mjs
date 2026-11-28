@@ -3,17 +3,23 @@
 // 防误截：背景窗口置顶、截图只截背景窗口那一块、保存前核对背景像素（对不上说明有别的窗口挡在前面，不保存）。
 // 用单独的数据目录（不碰用户自己的设置）；结果写进 projects/token-dock/evidence/build-1/。
 import { app, BrowserWindow, desktopCapturer, screen } from 'electron';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import koffi from 'koffi';
+import { cleanAfterExit, cleanStaleRunDirs, makeRunDir, scrubHome } from './lib/script-privacy.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appDir = resolve(here, '..');
 const OUT = resolve(appDir, process.env.VERIFY_OUT || '../evidence/build-1');
 mkdirSync(OUT, { recursive: true });
-const tmp = mkdtempSync(join(tmpdir(), 'tokendock-verify-'));
+// 隐私审计第 10 条、审查第 1 轮第 4 条：临时数据目录里有真实用量的副本。只清建它的进程已经退出的旧目录；
+// 这次的目录等本进程退出、数据核心关库以后再删
+const tmp = makeRunDir('tokendock-verify-');
+cleanStaleRunDirs('tokendock-verify-', tmp);
+cleanAfterExit(tmp);
+/** 隐私审计第 13 条、审查第 1 轮第 9 条：写进证据的出错文字把本机用户目录换成 ~ */
+const scrubPath = scrubHome;
 // 背景窗口有一部分被小条盖着时，Chromium 会误判它被挡住、停止往屏幕上画（实测只剩白底），核对时关掉这个判断
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 app.setPath('userData', join(tmp, 'userData'));
@@ -269,7 +275,7 @@ function phase2Snapshot(now) {
 
 // ---------- 主流程 ----------
 app.whenReady().then(() => run().catch((err) => {
-  check('脚本跑完', false, String(err?.stack ?? err).split(String.fromCharCode(10)).slice(0, 4).join(' | '));
+  check('脚本跑完', false, `${err?.name ?? 'Error'}：${scrubPath(err?.message ?? err).split(String.fromCharCode(10))[0]}`);
   finish();
 }));
 
@@ -304,6 +310,9 @@ async function run() {
   }, 30000);
   check('数据核心出了第一份数', Boolean(first), first ? { todayTokens: first.todayTokens, providers: first.providers.map((p) => `${p.id}:${p.status}`) } : null);
   if (!first) return finish();
+  // 隐私审计第 9 条、审查第 2 轮第 5 条：用真实数据截图期间，每份快照都滤掉运行中的会话（会有真实标题），
+  // 套餐、额度照常更新，不再冻结快照。注入固定数据（setFixedSnapshot）的地方照旧用固定数据
+  hook.setSessionFilter(true);
   await sleep(500);
 
   // 1) 窗口正好包住内容：窗口尺寸 = 小条内容尺寸
@@ -403,7 +412,11 @@ async function run() {
     // 和本机验收值比（REQUIREMENTS.md 第 6 节：本机应为 Pro、Google AI Pro），不拿程序自己的数据当预期（第 03 轮审查第 1 轮第 6 条）。
     // 换了机器或套餐时用环境变量改：VERIFY_CLAUDE_PLAN、VERIFY_GEMINI_PLAN
     const want = { claude: process.env.VERIFY_CLAUDE_PLAN ?? 'Pro', gemini: process.env.VERIFY_GEMINI_PLAN ?? 'Google AI Pro' };
-    await waitFor(() => hook.wm.getSnapshot()?.providers.find((p) => p.id === 'gemini')?.plan, 10000);
+    // 复审派活单 22 第 5 条：套餐可能比额度晚到不少；会话过滤一直开着，套餐到了会照常更新，这里两家都等（最多 60 秒）
+    await waitFor(() => {
+      const snap = hook.wm.getSnapshot();
+      return ['claude', 'gemini'].every((id) => !snap?.providers.find((p) => p.id === id) || snap.providers.find((p) => p.id === id).plan);
+    }, 60000);
     const claudePlan = await planOf('claude');
     check(`悬停 Claude，标题行显示「${want.claude}」`, claudePlan === want.claude, { 显示: claudePlan });
     const geminiPlan = await planOf('gemini');

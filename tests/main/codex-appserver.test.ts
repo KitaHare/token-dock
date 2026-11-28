@@ -43,6 +43,53 @@ describe('找 codex.exe', () => {
 });
 
 describe('和 app-server 对话', () => {
+  it('假 app-server 只收到白名单环境和 Windows 空值例外，变量名保留大小写', async () => {
+    const accountNames = ['LOGONSERVER', 'USERDOMAIN', 'USERNAME'];
+    const script = fakeServer('environment', `
+function on(msg) {
+  if (msg.method === 'initialize') out({ id: msg.id, result: {} });
+  if (msg.method === 'account/rateLimits/read') {
+    const names = Object.keys(process.env);
+    const accountLengths = Object.fromEntries(${JSON.stringify(accountNames)}.map((name) => [name, process.env[name]?.length ?? null]));
+    out({ id: msg.id, result: { names, accountLengths } });
+  }
+}`);
+    const pathName = process.platform === 'win32' ? 'PaTh' : 'PATH';
+    const allowed = {
+      [pathName]: dir,
+      SystemRoot: process.env['SystemRoot'] ?? 'C:\\Windows',
+      USERPROFILE: join(dir, 'synthetic-profile'),
+      HTTPS_PROXY: 'http://127.0.0.1:9437',
+      http_proxy: 'http://127.0.0.1:9438',
+    };
+    const blocked = {
+      DEEPSEEK_API_KEY: 'synthetic-key',
+      OPENAI_API_KEY: 'synthetic-key',
+      GITHUB_TOKEN: 'synthetic-token',
+      AWS_SECRET_ACCESS_KEY: 'synthetic-key',
+      MY_SERVICE_PASSWORD: 'synthetic-password',
+      SYNTHETIC_OTHER_SETTING: 'synthetic-setting',
+      NODE_V8_COVERAGE: join(dir, 'synthetic-coverage'),
+    };
+    const parentEnv = process.env;
+    let result: unknown;
+    try {
+      process.env = {
+        ...allowed, ...blocked,
+        LOGONSERVER: 'synthetic-logon', USERDOMAIN: 'synthetic-domain', USERNAME: 'synthetic-user',
+      };
+      result = await readCodexRateLimits(process.execPath, [script], 10_000);
+    } finally {
+      process.env = parentEnv;
+    }
+    expect(result).toEqual({
+      names: expect.arrayContaining(Object.keys(allowed)),
+      accountLengths: Object.fromEntries(accountNames.map((name) => [name, process.platform === 'win32' ? 0 : null])),
+    });
+    const received = new Set((result as { names: string[] }).names);
+    expect(Object.keys(blocked).filter((name) => received.has(name))).toEqual([]);
+  });
+
   it('initialize → initialized → account/rateLimits/read，拿到结果；对方发来的请求一律拒绝', async () => {
     const script = fakeServer('ok', `
 function on(msg) {

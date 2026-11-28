@@ -71,6 +71,25 @@ it('Claude：文件不存在时为空', async () => {
   await expect(readClaudePlan(join(dir.path, '.claude.json'))).resolves.toBeNull();
 });
 
+const planPadding = ' '.repeat(220) + '\n';
+it.each([
+  ['单空格', '', ' '],
+  ['冒号两边各 220 个空格和换行', planPadding, planPadding],
+])('Claude：%s时能读到套餐，正则输入不留存合成配置里的邮箱和账号 id', async (_label, beforeColon, afterColon) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-plan-'));
+  const config = join(dir.path, '.claude.json');
+  const input = JSON.stringify({ oauthAccount: { accountUuid: FAKE_ACCOUNT, organizationType: 'claude_pro', emailAddress: FAKE_EMAIL } })
+    .replace('"organizationType":', `"organizationType"${beforeColon}:${afterColon}`);
+  await writeFile(config, input, 'utf8');
+
+  const plan = await readClaudePlan(config);
+  const lastInput = RegExp.input;
+  expect(plan).toBe('Pro');
+  expect(lastInput === input).toBe(false);
+  expect(lastInput.includes(FAKE_EMAIL)).toBe(false);
+  expect(lastInput.includes(FAKE_ACCOUNT)).toBe(false);
+});
+
 it('Gemini：只取 userStatus.userTier.name；带 @、空的、太长的、不是字符串的都当没读到（R-018、C-007）', () => {
   expect(parseGeminiPlan(userStatus('Google AI Pro'))).toBe('Google AI Pro');
   expect(parseGeminiPlan(userStatus(FAKE_EMAIL))).toBeNull();

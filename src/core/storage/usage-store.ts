@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { sanitizeTitle } from '../ingest/title';
+import { sanitizeStoredTitle, sanitizeTitle } from '../ingest/title';
 import type { BalanceReading, PriceOverride, PriceRates, QuotaProvider, QuotaReading, QuotaStore, ResetCreditsReading, SessionInfo, TokenCounts, Tool, UsageEvent } from '../types';
 
 export interface FileCursor {
@@ -285,7 +285,41 @@ export class UsageStore implements QuotaStore {
         UPDATE sessions SET firstTs = NULL WHERE firstTs < ${minTs} OR firstTs > ${maxTs};
         UPDATE file_cursors SET lastEventTs = NULL WHERE lastEventTs < ${minTs} OR lastEventTs > ${maxTs};
       `);
+      // 已有的第 4 版库也可能存有旧规则没识别的标题。
+      const { secure_delete: secureDelete } = db.prepare('PRAGMA secure_delete').get()!;
+      db.exec('PRAGMA secure_delete = ON');
+      let titlesChanged = false;
+      const updateTitle = db.prepare('UPDATE sessions SET title = ? WHERE tool = ? AND sessionId = ?');
+      const titles = db.prepare('SELECT tool, sessionId, title FROM sessions WHERE title IS NOT NULL').all() as
+        { tool: Tool; sessionId: string; title: string }[];
+      for (const { tool, sessionId, title } of titles) {
+        const clean = sanitizeStoredTitle(title);
+        if (clean !== title) {
+          updateTitle.run(clean, tool, sessionId);
+          titlesChanged = true;
+        }
+      }
+      // 随标题更新提交清理标记，开库中断或清理遇到锁时可以重试。
+      if (titlesChanged) {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS title_cleanup_pending (id INTEGER PRIMARY KEY, generation TEXT NOT NULL) STRICT;
+          INSERT OR REPLACE INTO title_cleanup_pending VALUES (1, hex(randomblob(16)));
+        `);
+      }
+      const cleanupTable = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'title_cleanup_pending'").get();
+      const cleanupGeneration = cleanupTable && db.prepare('SELECT generation FROM title_cleanup_pending WHERE id = 1').get()?.generation;
       db.exec('COMMIT');
+      if (cleanupGeneration) {
+        try {
+          db.exec('VACUUM');
+          if (db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()?.busy === 0) {
+            // 有其他连接在此期间重洗标题时，保留它留下的标记。
+            db.prepare('DELETE FROM title_cleanup_pending WHERE id = 1 AND generation = ?').run(cleanupGeneration);
+            db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+          }
+        } catch { /* VACUUM 或首次截断未完成，留待下次开库重试。 */ }
+      }
+      db.exec(`PRAGMA secure_delete = ${secureDelete}`);
       return new UsageStore(db);
     } catch (error) {
       db.close();

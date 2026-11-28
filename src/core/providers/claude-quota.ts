@@ -83,11 +83,30 @@ export function parseClaudePlan(text: string): string | null {
   return PLAN_NAMES.get(first) ?? first.charAt(0).toUpperCase() + first.slice(1);
 }
 
-/** 读不到文件、没有这个字段都返回 null。整份文本只在这里经过。 */
+/** 读不到文件、没有套餐字段都返回 null。只把这一对键值交给正则。 */
 export async function readClaudePlan(configFile: string): Promise<string | null> {
   try {
     await using file = await open(configFile, 'r');
-    return parseClaudePlan(await file.readFile('utf8'));
+    const text = await file.readFile('utf8');
+    const field = '"organizationType"';
+    const isJsonWhitespace = (char: string | undefined) => char === ' ' || char === '\t' || char === '\r' || char === '\n';
+    for (let start = text.indexOf(field); start !== -1; start = text.indexOf(field, start + field.length)) {
+      let valueStart = start + field.length;
+      while (isJsonWhitespace(text[valueStart])) valueStart++;
+      if (text[valueStart] !== ':') continue;
+      valueStart++;
+      while (isJsonWhitespace(text[valueStart])) valueStart++;
+      if (text[valueStart] !== '"') continue;
+
+      const value = text.slice(valueStart, valueStart + 120);
+      const closing = value.indexOf('"', 1);
+      if (closing === -1) continue;
+      // 复制短字符串，避免 V8 的子串让正则状态继续引用整个配置。
+      const fieldText = Buffer.from(field + ':' + value.slice(0, closing + 1), 'utf8').toString('utf8');
+      const plan = parseClaudePlan(fieldText);
+      if (plan !== null) return plan;
+    }
+    return null;
   } catch {
     return null;
   }
