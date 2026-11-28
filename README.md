@@ -71,13 +71,14 @@ TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，用来看�
    - 先找外装的命令行版 Claude Code：PATH 里的 claude，或者 %USERPROFILE%\.local\bin\claude.exe、%APPDATA%\npm\claude.cmd；
    - 找不到，再找 Claude 桌面版内置的：%APPDATA%\Claude\claude-code\<版本号>\<子文件夹>\claude.exe，取版本号最高的那个；
    - 用找到的那个运行：claude plugin install tokendock-quota --marketplace weit0529/token-dock --scope user
+   - 这条命令要 Claude Code 2.1.292 或更新（先用 claude --version 看一下），太旧就跳过这一步，告诉我先升级；
    - 两个都没有，就跳过这一步，告诉我没找到 Claude Code。
 8. 启动安装位置里的 TokenDock.exe，不用等它退出。
 9. 告诉我：
    - 实际装在哪个文件夹，写出完整路径，不要用 %LOCALAPPDATA% 这种写法；
    - Claude 额度插件装上了没有，用的是哪个 Claude Code；
    - 以后怎么启动：开始菜单里的 TokenDock，或者双击安装文件夹里的 TokenDock.exe；
-   - 以后怎么卸载：开过「开机自动启动」的话先在设置里关掉，退出 TokenDock，删掉安装文件夹和开始菜单里的快捷方式；装过插件的话运行 claude plugin uninstall tokendock-quota；想连用量记录一起删，再删掉 %USERPROFILE%\.token-dock。
+   - 以后怎么卸载：开过「开机自动启动」的话先在设置里关掉，退出 TokenDock，删掉安装文件夹和开始菜单里的快捷方式；装过插件的话，用第 7 步找到的那个 claude 运行 plugin uninstall tokendock-quota；想连用量记录一起删，再删掉 %USERPROFILE%\.token-dock。
 
 除了临时文件夹、安装位置、开始菜单里的快捷方式，以及第 7 步由 Claude Code 自己完成的插件安装，不要改动别的文件。不需要管理员权限，也不要改注册表或者打开开机自动启动。
 ```
@@ -125,7 +126,7 @@ Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带�
 - **它做什么**：Claude Code 每次回复后，插件把 Claude Code 自己收到的额度写到 `%USERPROFILE%\.token-dock\claude-quota\`，TokenDock 再去读；
 - **它不做什么**：不发任何请求，不读对话，也不读登录信息。代码在 [`claude-plugin/`](claude-plugin)；
 - **对哪些 Claude Code 生效**：命令行版和 Claude 桌面版内置的 Claude Code 共用 `~/.claude`，装一次两边都生效；
-- **版本要求**：Claude Code 2.1.275 或更新。
+- **版本要求**：在 TokenDock 里装、在终端运行 `claude plugin install …`，要 Claude Code 2.1.292 或更新；在 Claude Code 会话里输入 `/plugin install …`，要 2.1.275 或更新。版本太旧时 TokenDock 会提示你先升级。
 
 三种装法，任选一种：
 
@@ -139,7 +140,15 @@ Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带�
    也可以直接在终端里运行 `claude plugin install tokendock-quota --marketplace weit0529/token-dock`。
 3. **在 Claude 桌面版里装**：点输入框旁边的 + → Plugins → 添加插件市场，填 `weit0529/token-dock`，再添加 `tokendock-quota`。
 
-装好以后，在新开的 Claude Code 会话里回复一次，TokenDock 就会显示 Claude 的额度。要卸载插件，运行 `claude plugin uninstall tokendock-quota`。
+装好以后，在新开的 Claude Code 会话里回复一次，TokenDock 就会显示 Claude 的额度。
+
+要卸载插件：
+- **装了命令行版**：运行 `claude plugin uninstall tokendock-quota`。
+- **只有 Claude 桌面版**：在输入框旁边点 + → Plugins，在插件管理里删掉 `tokendock-quota`。也可以用桌面版内置的 Claude Code 运行同一条命令，它在 `%APPDATA%\Claude\claude-code\<版本号>\<子文件夹>\claude.exe`：
+
+  ```powershell
+  & "<上面那个 claude.exe 的完整路径>" plugin uninstall tokendock-quota
+  ```
 
 ## 用起来
 
@@ -153,7 +162,7 @@ Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带�
 1. 如果打开过「开机自动启动」，先到设置里把它关掉。
 2. 退出 TokenDock。
 3. 删掉安装文件夹。用方法一装的，再删掉开始菜单里的 TokenDock 快捷方式。快捷方式在 `%APPDATA%\Microsoft\Windows\Start Menu\Programs` 里；也可以在开始菜单搜索 TokenDock，右键 →「打开文件位置」找到它。
-4. 装过 Claude 额度插件的话，运行 `claude plugin uninstall tokendock-quota` 卸载它。
+4. 装过 Claude 额度插件的话，按 [Claude 额度插件](#claude-额度插件) 一节最后的办法卸载它。
 5. 想连用量记录、设置、日志和插件写的额度文件一起清掉，再删掉 `%USERPROFILE%\.token-dock` 文件夹。
 
 ## 读哪些本机数据
