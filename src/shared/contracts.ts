@@ -262,6 +262,25 @@ export type DashboardAction = 'minimize' | 'close';
 export type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 export type SettingsTab = 'general' | 'pricing';
 
+/**
+ * Claude 额度插件（issue #1）。Claude 的 5 小时、周额度要靠 TokenDock 自带的 Claude Code 插件
+ * `tokendock-quota` 写到 ~/.token-dock/claude-quota/；用户自己以前装的旧插件 quota-widget（写 ~/.quota-widget/）也认。
+ * claude：找到的是哪个 Claude Code——外装的命令行版，还是 Claude 桌面版内置的（两者共用 ~/.claude，装一次两边都生效）。
+ */
+export type ClaudeCodeKind = 'external' | 'desktop';
+export type ClaudePluginState =
+  /** 外装的、桌面版内置的 Claude Code 都没找到 */
+  | { state: 'no-claude' }
+  /** tokendock：装了 tokendock-quota；legacy：装了旧的 quota-widget。至少一个为 true */
+  | { state: 'installed'; claude: ClaudeCodeKind; tokendock: boolean; legacy: boolean }
+  | { state: 'not-installed'; claude: ClaudeCodeKind }
+  /** claude plugin list 没跑成；detail 是给用户看的一句话（已去掉用户目录、邮箱、令牌） */
+  | { state: 'unknown'; claude: ClaudeCodeKind; detail: string };
+export type ClaudePluginInstallResult =
+  | { ok: true; claude: ClaudeCodeKind }
+  /** detail 是给用户看的一句话（已去掉用户目录、邮箱、令牌，最多 200 个字） */
+  | { ok: false; reason: 'no-claude' | 'failed' | 'timeout'; detail: string };
+
 /** 预加载脚本暴露给界面的 window.tokendock。 */
 export interface TokenDockApi {
   view: ViewName;
@@ -294,6 +313,10 @@ export interface TokenDockApi {
   onPricingChanged(cb: () => void): () => void;
   /** 设置窗口里要打开哪一页（从仪表盘的「去设置里填单价」来）。 */
   onSettingsTab(cb: (tab: SettingsTab) => void): () => void;
+  /** 只给设置窗口用：查 Claude 额度插件装没装（会运行一次 `claude plugin list`，可能要几秒）。 */
+  getClaudePlugin(): Promise<ClaudePluginState>;
+  /** 只给设置窗口用：用找到的 Claude Code 安装 tokendock-quota（由 Claude Code 自己去 GitHub 下载，可能要一两分钟）。 */
+  installClaudePlugin(): Promise<ClaudePluginInstallResult>;
   hoverEnter(id: ProviderId, rect: AnchorRect): void;
   hoverLeave(): void;
   togglePin(id: ProviderId, rect: AnchorRect): void;
@@ -333,4 +356,6 @@ export const IPC = {
   setPriceOverride: 'pricing:setOverride',
   pricingChanged: 'pricing:changed',
   settingsTab: 'settings:tab',
+  getClaudePlugin: 'claudePlugin:get',
+  installClaudePlugin: 'claudePlugin:install',
 } as const;

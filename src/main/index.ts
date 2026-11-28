@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Menu, Tray, app, ipcMain, session, utilityProcess, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type UtilityProcess } from 'electron';
 import { IPC, PROVIDER_IDS, type AnchorRect, type ModelPriceRow, type ProviderId, type ResizeEdge, type Settings, type TrendsQuery, type ViewName } from '../shared/contracts';
+import { installClaudeQuotaPlugin, readClaudePluginState } from './claude-plugin';
 import type { CorePaths, CoreQuery, CoreQueryResult, FromCore, ToCore } from './core-host/protocol';
 import { initLog, log } from './log';
 import { deepSeekKeyInjectedAtStartup } from './win32/registry';
@@ -25,7 +26,7 @@ const paths: CorePaths = {
   db: join(dataDir, 'tokendock.db'),
   claudeProjects: join(claudeHome, 'projects'),
   codexRoots: [join(codexHome, 'sessions'), join(codexHome, 'archived_sessions')],
-  claudeQuotaDir: join(home, '.quota-widget'),
+  claudeQuotaDirs: [join(home, '.token-dock', 'claude-quota'), join(home, '.quota-widget')],
   // 设了 CLAUDE_CONFIG_DIR 时 Claude Code 把 .claude.json 放在那个目录里，否则在用户目录下
   claudeConfigFile: process.env['CLAUDE_CONFIG_DIR'] ? join(process.env['CLAUDE_CONFIG_DIR'], '.claude.json') : join(home, '.claude.json'),
   antigravityHubDir: join(home, '.gemini', 'antigravity', 'daemon'),
@@ -286,6 +287,14 @@ handle(IPC.getInitial, (e) => ({
 }));
 handle(IPC.refreshNow, () => refreshNow());
 handle(IPC.updateSettings, (_e, patch) => wm.updateSettings(cleanPatch(patch)));
+handle(IPC.getClaudePlugin, (e) => {
+  if (!wm.isSettingsSender(e.sender)) throw new Error('拒绝');
+  return readClaudePluginState();
+});
+handle(IPC.installClaudePlugin, (e) => {
+  if (!wm.isSettingsSender(e.sender)) throw new Error('拒绝');
+  return installClaudeQuotaPlugin();
+});
 on(IPC.previewSettings, (_e, patch) => wm.previewSettings(cleanPatch(patch)));
 on(IPC.reportContentSize, (e, size) => {
   const s = size as { width: unknown; height: unknown; key?: unknown };

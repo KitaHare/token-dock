@@ -20,37 +20,40 @@ function readWindow(value: unknown, mtimeMs: number): TimedWindow | null {
   return { reading: { usedPercent: data.percentUsed, resetsAt: parseTime(data.resetsAt) }, seenAt };
 }
 
-export async function readClaudeQuota(claudeDir: string): Promise<SourceResult<QuotaReading>> {
-  let entries: Dirent[];
-  try {
-    entries = await readdir(claudeDir, { withFileTypes: true });
-  } catch (error) {
-    return failed((error as NodeJS.ErrnoException).code === 'ENOENT' ? 'no-data' : 'bad-format');
-  }
-
-  const files = entries.filter((entry) => entry.isFile() && /^claude-.+\.json$/.test(entry.name));
-  if (files.length === 0) return failed('no-data');
-
+export async function readClaudeQuota(claudeDirs: readonly string[]): Promise<SourceResult<QuotaReading>> {
+  let emptyStatus: 'no-data' | 'bad-format' = 'no-data';
   let fiveHour: TimedWindow | null = null;
   let week: TimedWindow | null = null;
-  for (const { name } of files) {
+  for (const dir of claudeDirs) {
+    let entries: Dirent[];
     try {
-      await using file = await open(join(claudeDir, name), 'r');
-      const data = record(parseJson(await file.readFile('utf8')));
-      const windows = record(data?.windows);
-      if (!windows) continue;
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') emptyStatus = 'bad-format';
+      continue;
+    }
 
-      const { mtimeMs } = await file.stat();
-      const nextFiveHour = readWindow(windows.five_hour, mtimeMs);
-      const nextWeek = readWindow(windows.seven_day, mtimeMs);
-      if (nextFiveHour && (!fiveHour || nextFiveHour.seenAt > fiveHour.seenAt)) fiveHour = nextFiveHour;
-      if (nextWeek && (!week || nextWeek.seenAt > week.seenAt)) week = nextWeek;
-    } catch {
-      // mod 可能正在替换文件，继续找其他会话的读数。
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^claude-.+\.json$/.test(entry.name)) continue;
+      emptyStatus = 'bad-format';
+      try {
+        await using file = await open(join(dir, entry.name), 'r');
+        const data = record(parseJson(await file.readFile('utf8')));
+        const windows = record(data?.windows);
+        if (!windows) continue;
+
+        const { mtimeMs } = await file.stat();
+        const nextFiveHour = readWindow(windows.five_hour, mtimeMs);
+        const nextWeek = readWindow(windows.seven_day, mtimeMs);
+        if (nextFiveHour && (!fiveHour || nextFiveHour.seenAt > fiveHour.seenAt)) fiveHour = nextFiveHour;
+        if (nextWeek && (!week || nextWeek.seenAt > week.seenAt)) week = nextWeek;
+      } catch {
+        // 插件可能正在替换文件，继续找其他会话的读数。
+      }
     }
   }
 
-  if (!fiveHour && !week) return failed('bad-format');
+  if (!fiveHour && !week) return failed(emptyStatus);
   return {
     reading: {
       provider: 'claude',

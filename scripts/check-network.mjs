@@ -15,7 +15,8 @@ const forbidden = [
 const networkModule = /^(['"`])(?:node:)?(?:https?|net)\1$/;
 // 启动别的程序也只许在一处：数据核心里问本机 Codex 要重置卡的那个文件（第 05 轮 PLAN.md 2.2；审查第 1 轮第 17 条）
 const processModule = /^(['"`])(?:node:)?child_process\1$/;
-const PROCESS_ENTRY = 'main/core-host/codex-appserver.ts';
+// 允许启动其他程序的文件：问本机 Codex 要重置卡；用本机 Claude Code 查、装 Claude 额度插件（issue #1，C-011）
+const PROCESS_ENTRIES = new Set(['main/core-host/codex-appserver.ts', 'main/claude-plugin.ts']);
 
 /** 联网白名单入口：只免联网检查；「启动其他程序」的检查照样做（审查第 2 轮第 7 条）。 */
 const isNetworkEntry = (name) => name === 'core/net/guarded-fetch.ts' || name.startsWith('main/net/');
@@ -170,7 +171,7 @@ for (const file of sourceFiles(sourceRoot)) {
   const name = relative(sourceRoot, file).split(sep).join('/');
   const found = new Map();
   const networkEntry = isNetworkEntry(name);
-  for (const v of violations(source, name === PROCESS_ENTRY)) {
+  for (const v of violations(source, PROCESS_ENTRIES.has(name))) {
     if (typeof v !== 'number') found.set(v.index, '发现白名单入口外启动其他程序的代码（child_process）');
     else if (!networkEntry) found.set(v, '发现白名单入口外的联网代码');
   }

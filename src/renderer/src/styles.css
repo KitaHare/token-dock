@@ -200,7 +200,7 @@ body.view-settings { background: var(--surface); }
 .plist li input { accent-color: #8fb3ff; }
 .plist li .icon-btn { width: 28px; height: 28px; }
 .plist li .icon-btn:disabled { opacity: 0.3; cursor: default; background: none; }
-.line { display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-m); }
+.line { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--fs-m); }
 select { font: inherit; font-size: var(--fs-m); color: var(--text); background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 4px 8px; }
 select option { background: var(--surface); }
 .switch { position: relative; width: 36px; height: 20px; border-radius: 10px; background: rgba(255, 255, 255, 0.2); border: 0; cursor: pointer; padding: 0; flex: none; }

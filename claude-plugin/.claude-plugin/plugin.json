@@ -1,0 +1,5 @@
+{
+  "name": "tokendock-quota",
+  "version": "0.1.0",
+  "description": "把 Claude Code 自己收到的 5 小时、周额度存到本机文件，给 TokenDock 显示（Saves Claude Code's own usage-limit readings to a local file for TokenDock）"
+}

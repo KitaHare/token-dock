@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { installClaudeQuotaPlugin, readClaudePluginState } from '../../src/main/claude-plugin';
 import { buildSnapshot } from '../../src/main/core-host/snapshot';
 import { DEFAULT_SETTINGS, IPC, type ActiveSession, type DockSnapshot, type InitialState, type ViewName } from '../../src/shared/contracts';
 
@@ -65,6 +66,10 @@ vi.mock('electron', () => {
   };
 });
 vi.mock('../../src/main/log', () => ({ initLog: vi.fn(), log: vi.fn() }));
+vi.mock('../../src/main/claude-plugin', () => ({
+  readClaudePluginState: vi.fn(async () => ({ state: 'not-installed', claude: 'external' })),
+  installClaudeQuotaPlugin: vi.fn(async () => ({ ok: true, claude: 'external' })),
+}));
 vi.mock('../../src/main/settings-store', () => ({ SettingsStore: class { get() { return DEFAULT_SETTINGS; } } }));
 vi.mock('../../src/main/tray-icon', () => ({ trayIcon: vi.fn() }));
 vi.mock('../../src/main/win32/registry', () => ({ deepSeekKeyInjectedAtStartup: () => false }));
@@ -282,6 +287,29 @@ it('开发版的 IPC 只接受开发服务的来源', async () => {
   for (const url of ['http://127.0.0.1:9999/', 'https://127.0.0.1:5173/', 'http://localhost:5173/', 'file:///app/index.html']) {
     dock.webContents.mainFrame.url = url;
     expect(() => getInitial(dock)).toThrow('拒绝');
+  }
+});
+
+it('Claude 插件状态和安装的 IPC 只接受设置窗口的主帧', async () => {
+  await startMain(true);
+  const dock = windowFor('dock');
+  openFrom(dock, IPC.openSettings);
+  openFrom(dock, IPC.openDashboard);
+  const settings = windowFor('settings');
+  const cases = [
+    [IPC.getClaudePlugin, readClaudePluginState, { state: 'not-installed', claude: 'external' }],
+    [IPC.installClaudePlugin, installClaudeQuotaPlugin, { ok: true, claude: 'external' }],
+  ] as const;
+  for (const [channel, operation, result] of cases) {
+    const listener = handle.mock.calls.find(([name]) => name === channel)![1];
+    const call = (win: TestWindow, senderFrame = win.webContents.mainFrame) => listener({ sender: win.webContents, senderFrame });
+    for (const view of ['dock', 'card', 'edge', 'dashboard'] as const) {
+      expect(() => call(windowFor(view)), view).toThrow('拒绝');
+    }
+    expect(() => call(settings, { url: settings.webContents.mainFrame.url })).toThrow('拒绝');
+    expect(operation).not.toHaveBeenCalled();
+    await expect(call(settings)).resolves.toEqual(result);
+    expect(operation).toHaveBeenCalledTimes(1);
   }
 });
 

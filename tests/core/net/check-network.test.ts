@@ -125,10 +125,11 @@ it('.tsx：只在注释里提到 fetch( 不算违规', async () => {
   expect(result.status).toBe(0);
 });
 
-it('启动其他程序（child_process）只许在问 Codex 要重置卡的那个文件里（第 05 轮；审查第 1 轮第 17 条）', async () => {
+it('启动其他程序（child_process）只许在问 Codex 要重置卡、装 Claude 额度插件的两个文件里（第 05 轮；审查第 1 轮第 17 条；issue #1）', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-network-'));
   await mkdir(join(dir.path, 'main', 'core-host'), { recursive: true });
   await writeFile(join(dir.path, 'main', 'core-host', 'codex-appserver.ts'), "import { spawn } from 'node:child_process';\n");
+  await writeFile(join(dir.path, 'main', 'claude-plugin.ts'), "import { spawn } from 'node:child_process';\n");
   await writeFile(join(dir.path, 'other.ts'), ["import { exec } from 'child_process';", "const cp = require('node:child_process');"].join('\n'));
 
   const result = await scan(dir.path);
@@ -136,6 +137,7 @@ it('启动其他程序（child_process）只许在问 Codex 要重置卡的那�
   expect(result.stderr).toMatch(/other\.ts:1 .*child_process/);
   expect(result.stderr).toMatch(/other\.ts:2 .*child_process/);
   expect(result.stderr).not.toContain('codex-appserver');
+  expect(result.stderr).not.toContain('claude-plugin');
 });
 
 it('联网入口文件只免联网检查，在里面启动其他程序照样报出来（审查第 2 轮第 7 条）', async () => {
