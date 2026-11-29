@@ -53,8 +53,6 @@ jobs:
 
   macos:
     name: macOS
-    # main 还不支持 macOS，推 main 时跳过；PR 和手动触发照样严格跑。main 支持 macOS 以后删掉下面这一行
-    if: ${{ github.event_name != 'push' }}
     runs-on: macos-15
     timeout-minutes: 20
     permissions:
