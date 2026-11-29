@@ -41,7 +41,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 
 ## 安装
 
-支持 Windows 11（64 位）和 macOS（目前 macOS 请用下面的「方法三：从源码构建」）。macOS 版由 [KitaHare](https://github.com/KitaHare) 维护和实测，[weit0529](https://github.com/weit0529) 没有在 macOS 上实测。Windows 安装包是一个 zip，解压出来就能用，不用管理员权限，也不写注册表（打开「开机自动启动」时除外）。
+支持 Windows 11（64 位）和 macOS（Apple Silicon 提供预编译整合包；Intel Mac 请用下面的「方法三：从源码构建」）。macOS 版由 [KitaHare](https://github.com/KitaHare) 维护和实测，[weit0529](https://github.com/weit0529) 没有在 macOS 上实测。安装包都是 zip，解压出来就能用，不用管理员权限，也不写注册表（打开「开机自动启动」时除外）。
 
 三种方法任选一种。
 
@@ -91,10 +91,18 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 
 ### 方法二：下载解压直接用
 
-1. 打开 [Releases 页面](https://github.com/weit0529/token-dock/releases/latest)，下载 `TokenDock-win-x64.zip`。想核对文件有没有下坏，再下载 `TokenDock-win-x64.zip.sha256`。
-2. （可选）核对：在下载文件夹里打开 PowerShell，运行 `Get-FileHash .\TokenDock-win-x64.zip -Algorithm SHA256`，看结果和 `.sha256` 文件开头的哈希值是不是一样（不分大小写）。
-3. 如果是升级旧版，先退出正在运行的 TokenDock。然后在 zip 上点右键 →「全部解压缩」，解压到一个固定的文件夹，比如 `D:\Apps\TokenDock`。不要在压缩包里直接双击运行。
-4. 双击解压出来的 `TokenDock.exe`。Windows 提示「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。之后小条会出现在屏幕右侧。
+1. 打开 [Releases 页面](https://github.com/weit0529/token-dock/releases/latest)，按系统下载整合包（想核对文件有没有下坏，再下载对应的 `.sha256`）：
+   - **Windows 11（64 位）**：`TokenDock-win-x64.zip`（和 `TokenDock-win-x64.zip.sha256`）
+   - **macOS（Apple Silicon）**：`TokenDock-mac-arm64.zip`（和 `TokenDock-mac-arm64.zip.sha256`）
+2. （可选）核对：
+   - **Windows**：在下载文件夹里打开 PowerShell，运行 `Get-FileHash .\TokenDock-win-x64.zip -Algorithm SHA256`，看结果和 `.sha256` 文件开头的哈希值是不是一样（不分大小写）。
+   - **macOS**：在下载文件夹里打开终端，运行 `shasum -a 256 -c TokenDock-mac-arm64.zip.sha256`，看到 `OK` 即一致。
+3. 如果是升级旧版，先退出正在运行的 TokenDock：
+   - **Windows**：在 zip 上点右键 →「全部解压缩」，解压到一个固定的文件夹，比如 `D:\Apps\TokenDock`。不要在压缩包里直接双击运行。
+   - **macOS**：双击解压得到 `TokenDock.app`，拖进 `/Applications`。
+4. 启动程序：
+   - **Windows**：双击解压出来的 `TokenDock.exe`。Windows 提示「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。之后小条会出现在屏幕右侧。
+   - **macOS**：首次运行前因未做 Apple 公证，在终端运行一次 `xattr -dr com.apple.quarantine /Applications/TokenDock.app`，再打开 `TokenDock.app`。之后小条会出现在屏幕右侧。
 5. 用 Claude Code 的话，再装上 [Claude 额度插件](#claude-额度插件)：单击托盘图标打开设置（macOS 从菜单栏图标的菜单里选「设置…」），在「Claude 额度插件」那一行点「安装」。
 
 ### 方法三：从命令行安装（从源码构建）
@@ -119,6 +127,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 
 - **校验不一致**：不要解压，也不要运行。重新下载一次再核对；还是不一致，请到仓库的 [Issues](https://github.com/weit0529/token-dock/issues) 反馈。
 - **Windows 提示「Windows 已保护你的电脑」**：`TokenDock.exe` 没有数字签名，第一次运行时 Windows 会拦一下。确认安装包是从本仓库的 Releases 下载、校验也一致以后，点「更多信息」→「仍要运行」。
+- **macOS 提示「已损坏，无法打开」或「无法验证开发者」**：`TokenDock.app` 未做 Apple 签名公证，浏览器下载的 zip 会被系统加上隔离属性。核对 SHA256 一致后，在终端运行 `xattr -dr com.apple.quarantine /Applications/TokenDock.app` 即可打开。
 - **提示文件被占用、无法覆盖**：旧版 TokenDock 还在运行。在小条上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」，然后再试一次。
 - **Claude 的额度一直不显示**：
   1. 先到设置里看「Claude 额度插件」装上没有；
@@ -221,7 +230,8 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 npm run dev        # 开发模式
 npm run check      # 类型检查、测试、构建、联网扫描、隐私扫描（要装 Python 3）
 npm run package    # 打包成 release/TokenDock-win32-x64/TokenDock.exe（Windows）或 release/TokenDock-darwin-<arch>/TokenDock.app（macOS）
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-release-zip.ps1   # 把打包结果做成发布用的 zip 和校验文件
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-release-zip.ps1   # Windows：做成发布用的 zip 和校验文件
+bash scripts/make-release-zip-mac.sh                                               # macOS：做成发布用的 zip 和校验文件
 claude plugin validate .           # 检查 Claude 额度插件和插件市场文件
 claude plugin test claude-plugin   # 跑 Claude 额度插件自己的测试
 ```

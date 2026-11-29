@@ -1,0 +1,132 @@
+# 发布草稿：推送 v* 标签或维护者手动触发时，在干净的 Windows 和 macOS 上各自运行检查、打包并生成 .zip + .sha256，
+# 上传到同一个 Draft Release，确认无误、补好说明后由维护者手动点 Publish。
+# 绝不在 pull_request 上运行；沿用 checks.yml 相同的 GitHub 官方动作与完整提交号固定。
+name: 发布整合包
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的标签名（例如 v0.2.0，需与 package.json 的 version 一致）'
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  windows:
+    name: Windows 整合包
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.value }}
+    steps:
+      - name: 取代码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 装 Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: 装 Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: 核对标签和版本号
+        id: tag
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          TAG="$REF_NAME"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            TAG="$INPUT_TAG"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "标签格式不对：$TAG" >&2
+            exit 1
+          fi
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if [[ "$TAG" != "v$PKG_VER" ]]; then
+            echo "标签 $TAG 和 package.json 的 version ($PKG_VER) 不一致" >&2
+            exit 1
+          fi
+          echo "value=$TAG" >> "$GITHUB_OUTPUT"
+      - name: 装依赖
+        run: npm ci
+      - name: 检查
+        run: npm run check
+      - name: 打包和做整合包
+        shell: pwsh
+        run: |
+          npm run package
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-release-zip.ps1
+      - name: 创建或更新 Release 草稿并上传 Windows 包
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.value }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" --draft --target "$SHA" --title "$TAG" --generate-notes
+          fi
+          gh release upload "$TAG" --repo "$REPO" \
+            release/TokenDock-win-x64.zip \
+            release/TokenDock-win-x64.zip.sha256 \
+            --clobber
+
+  macos:
+    name: macOS 整合包（Apple Silicon）
+    needs: windows
+    runs-on: macos-15
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - name: 取代码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 装 Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: 装 Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: 装依赖
+        run: npm ci
+      - name: 检查
+        run: npm run check
+      - name: 打包和做整合包
+        shell: bash
+        run: |
+          npm run package
+          bash scripts/make-release-zip-mac.sh
+      - name: 上传 macOS 包到同一个 Release 草稿
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.windows.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" --repo "$REPO" \
+            release/TokenDock-mac-arm64.zip \
+            release/TokenDock-mac-arm64.zip.sha256 \
+            --clobber
