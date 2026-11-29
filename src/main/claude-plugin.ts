@@ -29,41 +29,65 @@ function fileMtime(path: string): number | null {
   }
 }
 
-function directories(root: string): string[] {
+const DESKTOP_PACKAGE_NAMES = ['Claude_pzs8sxrjxfjjc', 'AnthropicPBC.Claude_fnn82j28hfe8t'];
+
+function desktopClaudeRoots(appData: string | undefined, localAppData: string | undefined): string[] {
+  const roots: string[] = [];
+  if (localAppData) {
+    for (const name of DESKTOP_PACKAGE_NAMES) {
+      roots.push(resolve(localAppData, 'Claude-Data', name.toLowerCase(), 'claude-code'));
+    }
+    roots.push(resolve(localAppData, 'Claude-Data', 'claude-code'));
+  }
+  if (appData) roots.push(resolve(appData, 'Claude', 'claude-code'));
+  if (localAppData) {
+    for (const name of DESKTOP_PACKAGE_NAMES) {
+      roots.push(resolve(localAppData, 'Packages', name, 'LocalCache', 'Roaming', 'Claude', 'claude-code'));
+    }
+  }
+  return roots;
+}
+
+function directories(root: string): string[] | null {
   try {
     return readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map(({ name }) => name);
   } catch {
-    return [];
+    return null;
   }
 }
 
-function findDesktopClaude(root: string): FoundClaudeCode | null {
-  const versions = directories(root)
+function findDesktopClaude(roots: string[]): FoundClaudeCode | null {
+  const compareVersions = new Intl.Collator('en', { numeric: true }).compare;
+  const versions = roots.flatMap((root) => (directories(root) ?? [])
     .filter((name) => /^\d+\.\d+\.\d+$/.test(name))
-    .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
-  for (const version of versions) {
-    const base = join(root, version);
-    const bins = [base, ...directories(base).map((name) => join(base, name))];
-    let newest: { path: string; mtime: number } | null = null;
+    .map((version) => ({ version, base: join(root, version) })));
+  // 稳定排序让同版本保留根目录顺序，修改时间也相同时就保留先找到的程序。
+  versions.sort((a, b) => compareVersions(b.version, a.version));
+
+  let newest: { path: string; mtime: number; version: string } | null = null;
+  for (const { version, base } of versions) {
+    if (newest && compareVersions(version, newest.version) !== 0) break;
+    const subdirs = directories(base);
+    if (subdirs === null) continue;
+    const bins = [base, ...subdirs.map((name) => join(base, name))];
     for (const dir of bins) {
       const path = join(dir, 'claude.exe');
       const mtime = fileMtime(path);
-      if (mtime !== null && (!newest || mtime > newest.mtime)) newest = { path, mtime };
+      if (mtime !== null && (!newest || mtime > newest.mtime)) newest = { path, mtime, version };
     }
-    if (newest) return { path: newest.path, kind: 'desktop' };
   }
-  return null;
+  return newest ? { path: newest.path, kind: 'desktop' } : null;
 }
 
 function isBatchFile(path: string): boolean {
   return extname(path).toLowerCase() === '.cmd';
 }
 
-/** 先查 PATH、官方安装和 npm 的目录，最后找桌面版内置的 Claude Code。 */
+/** 先查 PATH、官方安装和 npm 的目录。桌面版迁移后旧位置可能残留旧版本，需合并所有位置比较版本。 */
 export function findClaudeCode(env: NodeJS.ProcessEnv = process.env): FoundClaudeCode | null {
   const home = env['USERPROFILE'];
   const appData = env['APPDATA'];
-  const desktopRoot = appData ? resolve(appData, 'Claude', 'claude-code') : null;
+  const desktopRoots = desktopClaudeRoots(appData, env['LOCALAPPDATA']);
   const candidates = (env['PATH'] ?? env['Path'] ?? '').split(delimiter).flatMap((entry) => {
     const dir = entry.trim().replace(/^"(.*)"$/, '$1');
     return dir ? [resolve(dir, 'claude.exe'), resolve(dir, 'claude.cmd')] : [];
@@ -74,11 +98,13 @@ export function findClaudeCode(env: NodeJS.ProcessEnv = process.env): FoundClaud
   for (const path of candidates) {
     if (isBatchFile(path) && UNSAFE_CMD_PATH.test(path)) continue;
     if (fileMtime(path) === null) continue;
-    const location = desktopRoot ? relative(desktopRoot, path) : null;
-    const inDesktop = location !== null && location !== '..' && !location.startsWith(`..${sep}`) && !isAbsolute(location);
+    const inDesktop = desktopRoots.some((root) => {
+      const location = relative(root, path);
+      return location !== '..' && !location.startsWith(`..${sep}`) && !isAbsolute(location);
+    });
     return { path, kind: inDesktop ? 'desktop' : 'external' };
   }
-  return desktopRoot ? findDesktopClaude(desktopRoot) : null;
+  return findDesktopClaude(desktopRoots);
 }
 
 const CLAUDE_ENV_NAMES = new Set([

@@ -1,5 +1,5 @@
 import { ChildProcess, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { delimiter, dirname, join, win32 } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -11,6 +11,10 @@ vi.mock('../../src/main/log', () => ({ log: vi.fn() }));
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return { ...actual, spawn: vi.fn(actual.spawn) };
+});
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, readdirSync: vi.fn(actual.readdirSync) };
 });
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
@@ -67,6 +71,7 @@ beforeEach(() => {
     HOME: home,
     USERPROFILE: profile,
     APPDATA: join(dir, 'synthetic-appdata'),
+    LOCALAPPDATA: join(dir, 'synthetic-localappdata'),
     CLAUDE_CONFIG_DIR: join(dir, 'synthetic-config'),
   };
 });
@@ -150,6 +155,19 @@ function spawnedArgs(): (readonly string[] | undefined)[] {
 }
 
 describe('找 Claude Code', () => {
+  const desktopRoots = [
+    ['synthetic-localappdata', 'Claude-Data', 'claude_pzs8sxrjxfjjc', 'claude-code'],
+    ['synthetic-localappdata', 'Claude-Data', 'anthropicpbc.claude_fnn82j28hfe8t', 'claude-code'],
+    ['synthetic-localappdata', 'Claude-Data', 'claude-code'],
+    ['synthetic-appdata', 'Claude', 'claude-code'],
+    ['synthetic-localappdata', 'Packages', 'Claude_pzs8sxrjxfjjc', 'LocalCache', 'Roaming', 'Claude', 'claude-code'],
+    ['synthetic-localappdata', 'Packages', 'AnthropicPBC.Claude_fnn82j28hfe8t', 'LocalCache', 'Roaming', 'Claude', 'claude-code'],
+  ] as const;
+  const packageRoot = desktopRoots[0];
+  const legacyRoot = desktopRoots[3];
+  const desktopLocations = desktopRoots.map((root) => ({ location: root.slice(1).join('/'), root }));
+  const readDirectory = vi.mocked(readdirSync);
+
   it('按 PATH 目录顺序找，每个目录里先 exe 后 cmd，跳过同名目录', () => {
     const first = join(dir, 'first bin');
     const second = join(dir, 'second');
@@ -204,6 +222,112 @@ describe('找 Claude Code', () => {
     expect(findClaudeCode({
       PATH: dirname(path), APPDATA: join(dir, 'appdata'), USERPROFILE: join(dir, 'profile'),
     })).toEqual({ path, kind: 'desktop' });
+  });
+
+  it.each(desktopLocations)('只有 $location 有程序时找到桌面版', ({ root }) => {
+    const path = touch(...root, '2.1.330', 'bin', 'claude.exe');
+    expect(findClaudeCode()).toEqual({ path, kind: 'desktop' });
+  });
+
+  it.each([undefined, ''])('APPDATA 为 %j 时仍查 LOCALAPPDATA', (appData) => {
+    const path = touch(...packageRoot, '2.1.330', 'claude.exe');
+    expect(findClaudeCode({ APPDATA: appData, LOCALAPPDATA: process.env['LOCALAPPDATA'] })).toEqual({ path, kind: 'desktop' });
+  });
+
+  it('旧位置残留低版本时按数字选新位置的高版本', () => {
+    const oldVersion = touch(...legacyRoot, '2.1.99', 'claude.exe');
+    const newVersion = touch(...packageRoot, '2.1.330', 'bin', 'claude.exe');
+    utimesSync(oldVersion, 2_000, 2_000);
+    utimesSync(newVersion, 1_000, 1_000);
+    expect(findClaudeCode()).toEqual({ path: newVersion, kind: 'desktop' });
+  });
+
+  it('旧位置版本更高时，比较两处后选旧位置', () => {
+    touch(...packageRoot, '2.1.99', 'claude.exe');
+    const oldLocation = touch(...legacyRoot, '2.1.330', 'bin', 'claude.exe');
+    expect(findClaudeCode()).toEqual({ path: oldLocation, kind: 'desktop' });
+    expect(readDirectory).toHaveBeenCalledWith(join(dir, ...packageRoot), { withFileTypes: true });
+  });
+
+  it('跨目录同一版本选修改时间最新的程序', () => {
+    const older = touch(...legacyRoot, '2.1.330', 'claude.exe');
+    const newest = touch(...desktopRoots[4], '2.1.330', 'bin', 'claude.exe');
+    utimesSync(older, 1_000, 1_000);
+    utimesSync(newest, 2_000, 2_000);
+    expect(findClaudeCode()).toEqual({ path: newest, kind: 'desktop' });
+  });
+
+  it('版本和修改时间都相同时选排在前面的根目录', () => {
+    const legacy = touch(...legacyRoot, '2.1.330', 'bin', 'claude.exe');
+    const first = touch(...packageRoot, '2.1.330', 'claude.exe');
+    utimesSync(legacy, 1_000, 1_000);
+    utimesSync(first, 1_000, 1_000);
+    expect(findClaudeCode()).toEqual({ path: first, kind: 'desktop' });
+  });
+
+  it('最高版本缺少 claude.exe 时退到另一处的下一个版本', () => {
+    touch(...legacyRoot, '2.1.331', 'bin', 'unrelated.exe');
+    const fallback = touch(...packageRoot, '2.1.330', 'claude.exe');
+    expect(findClaudeCode()).toEqual({ path: fallback, kind: 'desktop' });
+  });
+
+  it('有根目录或版本目录读不了时继续查找', async () => {
+    touch(...packageRoot, '9.9.9', 'claude.exe');
+    const unreadableRoot = join(dir, ...packageRoot);
+    const unreadableVersion = dirname(touch(...desktopRoots[1], '9.9.8', 'claude.exe'));
+    const fallback = touch(...desktopRoots[2], '2.1.330', 'claude.exe');
+    const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+    readDirectory.mockImplementation((path, options) => {
+      if (path === unreadableRoot || path === unreadableVersion) throw new Error('synthetic EACCES');
+      return actual.readdirSync(path, options);
+    });
+    try {
+      expect(findClaudeCode()).toEqual({ path: fallback, kind: 'desktop' });
+    } finally {
+      readDirectory.mockReset();
+    }
+  });
+
+  it.each([
+    { location: 'PATH', parts: ['claude.exe'] },
+    { location: '.local/bin', parts: ['synthetic-profile', '.local', 'bin', 'claude.exe'] },
+    { location: 'npm', parts: ['synthetic-appdata', 'npm', 'claude.cmd'] },
+  ])('$location 找到外装程序后跳过桌面版扫描', ({ parts }) => {
+    touch(...packageRoot, '2.1.330', 'bin', 'claude.exe');
+    const path = touch(...parts);
+    expect(findClaudeCode()).toEqual({ path, kind: 'external' });
+    expect(readDirectory).not.toHaveBeenCalled();
+  });
+
+  it.each(desktopLocations)('PATH 指到 $location 下的程序时识别为桌面版', ({ root }) => {
+    const path = touch(...root, '2.1.330', 'bin', 'claude.exe');
+    expect(findClaudeCode({ ...process.env, PATH: dirname(path) })).toEqual({ path, kind: 'desktop' });
+  });
+
+  it('PATH 指到名单外的 Claude-Data 子目录时识别为外装', () => {
+    const path = touch('synthetic-localappdata', 'Claude-Data', 'other', 'claude-code', '2.1.330', 'bin', 'claude.exe');
+    expect(findClaudeCode({ ...process.env, PATH: dirname(path) })).toEqual({ path, kind: 'external' });
+  });
+
+  it('桌面版扫描忽略名单外的包名目录', () => {
+    touch('synthetic-localappdata', 'Claude-Data', 'claude_zzz', 'claude-code', '9.9.9', 'claude.exe');
+    touch('synthetic-localappdata', 'Packages', 'Claude_zzz', 'LocalCache', 'Roaming', 'Claude', 'claude-code', '9.9.9', 'claude.exe');
+    expect(findClaudeCode()).toBeNull();
+  });
+
+  it('六处都有程序时只列 claude-code 根目录和版本目录', () => {
+    const version = '2.1.330';
+    for (const root of desktopRoots) {
+      touch(...root, version, 'bin', 'claude.exe');
+      mkdirSync(join(dir, ...root.slice(0, -1), 'other'), { recursive: true });
+    }
+    mkdirSync(join(dir, 'synthetic-localappdata', 'Packages', 'Claude_zzz'), { recursive: true });
+    readDirectory.mockClear();
+
+    expect(findClaudeCode()).not.toBeNull();
+    const listed = new Set(readDirectory.mock.calls.map(([path]) => path));
+    const allowed = new Set(desktopRoots.flatMap((root) => [join(dir, ...root), join(dir, ...root, version)]));
+    expect(listed).toEqual(allowed);
   });
 
   it('所有位置都没有可用文件时找不到 Claude Code', () => {
