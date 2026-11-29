@@ -12,8 +12,9 @@ on:
 
 permissions: {}
 
+# 同一个 PR 有新提交时取消旧的；推 main 和手动触发各算一组，不会互相取消
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
