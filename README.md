@@ -41,9 +41,9 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 
 ## 安装
 
-支持 Windows 11（64 位）和 macOS（目前 macOS 请用下面的「方法三：从源码构建」）。macOS 版由 [KitaHare](https://github.com/KitaHare) 维护和实测，[weit0529](https://github.com/weit0529) 没有在 macOS 上实测。Windows 安装包是一个 zip，解压出来就能用，不用管理员权限，也不写注册表（打开「开机自动启动」时除外）。
+支持 Windows 11（64 位）和 macOS（Apple 芯片；Intel 芯片的 Mac 请用「方法三：从源码构建」，没有实测过）。macOS 版由 [KitaHare](https://github.com/KitaHare) 维护和实测，[weit0529](https://github.com/weit0529) 没有在 macOS 上实测。Windows 安装包是一个 zip，解压出来就能用，不用管理员权限，也不写注册表（打开「开机自动启动」时除外）。
 
-三种方法任选一种。
+Windows 三种方法任选一种；macOS 用方法二或方法三。
 
 ### 方法一：交给你的 Agent 安装（最快）
 
@@ -91,11 +91,20 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 
 ### 方法二：下载解压直接用
 
+**Windows**：
+
 1. 打开 [Releases 页面](https://github.com/weit0529/token-dock/releases/latest)，下载 `TokenDock-win-x64.zip`。想核对文件有没有下坏，再下载 `TokenDock-win-x64.zip.sha256`。
 2. （可选）核对：在下载文件夹里打开 PowerShell，运行 `Get-FileHash .\TokenDock-win-x64.zip -Algorithm SHA256`，看结果和 `.sha256` 文件开头的哈希值是不是一样（不分大小写）。
 3. 如果是升级旧版，先退出正在运行的 TokenDock。然后在 zip 上点右键 →「全部解压缩」，解压到一个固定的文件夹，比如 `D:\Apps\TokenDock`。不要在压缩包里直接双击运行。
 4. 双击解压出来的 `TokenDock.exe`。Windows 提示「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。之后小条会出现在屏幕右侧。
 5. 用 Claude Code 的话，再装上 [Claude 额度插件](#claude-额度插件)：单击托盘图标打开设置（macOS 从菜单栏图标的菜单里选「设置…」），在「Claude 额度插件」那一行点「安装」。
+
+**macOS（Apple 芯片）**：安装包没有 Apple 签名和公证，第一次打开会被系统拦住，要在终端放行一次。下面的步骤由 KitaHare 提供，还没有从下载后完整实测过。
+
+1. 从 [Releases 页面](https://github.com/weit0529/token-dock/releases/latest)下载 `TokenDock-mac-arm64.zip` 和 `TokenDock-mac-arm64.zip.sha256`，放在同一个文件夹。
+2. 在那个文件夹里打开终端，核对文件：`shasum -a 256 -c TokenDock-mac-arm64.zip.sha256`，显示 `OK` 再继续。
+3. 如果是升级旧版，先退出正在运行的 TokenDock。解压，把 `TokenDock.app` 拖进「应用程序」（`/Applications`）。
+4. 在终端运行一次 `xattr -dr com.apple.quarantine /Applications/TokenDock.app`，再打开 TokenDock。这条命令只对 TokenDock 去掉系统的下载隔离标记。
 
 ### 方法三：从命令行安装（从源码构建）
 
@@ -170,9 +179,9 @@ Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带�
 
 1. 如果打开过「开机自动启动」，先到设置里把它关掉。
 2. 退出 TokenDock。
-3. 删掉安装文件夹。用方法一装的，再删掉开始菜单里的 TokenDock 快捷方式。快捷方式在 `%APPDATA%\Microsoft\Windows\Start Menu\Programs` 里；也可以在开始菜单搜索 TokenDock，右键 →「打开文件位置」找到它。
+3. 删掉安装文件夹（macOS 是 `/Applications/TokenDock.app`）。用方法一装的，再删掉开始菜单里的 TokenDock 快捷方式。快捷方式在 `%APPDATA%\Microsoft\Windows\Start Menu\Programs` 里；也可以在开始菜单搜索 TokenDock，右键 →「打开文件位置」找到它。
 4. 装过 Claude 额度插件的话，按 [Claude 额度插件](#claude-额度插件) 一节最后的办法卸载它。
-5. 想连用量记录、设置、日志和插件写的额度文件一起清掉，再删掉 `%USERPROFILE%\.token-dock` 文件夹。
+5. 想连用量记录、设置、日志和插件写的额度文件一起清掉，再删掉 `%USERPROFILE%\.token-dock` 文件夹（macOS 是 `~/.token-dock`）。
 
 ## 读哪些本机数据
 
