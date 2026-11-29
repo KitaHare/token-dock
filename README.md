@@ -10,8 +10,8 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 
 <table>
   <tr>
-    <td align="center" valign="top"><img src="docs/images/dock-hover.png" alt="小条和 Claude 的悬停卡" width="230"><br><b>小条和悬停卡</b>：鼠标移到哪一家，就显示它的额度、重置时间、用量和运行中的会话。</td>
-    <td align="center" valign="top"><img src="docs/images/dashboard-overview.png" alt="仪表盘：概览" width="560"><br><b>仪表盘 · 概览</b>：总用量、折算费用、每天的热力图，以及各模型、各工具的占比。</td>
+    <td align="center" valign="top" width="30%"><img src="docs/images/dock-hover.png" alt="小条和 Claude 的悬停卡" width="230"><br><b>小条和悬停卡</b>：鼠标移到哪一家，就显示它的额度、重置时间、用量和运行中的会话。</td>
+    <td align="center" valign="top" width="70%"><img src="docs/images/dashboard-overview.png" alt="仪表盘：概览" width="560"><br><b>仪表盘 · 概览</b>：总用量、折算费用、每天的热力图，以及各模型、各工具的占比。</td>
   </tr>
   <tr>
     <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-bars.png" alt="仪表盘：趋势（柱状）" width="720"><br><b>仪表盘 · 趋势（柱状）</b>：每天用了多少 token，按模型或按工具分色，点图例可以只看其中几项。</td>
