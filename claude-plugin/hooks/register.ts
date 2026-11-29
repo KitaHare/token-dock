@@ -94,7 +94,6 @@ async function save($: EngineInterface, limits: readonly Limit[], changed: reado
   observe(state.observed, now)
   const text = JSON.stringify(state.observed)
   if (text === state.written) return
-  // 文件格式和旧的 quota-widget 插件一样，TokenDock 两个目录都读。
   // 写失败会抛出去，written 不变，下次事件带着原来的时间再写（审查第 2 轮第 3 条）
   await $.fs.write(file, JSON.stringify({ schema: 1, windows: state.observed }))
   state.written = text
