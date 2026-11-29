@@ -129,8 +129,11 @@ export class WindowManager {
         }
       });
     } else if (IS_MAC) {
-      this.configureMacOverlay(this.dock, 'floating');
-      this.configureMacOverlay(this.card, 'floating');
+      // 小条和悬停卡用 modal-panel，不用 floating：可获得焦点的窗口在 floating 层级时，
+      // 在别的应用的全屏空间里隐藏后再 showInactive 不会显示，全屏下自动隐藏就呼不出小条（2026-11-30 本机实测）。
+      // modal-panel 只比 floating 高一级，仍在菜单栏和弹出菜单下面。
+      this.configureMacOverlay(this.dock, 'modal-panel');
+      this.configureMacOverlay(this.card, 'modal-panel');
       // 细线窗口需要能贴到物理顶边 bounds.y（不被 macOS 菜单栏强制下推），且已开启鼠标穿透
       this.configureMacOverlay(this.edge, 'screen-saver');
     }
@@ -148,7 +151,7 @@ export class WindowManager {
     nativeTheme.on('updated', () => this.scheduleGlass('系统主题变化'));
   }
 
-  private configureMacOverlay(win: BrowserWindow, level: 'floating' | 'screen-saver'): void {
+  private configureMacOverlay(win: BrowserWindow, level: 'modal-panel' | 'screen-saver'): void {
     win.setAlwaysOnTop?.(true, level);
     win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
   }
