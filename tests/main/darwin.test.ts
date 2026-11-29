@@ -212,18 +212,13 @@ describe('macOS 磨砂与菜单栏避让', () => {
     expect(decideGlass({ ...base, forced: true })).toEqual({ mode: 'fallback', reason: 'forced' });
   });
 
-  it('顶部自动隐藏细线仅在 macOS 贴着 workArea.y 避开菜单栏，Windows 保持贴着 bounds.y', () => {
+  it('顶部自动隐藏细线贴着物理顶边 bounds.y，甩到顶边即可触发', () => {
     const bounds = { x: 0, y: 0, width: 1512, height: 982 };
     const workArea = { x: 0, y: 38, width: 1512, height: 900 };
 
-    expect(edgeLineRect('top', bounds, workArea, 'win32').y).toBe(0);
-    expect(edgeWindowRect('top', bounds, workArea, 'win32').y).toBe(0);
-    expect(inHotZone('top', { x: 756, y: 0 }, bounds, workArea, 'win32')).toBe(true);
-    expect(inHotZone('top', { x: 756, y: 38 }, bounds, workArea, 'win32')).toBe(false);
-
-    expect(edgeLineRect('top', bounds, workArea, 'darwin').y).toBe(38);
-    expect(edgeWindowRect('top', bounds, workArea, 'darwin').y).toBe(38);
-    expect(inHotZone('top', { x: 756, y: 38 }, bounds, workArea, 'darwin')).toBe(true);
-    expect(inHotZone('top', { x: 756, y: 0 }, bounds, workArea, 'darwin')).toBe(false);
+    expect(edgeLineRect('top', bounds, workArea).y).toBe(0);
+    expect(edgeWindowRect('top', bounds, workArea).y).toBe(0);
+    expect(inHotZone('top', { x: 756, y: 0 }, bounds, workArea)).toBe(true);
+    expect(inHotZone('top', { x: 756, y: 38 }, bounds, workArea)).toBe(false);
   });
 });

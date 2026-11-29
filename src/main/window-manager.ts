@@ -129,9 +129,10 @@ export class WindowManager {
         }
       });
     } else if (IS_MAC) {
-      this.configureMacOverlay(this.dock);
-      this.configureMacOverlay(this.card);
-      this.configureMacOverlay(this.edge);
+      this.configureMacOverlay(this.dock, 'floating');
+      this.configureMacOverlay(this.card, 'floating');
+      // 细线窗口需要能贴到物理顶边 bounds.y（不被 macOS 菜单栏强制下推），且已开启鼠标穿透
+      this.configureMacOverlay(this.edge, 'screen-saver');
     }
 
     screen.on('display-metrics-changed', () => {
@@ -147,8 +148,8 @@ export class WindowManager {
     nativeTheme.on('updated', () => this.scheduleGlass('系统主题变化'));
   }
 
-  private configureMacOverlay(win: BrowserWindow): void {
-    win.setAlwaysOnTop?.(true, 'floating');
+  private configureMacOverlay(win: BrowserWindow, level: 'floating' | 'screen-saver'): void {
+    win.setAlwaysOnTop?.(true, level);
     win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
   }
 

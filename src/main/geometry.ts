@@ -33,12 +33,12 @@ export function cardRect(o: DockOrientation, dock: Rect, anchor: AnchorRect, siz
   return { x: Math.round(x), y: Math.round(y), width, height };
 }
 
-/** 自动隐藏收起时的细线：贴屏幕边、在工作区里居中（macOS 顶部贴 workArea.y 避开菜单栏，Windows 贴 bounds.y）。 */
-export function edgeLineRect(o: DockOrientation, bounds: Rect, workArea: Rect, platform: NodeJS.Platform = process.platform): Rect {
+/** 自动隐藏收起时的细线：贴屏幕物理边、在工作区里居中（顶部统一贴 bounds.y，避免全屏悬空与甩顶难触发）。 */
+export function edgeLineRect(o: DockOrientation, bounds: Rect, workArea: Rect): Rect {
   if (o === 'right') {
     return { x: bounds.x + bounds.width - EDGE_LINE_THICKNESS, y: workArea.y + Math.round((workArea.height - EDGE_LINE_LENGTH) / 2), width: EDGE_LINE_THICKNESS, height: EDGE_LINE_LENGTH };
   }
-  return { x: workArea.x + Math.round((workArea.width - EDGE_LINE_LENGTH) / 2), y: platform === 'darwin' ? workArea.y : bounds.y, width: EDGE_LINE_LENGTH, height: EDGE_LINE_THICKNESS };
+  return { x: workArea.x + Math.round((workArea.width - EDGE_LINE_LENGTH) / 2), y: bounds.y, width: EDGE_LINE_LENGTH, height: EDGE_LINE_THICKNESS };
 }
 
 /**
@@ -46,15 +46,15 @@ export function edgeLineRect(o: DockOrientation, bounds: Rect, workArea: Rect, p
  * 线只画在贴屏幕边的那 6 像素（styles.css .edge-line），其余透明、鼠标穿透。
  */
 export const EDGE_WINDOW_MIN = { width: 30, height: 36 };
-export function edgeWindowRect(o: DockOrientation, bounds: Rect, workArea: Rect, platform: NodeJS.Platform = process.platform): Rect {
-  const line = edgeLineRect(o, bounds, workArea, platform);
+export function edgeWindowRect(o: DockOrientation, bounds: Rect, workArea: Rect): Rect {
+  const line = edgeLineRect(o, bounds, workArea);
   if (o === 'right') return { ...line, x: line.x + line.width - EDGE_WINDOW_MIN.width, width: EDGE_WINDOW_MIN.width };
   return { ...line, height: EDGE_WINDOW_MIN.height };
 }
 
 /** 只有鼠标在细线那一段上才算碰到（屏幕四角和标题栏不误触；设计稿 draft-5、Gemini 审稿第 2 条）。 */
-export function inHotZone(o: DockOrientation, p: Point, bounds: Rect, workArea: Rect, platform: NodeJS.Platform = process.platform): boolean {
-  return inside(p, edgeLineRect(o, bounds, workArea, platform));
+export function inHotZone(o: DockOrientation, p: Point, bounds: Rect, workArea: Rect): boolean {
+  return inside(p, edgeLineRect(o, bounds, workArea));
 }
 
 /**
