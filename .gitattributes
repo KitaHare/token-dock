@@ -1,0 +1,10 @@
+# 文本一律用 LF：Windows 上的 Git 默认会换成 CRLF
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.zip binary

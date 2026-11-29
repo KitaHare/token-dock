@@ -251,3 +251,5 @@ claude plugin test claude-plugin   # 跑 Claude 额度插件自己的测试
 TokenDock 会持续改进和迭代。发现问题、有想法、想加功能，欢迎大大方方地提 [Issue](https://github.com/weit0529/token-dock/issues) 和 [PR](https://github.com/weit0529/token-dock/pulls)。
 
 提 PR 之前，请先到 [Pull requests](https://github.com/weit0529/token-dock/pulls?q=is%3Apr) 里搜一下，包括已经关闭的，看看有没有人提交过相似的改动。
+
+PR 会在 GitHub 的 Windows 和 macOS 机器上自动跑一遍检查和打包自检。外部 PR 要等作者看过、批准以后才会开始跑。
