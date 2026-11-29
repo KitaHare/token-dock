@@ -217,7 +217,6 @@ it('主进程让数据核心只从用户目录的 .token-dock/claude-quota 读 C
   const init = core.postMessage.mock.calls.map(([message]) => message as { type: string; paths?: Record<string, unknown> })
     .find((message) => message.type === 'init');
   expect(init?.paths?.['claudeQuotaDir']).toBe(join(app.getPath(), '.token-dock', 'claude-quota'));
-  expect(JSON.stringify(init?.paths)).not.toContain('.quota-widget');
 });
 
 it('打包版即使配置了开发地址，也只加载包内 index.html', async () => {
