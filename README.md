@@ -69,7 +69,13 @@ TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，用来看�
 6. 删掉第 1 步下载的文件。
 7. 装 Claude 额度插件（让 TokenDock 能显示 Claude 的 5 小时和周额度）：
    - 先找外装的命令行版 Claude Code：PATH 里的 claude，或者 %USERPROFILE%\.local\bin\claude.exe、%APPDATA%\npm\claude.cmd；
-   - 找不到，再找 Claude 桌面版内置的：%APPDATA%\Claude\claude-code\<版本号>\<子文件夹>\claude.exe，取版本号最高的那个；
+   - 找不到，再找 Claude 桌面版内置的：在下面这些文件夹的 <版本号>\ 或 <版本号>\<子文件夹>\ 里找 claude.exe，取所有结果里版本号最高的那个（只看这几个文件夹，不要翻它们旁边的文件，那里有会话和登录信息）：
+       %LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\claude-code
+       %LOCALAPPDATA%\Claude-Data\anthropicpbc.claude_fnn82j28hfe8t\claude-code
+       %LOCALAPPDATA%\Claude-Data\claude-code
+       %APPDATA%\Claude\claude-code
+       %LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude-code
+       %LOCALAPPDATA%\Packages\AnthropicPBC.Claude_fnn82j28hfe8t\LocalCache\Roaming\Claude\claude-code
    - 用找到的那个运行：claude plugin install tokendock-quota --marketplace weit0529/token-dock --scope user
    - 这条命令要 Claude Code 2.1.292 或更新（先用 claude --version 看一下），太旧就跳过这一步，告诉我先升级；
    - 两个都没有，就跳过这一步，告诉我没找到 Claude Code。
@@ -147,7 +153,7 @@ Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带�
 
 要卸载插件：
 - **装了命令行版**：运行 `claude plugin uninstall tokendock-quota`。
-- **只有 Claude 桌面版**：在输入框旁边点 + → Plugins，在插件管理里删掉 `tokendock-quota`。也可以用桌面版内置的 Claude Code 运行同一条命令，它在 `%APPDATA%\Claude\claude-code\<版本号>\<子文件夹>\claude.exe`：
+- **只有 Claude 桌面版**：在输入框旁边点 + → Plugins，在插件管理里删掉 `tokendock-quota`。也可以用桌面版内置的 Claude Code 运行同一条命令，它的 `claude.exe` 在「方法一」第 7 步列的某个 `claude-code` 文件夹里：
 
   ```powershell
   & "<上面那个 claude.exe 的完整路径>" plugin uninstall tokendock-quota
