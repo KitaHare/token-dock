@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { installClaudeQuotaPlugin, readClaudePluginState } from '../../src/main/claude-plugin';
@@ -210,6 +210,15 @@ it('固定快照优先，取消固定后会话过滤继续作用于核心快照'
 });
 
 const devUrl = 'http://127.0.0.1:5173/';
+
+it('主进程让数据核心只从用户目录的 .token-dock/claude-quota 读 Claude 额度，不跟 TOKENDOCK_DATA_DIR 走', async () => {
+  vi.stubEnv('TOKENDOCK_DATA_DIR', resolve('tests/fixtures/synthetic-data'));
+  await startMain(true);
+  const init = core.postMessage.mock.calls.map(([message]) => message as { type: string; paths?: Record<string, unknown> })
+    .find((message) => message.type === 'init');
+  expect(init?.paths?.['claudeQuotaDir']).toBe(join(app.getPath(), '.token-dock', 'claude-quota'));
+  expect(JSON.stringify(init?.paths)).not.toContain('.quota-widget');
+});
 
 it('打包版即使配置了开发地址，也只加载包内 index.html', async () => {
   await startMain(true, devUrl);
