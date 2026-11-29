@@ -8,11 +8,18 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 
 点开小条是一个用量仪表盘。用量都从你电脑上的日志里读，只存在本机，不会上传。程序自己联网只做两件事：查 DeepSeek 余额、更新公开的价格表；另外会让本机的 Codex 查重置卡，在你点「安装」时让本机的 Claude Code 下载额度插件。详见[往哪里联网](#往哪里联网)。
 
-<p>
-  <img src="docs/images/dock-hover.png" alt="小条和 Claude 的悬停卡" width="230">
-  <img src="docs/images/dashboard-overview.png" alt="仪表盘：总览" width="560">
-</p>
-<p><img src="docs/images/dashboard-trends.png" alt="仪表盘：趋势（K 线）" width="560"></p>
+<table>
+  <tr>
+    <td align="center" valign="top"><img src="docs/images/dock-hover.png" alt="小条和 Claude 的悬停卡" width="230"><br><b>小条和悬停卡</b>：鼠标移到哪一家，就显示它的额度、重置时间、用量和运行中的会话。</td>
+    <td align="center" valign="top"><img src="docs/images/dashboard-overview.png" alt="仪表盘：概览" width="560"><br><b>仪表盘 · 概览</b>：总用量、折算费用、每天的热力图，以及各模型、各工具的占比。</td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-bars.png" alt="仪表盘：趋势（柱状）" width="720"><br><b>仪表盘 · 趋势（柱状）</b>：每天用了多少 token，按模型或按工具分色，点图例可以只看其中几项。</td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-trends.png" alt="仪表盘：趋势（K 线）" width="720"><br><b>仪表盘 · 趋势（K 线）</b>：看每周用量的波动，最多、最少的一天和头尾两天各是多少。</td>
+  </tr>
+</table>
 
 > 截图是设计稿，里面的数据是编的。
 
