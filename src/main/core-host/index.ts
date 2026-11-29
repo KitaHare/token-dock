@@ -43,7 +43,7 @@ port.on('message', (e: { data: ToCore }) => {
     let current = settings;
     const quota = new QuotaService({
       store,
-      claudeDir: paths.claudeQuotaDirs,
+      claudeDir: paths.claudeQuotaDir,
       claudeConfigFile: paths.claudeConfigFile,
       codexRoots: paths.codexRoots,
       gemini: { hubDir: paths.antigravityHubDir, http, listServers: listAntigravityServers },

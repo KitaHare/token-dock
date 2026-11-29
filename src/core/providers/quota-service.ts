@@ -8,7 +8,7 @@ import { failed, type SourceResult } from './source-result';
 
 export interface QuotaServiceDeps {
   store: QuotaStore;
-  claudeDir: string | readonly string[];
+  claudeDir: string;
   /** `~/.claude.json`：只从里面取套餐（R-017、C-008）；不给就不显示 Claude 套餐。 */
   claudeConfigFile?: string;
   codexRoots: string[];
@@ -171,10 +171,7 @@ export class QuotaService {
 
   private read(provider: ProviderId, now: number): Promise<SourceResult<QuotaReading | BalanceReading>> {
     switch (provider) {
-      case 'claude': {
-        const { claudeDir } = this.deps;
-        return readClaudeQuota(typeof claudeDir === 'string' ? [claudeDir] : claudeDir);
-      }
+      case 'claude': return readClaudeQuota(this.deps.claudeDir);
       case 'codex': return readCodexQuota(this.deps.codexRoots, now);
       case 'gemini': return readGeminiQuota(this.deps.gemini, now);
       case 'deepseek': return readDeepSeekBalance(this.deps.deepseek, now);

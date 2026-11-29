@@ -29,7 +29,6 @@ const listArgs = ['plugin', 'list', '--json'];
 const installArgs = ['plugin', 'install', 'tokendock-quota', '--marketplace', 'weit0529/token-dock', '--scope', 'user', '--json'];
 const enableArgs = ['plugin', 'enable', 'tokendock-quota@token-dock', '--scope', 'user'];
 const quotaPlugin = { id: 'tokendock-quota@token-dock' };
-const legacyPlugin = { id: 'quota-widget@inline', enabled: true, scope: 'session' };
 const currentVersion = { stdout: '2.1.330 (Claude Code)\n' };
 const enabledList = { stdout: JSON.stringify([{ ...quotaPlugin, enabled: true }]) };
 const disabledList = { stdout: JSON.stringify([{ ...quotaPlugin, enabled: false }]) };
@@ -217,23 +216,25 @@ describe('找 Claude Code', () => {
 
 describe('查询 Claude 插件', () => {
   it.each([
-    { name: '只有新插件', plugins: [quotaPlugin], wanted: { state: 'installed', tokendock: true, legacy: false } },
-    { name: '只有 session 范围的旧插件', plugins: [legacyPlugin], wanted: { state: 'installed', tokendock: false, legacy: true } },
-    { name: '两个插件都有', plugins: [quotaPlugin, legacyPlugin], wanted: { state: 'installed', tokendock: true, legacy: true } },
+    { name: '额度插件可用', plugins: [quotaPlugin], wanted: { state: 'installed' } },
     { name: '没有插件', plugins: [], wanted: { state: 'not-installed' } },
-    { name: '插件均已停用', plugins: [{ ...quotaPlugin, enabled: false }, { ...legacyPlugin, enabled: false }], wanted: { state: 'not-installed' } },
+    { name: '额度插件已停用', plugins: [{ ...quotaPlugin, enabled: false }], wanted: { state: 'not-installed' } },
   ])('$name', async ({ plugins, wanted }) => {
     const found = fakeClaude({ list: { stdout: JSON.stringify(plugins) } });
     await expect(readClaudePluginState(found)).resolves.toEqual({ claude: 'external', ...wanted });
   });
 
+  it('只有已启用的旧额度插件时返回 not-installed', async () => {
+    const plugins = [{ id: 'quota-widget@inline', enabled: true, scope: 'session' }];
+    const found = mockClaude({ stdout: JSON.stringify(plugins) });
+    await expect(readClaudePluginState(found)).resolves.toEqual({ state: 'not-installed', claude: 'external' });
+  });
+
   it.each([
-    { name: '新插件装在用户范围且错误数组为空', plugins: [{ ...quotaPlugin, scope: 'user', errors: [] }], wanted: { state: 'installed', tokendock: true, legacy: false } },
+    { name: '新插件装在用户范围且错误数组为空', plugins: [{ ...quotaPlugin, scope: 'user', errors: [] }], wanted: { state: 'installed' } },
     { name: '新插件只装在项目范围', plugins: [{ ...quotaPlugin, scope: 'project' }], wanted: { state: 'not-installed' } },
     { name: '新插件只装在本地范围', plugins: [{ ...quotaPlugin, scope: 'local', errors: ['加载失败'] }], wanted: { state: 'not-installed' } },
-    { name: '只有旧插件且加载出错', plugins: [{ ...legacyPlugin, errors: [{ message: '加载失败' }] }], wanted: { state: 'not-installed' } },
-    { name: '新插件加载出错但旧插件可用', plugins: [{ ...quotaPlugin, errors: ['加载失败'] }, legacyPlugin], wanted: { state: 'installed', tokendock: false, legacy: true } },
-    { name: '同名新插件中有一个可用', plugins: [quotaPlugin, { ...quotaPlugin, id: 'tokendock-quota@other', errors: ['加载失败'] }], wanted: { state: 'installed', tokendock: true, legacy: false } },
+    { name: '同名新插件中有一个可用', plugins: [quotaPlugin, { ...quotaPlugin, id: 'tokendock-quota@other', errors: ['加载失败'] }], wanted: { state: 'installed' } },
   ])('$name', async ({ plugins, wanted }) => {
     const found = mockClaude({ stdout: JSON.stringify(plugins) });
     await expect(readClaudePluginState(found)).resolves.toEqual({ claude: 'external', ...wanted });
@@ -251,7 +252,7 @@ describe('查询 Claude 插件', () => {
     process.env['NoDefaultCurrentDirectoryInExePath'] = '0';
     fakeClaude({ list: { stdout: '插件列表载入中\n' + JSON.stringify([quotaPlugin], null, 2) + '\n' } });
     await expect(readClaudePluginState()).resolves.toEqual({
-      state: 'installed', claude: 'external', tokendock: true, legacy: false,
+      state: 'installed', claude: 'external',
     });
     expect(invocations()).toEqual([expect.objectContaining({
       args: listArgs,
@@ -285,7 +286,7 @@ describe('查询 Claude 插件', () => {
 
     const result = await readClaudePluginState(found);
     expect(existsSync(marker)).toBe(false);
-    expect(result).toEqual({ state: 'installed', claude: 'external', tokendock: true, legacy: false });
+    expect(result).toEqual({ state: 'installed', claude: 'external' });
   });
 
   it.each([
@@ -297,7 +298,7 @@ describe('查询 Claude 插件', () => {
     Object.assign(process.env, env);
     const found = { ...mockClaude(enabledList), path: join(dir, 'claude.cmd') };
     await expect(readClaudePluginState(found)).resolves.toEqual({
-      state: 'installed', claude: 'external', tokendock: true, legacy: false,
+      state: 'installed', claude: 'external',
     });
     expect(spawnMock).toHaveBeenCalledExactlyOnceWith(
       win32.join(root, 'System32', 'cmd.exe'),
@@ -391,7 +392,7 @@ describe('Claude Code 子进程收尾', () => {
       child.stdout.write(enabledList.stdout);
       await vi.advanceTimersByTimeAsync(1);
       expect(settled).toHaveBeenCalledExactlyOnceWith({
-        state: 'installed', claude: 'external', tokendock: true, legacy: false,
+        state: 'installed', claude: 'external',
       });
       expect(child.stdout.destroyed).toBe(true);
       expect(child.stderr.destroyed).toBe(true);
@@ -485,7 +486,7 @@ describe('安装 Claude 额度插件', () => {
     ...loadErrors,
     { name: '超长字符串', error: '加载失败 someone@example.com ' + '续'.repeat(250), cleaned: '加载失败 <邮箱> ' + '续'.repeat(250) },
   ])('安装成功但复查仍有加载错误时提示去插件管理处理（$name）', async ({ error, cleaned }) => {
-    const plugins = [{ ...quotaPlugin, scope: 'user', enabled: true, errors: [error, '第二条错误'] }, legacyPlugin];
+    const plugins = [{ ...quotaPlugin, scope: 'user', enabled: true, errors: [error, '第二条错误'] }];
     const found = mockClaude(currentVersion, { code: 0 }, { stdout: JSON.stringify(plugins) });
     const result = await installClaudeQuotaPlugin(found);
     const prefix = '插件装了，但加载还是出错：';
@@ -501,7 +502,7 @@ describe('安装 Claude 额度插件', () => {
   it.each([
     { name: '启用失败后仍停用', outputs: [disabledList, { code: 1, stderr: privateError }, disabledList], args: [listArgs, enableArgs, listArgs] },
     { name: '启用退出码为 0 但仍停用', outputs: [disabledList, {}, disabledList], args: [listArgs, enableArgs, listArgs] },
-    { name: '安装复查只找到旧插件', outputs: [{ stdout: JSON.stringify([legacyPlugin]) }], args: [listArgs] },
+    { name: '安装复查未找到插件', outputs: [{ stdout: '[]' }], args: [listArgs] },
     { name: '安装复查只找到项目范围的新插件', outputs: [{ stdout: JSON.stringify([{ ...quotaPlugin, scope: 'project' }]) }], args: [listArgs] },
     { name: '安装复查只找到本地范围的新插件', outputs: [{ stdout: JSON.stringify([{ ...quotaPlugin, scope: 'local', enabled: false }]) }], args: [listArgs] },
     { name: '安装复查命令失败', outputs: [{ code: 2, stderr: privateError }], args: [listArgs] },

@@ -286,7 +286,7 @@ function failureDetail(result: CompletedRun): string {
 }
 
 type PluginStatus = 'missing' | 'disabled' | 'enabled';
-type ClaudePluginList = { tokendock: PluginStatus; legacy: boolean; loadError?: unknown } | { detail: string };
+type ClaudePluginList = { tokendock: PluginStatus; loadError?: unknown } | { detail: string };
 
 function pluginLoadErrorDetail(error: unknown, prefix: string, suffix: string): string {
   const message = typeof error === 'string' ? error : record(error)?.message;
@@ -305,26 +305,20 @@ async function listClaudePlugins(found: FoundClaudeCode, timeoutMs = CLAUDE_QUER
   const plugins = start === -1 ? null : parseJson(result.stdout.slice(start));
   if (!Array.isArray(plugins)) return { detail: 'Claude Code 插件列表格式无效' };
   let tokendock: PluginStatus = 'missing';
-  let legacy = false;
   let loadError: unknown;
   for (const item of plugins) {
     const plugin = record(item);
-    if (typeof plugin?.id !== 'string') continue;
+    if (typeof plugin?.id !== 'string' || !plugin.id.startsWith(`${CLAUDE_QUOTA_PLUGIN}@`)) continue;
     const { errors, scope, enabled } = plugin;
-    const hasErrors = Array.isArray(errors) && errors.length > 0;
-    if (plugin.id.startsWith('quota-widget@')) {
-      if (enabled !== false && !hasErrors) legacy = true;
-      continue;
-    }
-    if (!plugin.id.startsWith(`${CLAUDE_QUOTA_PLUGIN}@`) || (scope !== undefined && scope !== 'user')) continue;
-    if (hasErrors) {
+    if (scope !== undefined && scope !== 'user') continue;
+    if (Array.isArray(errors) && errors.length > 0) {
       if (loadError === undefined) loadError = errors[0];
       continue;
     }
     if (errors !== undefined && !Array.isArray(errors)) continue;
     if (tokendock !== 'enabled') tokendock = enabled === false ? 'disabled' : 'enabled';
   }
-  return { tokendock, legacy, loadError };
+  return { tokendock, loadError };
 }
 
 export async function readClaudePluginState(
@@ -335,13 +329,11 @@ export async function readClaudePluginState(
   const claude = found.kind;
   const plugins = await listClaudePlugins(found, timeoutMs);
   if ('detail' in plugins) return { state: 'unknown', claude, detail: plugins.detail };
-  const tokendock = plugins.tokendock === 'enabled';
-  const { legacy, loadError } = plugins;
-  if (tokendock || legacy) return { state: 'installed', claude, tokendock, legacy };
-  if (loadError !== undefined) {
+  if (plugins.tokendock === 'enabled') return { state: 'installed', claude };
+  if (plugins.loadError !== undefined) {
     return {
       state: 'unknown', claude,
-      detail: pluginLoadErrorDetail(loadError, '插件装了但加载出错：', '，可以点「安装」重装'),
+      detail: pluginLoadErrorDetail(plugins.loadError, '插件装了但加载出错：', '，可以点「安装」重装'),
     };
   }
   return { state: 'not-installed', claude };
