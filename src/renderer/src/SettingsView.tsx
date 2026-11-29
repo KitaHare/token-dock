@@ -61,7 +61,7 @@ function ClaudePluginRow() {
   } else {
     const s = view.s;
     if (s.state === 'no-claude') {
-      hint = '没找到 Claude Code。装好命令行版 Claude Code 或 Claude 桌面版以后，点「重新检查」。';
+      hint = '没找到 Claude Code。装好命令行版 Claude Code 或 Claude 桌面版以后，点「重新检查」。已经装了还是找不到，可以照 README 自己装插件，额度一样能读。';
       button = { label: '重新检查', onClick: check };
     } else if (s.state === 'installed') {
       hint = '已安装。用 Claude Code 时会自动更新额度。';
