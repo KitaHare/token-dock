@@ -66,11 +66,12 @@ jobs:
         run: npm ci
       - name: 检查
         run: npm run check
-      - name: 打包和做整合包
+      # 打包和做整合包分成两步：pwsh 里原生命令失败不会中断脚本，写在一步里时打包自检没过也会照样做出 zip 并上传
+      - name: 打包和自检
+        run: npm run package
+      - name: 做整合包
         shell: pwsh
-        run: |
-          npm run package
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-release-zip.ps1
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-release-zip.ps1
       - name: 创建或更新 Release 草稿并上传 Windows 包
         shell: bash
         env:
@@ -80,8 +81,13 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+          # 只往草稿里传：已经发布的 Release 不覆盖它的文件
+          IS_DRAFT="$(gh release view "$TAG" --repo "$REPO" --json isDraft -q .isDraft 2>/dev/null || echo missing)"
+          if [[ "$IS_DRAFT" == "missing" ]]; then
             gh release create "$TAG" --repo "$REPO" --draft --target "$SHA" --title "$TAG" --generate-notes
+          elif [[ "$IS_DRAFT" != "true" ]]; then
+            echo "$TAG 已经正式发布，不覆盖它的文件" >&2
+            exit 1
           fi
           gh release upload "$TAG" --repo "$REPO" \
             release/TokenDock-win-x64.zip \
@@ -126,6 +132,10 @@ jobs:
           TAG: ${{ needs.windows.outputs.tag }}
         run: |
           set -euo pipefail
+          if [[ "$(gh release view "$TAG" --repo "$REPO" --json isDraft -q .isDraft)" != "true" ]]; then
+            echo "$TAG 不是草稿（可能已经正式发布），不覆盖它的文件" >&2
+            exit 1
+          fi
           gh release upload "$TAG" --repo "$REPO" \
             release/TokenDock-mac-arm64.zip \
             release/TokenDock-mac-arm64.zip.sha256 \
