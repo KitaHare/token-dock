@@ -41,15 +41,15 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 
 ## 安装
 
-支持 Windows 11（64 位）和 macOS（Apple Silicon 提供预编译整合包；Intel Mac 请用下面的「方法三：从源码构建」）。macOS 版由 [KitaHare](https://github.com/KitaHare) 维护和实测，[weit0529](https://github.com/weit0529) 没有在 macOS 上实测。安装包都是 zip，解压出来就能用，不用管理员权限，也不写注册表（打开「开机自动启动」时除外）。
+支持 Windows 11（64 位）和 macOS（Apple 芯片；Intel 芯片的 Mac 请用「方法三：从源码构建」，没有实测过）。macOS 版由 [KitaHare](https://github.com/KitaHare) 维护和实测，[weit0529](https://github.com/weit0529) 没有在 macOS 上实测。Windows 安装包是一个 zip，解压出来就能用，不用管理员权限，也不写注册表（打开「开机自动启动」时除外）。
 
 三种方法任选一种。
 
 ### 方法一：交给你的 Agent 安装（最快）
 
-把下面这段话复制给你的 AI 编程助手（比如 Claude Code、Codex 这类能在本机运行命令的 Agent），它会替你装好。
+把下面这段话复制给你的 AI 编程助手（比如 Claude Code、Codex 这类能在本机运行命令的 Agent），它会替你装好。Windows 和 macOS 的话不一样，选对应的那段。
 
-**安装位置**写在第二行，默认是 `%LOCALAPPDATA%\Programs\TokenDock`，也就是你自己用户目录下的程序文件夹。想装到别处，先改掉第二行再发。
+**Windows**：安装位置写在第二行，默认是 `%LOCALAPPDATA%\Programs\TokenDock`，也就是你自己用户目录下的程序文件夹。想装到别处，先改掉第二行再发。
 
 ```text
 请帮我在这台 Windows 电脑上安装 TokenDock（https://github.com/weit0529/token-dock）。
@@ -89,27 +89,66 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 除了临时文件夹、安装位置、开始菜单里的快捷方式，以及第 7 步由 Claude Code 自己完成的插件安装，不要改动别的文件。不需要管理员权限，也不要改注册表或者打开开机自动启动。
 ```
 
+**macOS（Apple 芯片）**：安装位置写在第二行，默认是 `/Applications`（应用程序）。想装到别处，先改掉第二行再发。这段话还没有在 macOS 上完整实测过。
+
+```text
+请帮我在这台 Mac 上安装 TokenDock（https://github.com/weit0529/token-dock）。
+安装位置：/Applications
+
+请按下面的步骤直接做。只有校验不一致、安装位置有问题、没有权限，或者打开时被系统拦住，才停下来问我。
+1. 用 uname -m 看芯片。不是 arm64（Apple 芯片）就停下来告诉我：安装包只支持 Apple 芯片，Intel 芯片要从源码构建。macOS 低于 13 也停下来告诉我。
+2. 用 mktemp -d 新建一个临时文件夹，把安装包和校验文件下载到那里：
+   https://github.com/weit0529/token-dock/releases/latest/download/TokenDock-mac-arm64.zip
+   https://github.com/weit0529/token-dock/releases/latest/download/TokenDock-mac-arm64.zip.sha256
+   下载不到（这一版可能没有 macOS 安装包）就停下来告诉我。
+3. 在临时文件夹里运行 shasum -a 256 -c TokenDock-mac-arm64.zip.sha256。不是 OK 就删掉下载的文件，停下来告诉我。
+4. 用 pgrep -x TokenDock 看 TokenDock 有没有在运行。在运行的话，请我自己退出它（从菜单栏图标的菜单里选「退出 TokenDock」），等我说退出了再继续；不要强行结束进程。
+5. 在临时文件夹里用 ditto -x -k 解压，确认得到 TokenDock.app，再装到安装位置：
+   - 安装位置里没有 TokenDock.app，就用 ditto 复制过去；
+   - 已经有 TokenDock.app，先看它 Contents/Info.plist 里的 CFBundleIdentifier：是 com.electron.tokendock（旧版本），就先把旧的移进临时文件夹，再复制新的；不是，就停下来问我；
+   - 没有写入权限就停下来问我，不要用 sudo。
+6. 打开安装位置里的 TokenDock.app：open <安装位置>/TokenDock.app，再用 pgrep -x TokenDock 看有没有启动。
+   - 没启动，或者系统提示「已损坏」「无法验证开发者」：安装包没有 Apple 签名和公证，所以会被拦。先用 xattr -p com.apple.quarantine 看它有没有下载隔离标记，把结果告诉我，等我同意以后，才对这一个应用运行 xattr -dr com.apple.quarantine <安装位置>/TokenDock.app，再打开一次；
+   - 还是打不开就停下来告诉我，并把移走的旧版本放回原处。不要关闭 Gatekeeper，不要改系统安全设置，不要重新签名。
+7. 启动成功以后，删掉临时文件夹（包括移走的旧版本）。
+8. 装 Claude 额度插件（让 TokenDock 能显示 Claude 的 5 小时和周额度）：
+   - 先找外装的命令行版 Claude Code：PATH 里的 claude，或者 ~/.local/bin/claude、/opt/homebrew/bin/claude、/usr/local/bin/claude；
+   - 找不到，再找 Claude 桌面版内置的：在 ~/Library/Application Support/Claude/claude-code 的 <版本号>/ 或 <版本号>/<子文件夹>/ 里找 claude.app/Contents/MacOS/claude 或 claude，取版本号最高的那个（只看 claude-code 这个文件夹，不要翻它旁边的文件，那里有会话和登录信息）；
+   - 用找到的那个运行：claude plugin install tokendock-quota --marketplace weit0529/token-dock --scope user
+   - 这条命令要 Claude Code 2.1.292 或更新（先用 claude --version 看一下），太旧就跳过这一步，告诉我先升级；
+   - 两个都没有，就跳过这一步，告诉我没找到 Claude Code。
+9. 告诉我：
+   - 实际装在哪里，写出完整路径；
+   - 打开时有没有被系统拦住，有没有去掉隔离标记；
+   - Claude 额度插件装上了没有，用的是哪个 Claude Code；
+   - 以后怎么启动：在「应用程序」里或用聚焦搜索打开 TokenDock；
+   - 以后怎么卸载：开过「开机自动启动」的话先在设置里关掉，退出 TokenDock，删掉 TokenDock.app；装过插件的话，用第 8 步找到的那个 claude 运行 plugin uninstall tokendock-quota；想连用量记录一起删，再删掉 ~/.token-dock。
+
+除了临时文件夹、安装位置里的 TokenDock.app，以及第 8 步由 Claude Code 自己完成的插件安装，不要改动别的文件。不需要管理员权限，不要打开开机自动启动，不要读取 ~/.token-dock 里的内容。
+```
+
 ### 方法二：下载解压直接用
 
-1. 打开 [Releases 页面](https://github.com/weit0529/token-dock/releases/latest)，按系统下载整合包（想核对文件有没有下坏，再下载对应的 `.sha256`）：
-   - **Windows 11（64 位）**：`TokenDock-win-x64.zip`（和 `TokenDock-win-x64.zip.sha256`）
-   - **macOS（Apple Silicon）**：`TokenDock-mac-arm64.zip`（和 `TokenDock-mac-arm64.zip.sha256`）
-2. （可选）核对：
-   - **Windows**：在下载文件夹里打开 PowerShell，运行 `Get-FileHash .\TokenDock-win-x64.zip -Algorithm SHA256`，看结果和 `.sha256` 文件开头的哈希值是不是一样（不分大小写）。
-   - **macOS**：在下载文件夹里打开终端，运行 `shasum -a 256 -c TokenDock-mac-arm64.zip.sha256`，看到 `OK` 即一致。
-3. 如果是升级旧版，先退出正在运行的 TokenDock：
-   - **Windows**：在 zip 上点右键 →「全部解压缩」，解压到一个固定的文件夹，比如 `D:\Apps\TokenDock`。不要在压缩包里直接双击运行。
-   - **macOS**：双击解压得到 `TokenDock.app`，拖进 `/Applications`。
-4. 启动程序：
-   - **Windows**：双击解压出来的 `TokenDock.exe`。Windows 提示「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。之后小条会出现在屏幕右侧。
-   - **macOS**：首次运行前因未做 Apple 公证，在终端运行一次 `xattr -dr com.apple.quarantine /Applications/TokenDock.app`，再打开 `TokenDock.app`。之后小条会出现在屏幕右侧。
+**Windows**：
+
+1. 打开 [Releases 页面](https://github.com/weit0529/token-dock/releases/latest)，下载 `TokenDock-win-x64.zip`。想核对文件有没有下坏，再下载 `TokenDock-win-x64.zip.sha256`。
+2. （可选）核对：在下载文件夹里打开 PowerShell，运行 `Get-FileHash .\TokenDock-win-x64.zip -Algorithm SHA256`，看结果和 `.sha256` 文件开头的哈希值是不是一样（不分大小写）。
+3. 如果是升级旧版，先退出正在运行的 TokenDock。然后在 zip 上点右键 →「全部解压缩」，解压到一个固定的文件夹，比如 `D:\Apps\TokenDock`。不要在压缩包里直接双击运行。
+4. 双击解压出来的 `TokenDock.exe`。Windows 提示「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。之后小条会出现在屏幕右侧。
 5. 用 Claude Code 的话，再装上 [Claude 额度插件](#claude-额度插件)：单击托盘图标打开设置（macOS 从菜单栏图标的菜单里选「设置…」），在「Claude 额度插件」那一行点「安装」。
+
+**macOS（Apple 芯片）**：安装包没有 Apple 签名和公证，第一次打开会被系统拦住，要在终端放行一次。下面的步骤由 KitaHare 提供，还没有从下载后完整实测过。
+
+1. 从 [Releases 页面](https://github.com/weit0529/token-dock/releases/latest)下载 `TokenDock-mac-arm64.zip` 和 `TokenDock-mac-arm64.zip.sha256`，放在同一个文件夹。
+2. 在那个文件夹里打开终端，核对文件：`shasum -a 256 -c TokenDock-mac-arm64.zip.sha256`，显示 `OK` 再继续。
+3. 如果是升级旧版，先退出正在运行的 TokenDock。解压，把 `TokenDock.app` 拖进「应用程序」（`/Applications`）。
+4. 在终端运行一次 `xattr -dr com.apple.quarantine /Applications/TokenDock.app`，再打开 TokenDock。这条命令只对 TokenDock 去掉系统的下载隔离标记。
 
 ### 方法三：从命令行安装（从源码构建）
 
 适合想自己构建、或者想改代码的人。需要先装 [Git](https://git-scm.com) 和 [Node.js](https://nodejs.org) 24。
 
-1. 打开 PowerShell，切到你想放源码的文件夹，运行下面四行。`npm install` 会下载 Electron，大约 100 MB。
+1. 打开 PowerShell（macOS 打开终端），切到你想放源码的文件夹，运行下面四行。`npm install` 会下载 Electron，大约 100 MB。
 
    ```powershell
    git clone https://github.com/weit0529/token-dock.git
@@ -127,7 +166,6 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 
 - **校验不一致**：不要解压，也不要运行。重新下载一次再核对；还是不一致，请到仓库的 [Issues](https://github.com/weit0529/token-dock/issues) 反馈。
 - **Windows 提示「Windows 已保护你的电脑」**：`TokenDock.exe` 没有数字签名，第一次运行时 Windows 会拦一下。确认安装包是从本仓库的 Releases 下载、校验也一致以后，点「更多信息」→「仍要运行」。
-- **macOS 提示「已损坏，无法打开」或「无法验证开发者」**：`TokenDock.app` 未做 Apple 签名公证，浏览器下载的 zip 会被系统加上隔离属性。核对 SHA256 一致后，在终端运行 `xattr -dr com.apple.quarantine /Applications/TokenDock.app` 即可打开。
 - **提示文件被占用、无法覆盖**：旧版 TokenDock 还在运行。在小条上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」，然后再试一次。
 - **Claude 的额度一直不显示**：
   1. 先到设置里看「Claude 额度插件」装上没有；
@@ -135,7 +173,15 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
   3. Claude Code 版本太旧时，插件不会运行，先升级（最低版本见 [Claude 额度插件](#claude-额度插件)）；
   4. 用 API Key（不是 Pro、Max 这类订阅）登录 Claude Code 时，Claude Code 本身就没有额度数据，这种情况显示不了。
 
-## Claude 额度插件
+## 用起来
+
+- **打开仪表盘**：点小条上的图表按钮，或者在小条、托盘图标上点右键 →「打开仪表盘」。
+- **设置**：Windows 单击托盘图标，macOS 从菜单栏图标的菜单里选「设置…」，或者在小条上点右键 →「设置…」。可以改位置和显示方式、透明度、显示哪几家、模型单价，也可以打开「开机自动启动」。
+- **Claude 额度插件**（用 Claude Code 的话要装）：在设置里「Claude 额度插件」那一行点「安装」，再在新开的 Claude Code 会话里回复一次，就会显示 Claude 的 5 小时和周额度。它做什么、其他装法、版本要求和卸载，见下面的 [Claude 额度插件](#claude-额度插件)。
+- **DeepSeek 余额**（可选）：Windows 在开始菜单搜索「编辑账户的环境变量」，新建用户变量 `DEEPSEEK_API_KEY`；macOS 将 Key 写入 `~/.token-dock/deepseek.key` 并运行 `chmod 600 ~/.token-dock/deepseek.key`（或设置环境变量 `DEEPSEEK_API_KEY`），保存后点小条上的刷新按钮就能生效，不用重启 TokenDock。不用 DeepSeek 的话，可以在设置里不显示它。
+- **退出**：在小条上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」。
+
+### Claude 额度插件
 
 Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带一个 Claude Code 插件 `tokendock-quota` 来做这件事：
 
@@ -168,20 +214,13 @@ Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带�
   & "<上面那个 claude.exe 的完整路径>" plugin uninstall tokendock-quota
   ```
 
-## 用起来
-
-- **打开仪表盘**：点小条上的图表按钮，或者在小条、托盘图标上点右键 →「打开仪表盘」。
-- **设置**：Windows 单击托盘图标，macOS 从菜单栏图标的菜单里选「设置…」，或者在小条上点右键 →「设置…」。可以改位置和显示方式、透明度、显示哪几家、模型单价，装 Claude 额度插件，也可以打开「开机自动启动」。
-- **DeepSeek 余额**（可选）：Windows 在开始菜单搜索「编辑账户的环境变量」，新建用户变量 `DEEPSEEK_API_KEY`；macOS 将 Key 写入 `~/.token-dock/deepseek.key` 并运行 `chmod 600 ~/.token-dock/deepseek.key`（或设置环境变量 `DEEPSEEK_API_KEY`），保存后点小条上的刷新按钮就能生效，不用重启 TokenDock。不用 DeepSeek 的话，可以在设置里不显示它。
-- **退出**：在小条上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」。
-
 ## 卸载
 
 1. 如果打开过「开机自动启动」，先到设置里把它关掉。
 2. 退出 TokenDock。
-3. 删掉安装文件夹。用方法一装的，再删掉开始菜单里的 TokenDock 快捷方式。快捷方式在 `%APPDATA%\Microsoft\Windows\Start Menu\Programs` 里；也可以在开始菜单搜索 TokenDock，右键 →「打开文件位置」找到它。
+3. 删掉安装文件夹（macOS 是 `/Applications/TokenDock.app`）。用方法一装的，再删掉开始菜单里的 TokenDock 快捷方式。快捷方式在 `%APPDATA%\Microsoft\Windows\Start Menu\Programs` 里；也可以在开始菜单搜索 TokenDock，右键 →「打开文件位置」找到它。
 4. 装过 Claude 额度插件的话，按 [Claude 额度插件](#claude-额度插件) 一节最后的办法卸载它。
-5. 想连用量记录、设置、日志和插件写的额度文件一起清掉，再删掉 `%USERPROFILE%\.token-dock` 文件夹。
+5. 想连用量记录、设置、日志和插件写的额度文件一起清掉，再删掉 `%USERPROFILE%\.token-dock` 文件夹（macOS 是 `~/.token-dock`）。
 
 ## 读哪些本机数据
 
