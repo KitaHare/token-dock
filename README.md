@@ -41,7 +41,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 
 ## 安装
 
-支持 Windows 11（64 位）和 macOS（目前 macOS 请用下面的「方法三：从源码构建」）。macOS 版由 [KitaHare](https://github.com/KitaHare) 维护，作者没有实测。Windows 安装包是一个 zip，解压出来就能用，不用管理员权限，也不写注册表（打开「开机自动启动」时除外）。
+支持 Windows 11（64 位）和 macOS（目前 macOS 请用下面的「方法三：从源码构建」）。macOS 版由 [KitaHare](https://github.com/KitaHare) 维护和实测，[weit0529](https://github.com/weit0529) 没有在 macOS 上实测。Windows 安装包是一个 zip，解压出来就能用，不用管理员权限，也不写注册表（打开「开机自动启动」时除外）。
 
 三种方法任选一种。
 
@@ -235,12 +235,16 @@ claude plugin test claude-plugin   # 跑 Claude 额度插件自己的测试
 
 ## 贡献者
 
-按先后顺序：
+**作者**（并列）：
 
-1. [weit0529](https://github.com/weit0529)：提出需求，拍板每一轮的方案，验收。
-2. [Claude](https://github.com/claude)（Anthropic）：理解需求，出方案和设计稿，写界面，定接口，审查改动，测试，合并和发布。
-3. [Codex](https://github.com/codex)（OpenAI）：写数据核心等后端代码，审查合并请求，做隐私审计。
-4. [Gemini](https://github.com/gemini-code-assist)（Google，在 Google Antigravity 里使用）：独立出第二份方案，审设计稿的交互和文案，复核实测结果。
+- [weit0529](https://github.com/weit0529)：负责初版和 Windows 端；提出需求，拍板每一轮的方案，验收。
+- [KitaHare](https://github.com/KitaHare)：负责 macOS 端的适配及修正、测试与实机验证。
+
+**AI 协作**：
+
+1. [Claude](https://github.com/claude)（Anthropic，在 Claude Code 里使用）：理解需求，出方案和设计稿，写界面，定接口，审查改动，测试，合并和发布。
+2. [GPT](https://github.com/codex)（OpenAI，在 Codex 里使用）：写数据核心等后端代码，审查合并请求，做隐私审计。
+3. [Gemini](https://github.com/gemini-code-assist)（Google，在 Google Antigravity 里使用）：独立出第二份方案，审设计稿的交互和文案，复核实测结果。
 
 ## 许可证
 
