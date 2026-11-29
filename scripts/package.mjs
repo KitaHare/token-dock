@@ -14,6 +14,8 @@ const targetArch = targetPlatform === 'darwin' ? (process.arch === 'arm64' ? 'ar
 // 白名单：顶层只打包构建结果、依赖和 package.json；其余（源码、测试、.git——里面有提交人邮箱、配置文件）一律不进包。
 // 只看顶层，依赖包里同名的文件夹不受影响。用了自定义 ignore 后打包工具不再自动排除 .git，所以必须是白名单。
 const TOP_LEVEL_KEPT = /^\/(out|node_modules|package\.json)(\/|$)/;
+// node_modules 下以点开头的是工具的缓存和记录（.vite、.vitest-cache、.bin 等），程序用不到；缓存里还可能带本机路径，不进包。
+const NODE_MODULES_HIDDEN = /^\/node_modules\/\.[^/]+(\/|$)/;
 
 const paths = await packager({
   dir: appDir,
@@ -26,7 +28,7 @@ const paths = await packager({
   asar: { unpack: '**/*.node' },
   ignore: (path) => {
     const p = path.replace(/\\/g, '/');
-    return p !== '' && !TOP_LEVEL_KEPT.test(p);
+    return p !== '' && (!TOP_LEVEL_KEPT.test(p) || NODE_MODULES_HIDDEN.test(p));
   },
 });
 console.log(`打包完成：${paths.join(', ')}`);
@@ -45,6 +47,8 @@ const top = [...new Set(files.map((f) => f.split('/')[1]))].sort();
 const problems = [];
 if (top.join(',') !== 'node_modules,out,package.json') problems.push(`包里顶层只该有 out、node_modules、package.json，实际是 ${top.join('、')}`);
 if (files.some((f) => /(^|\/)\.git(\/|$)/.test(f))) problems.push('包里有 .git');
+const hidden = files.filter((f) => NODE_MODULES_HIDDEN.test(f));
+if (hidden.length > 0) problems.push(`包里有 node_modules 下的缓存或隐藏文件 ${hidden.length} 个`);
 if (!files.includes('/node_modules/koffi/src/koffi/index.js')) problems.push('包里缺 koffi 的源码文件');
 const check = spawnSync(exePath, [join(appDir, 'scripts', 'check-package.mjs'), asarPath], {
   env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
