@@ -173,7 +173,15 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
   3. Claude Code 版本太旧时，插件不会运行，先升级（最低版本见 [Claude 额度插件](#claude-额度插件)）；
   4. 用 API Key（不是 Pro、Max 这类订阅）登录 Claude Code 时，Claude Code 本身就没有额度数据，这种情况显示不了。
 
-## Claude 额度插件
+## 用起来
+
+- **打开仪表盘**：点小条上的图表按钮，或者在小条、托盘图标上点右键 →「打开仪表盘」。
+- **设置**：Windows 单击托盘图标，macOS 从菜单栏图标的菜单里选「设置…」，或者在小条上点右键 →「设置…」。可以改位置和显示方式、透明度、显示哪几家、模型单价，也可以打开「开机自动启动」。
+- **Claude 额度插件**（用 Claude Code 的话要装）：在设置里「Claude 额度插件」那一行点「安装」，再在新开的 Claude Code 会话里回复一次，就会显示 Claude 的 5 小时和周额度。它做什么、其他装法、版本要求和卸载，见下面的 [Claude 额度插件](#claude-额度插件)。
+- **DeepSeek 余额**（可选）：Windows 在开始菜单搜索「编辑账户的环境变量」，新建用户变量 `DEEPSEEK_API_KEY`；macOS 将 Key 写入 `~/.token-dock/deepseek.key` 并运行 `chmod 600 ~/.token-dock/deepseek.key`（或设置环境变量 `DEEPSEEK_API_KEY`），保存后点小条上的刷新按钮就能生效，不用重启 TokenDock。不用 DeepSeek 的话，可以在设置里不显示它。
+- **退出**：在小条上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」。
+
+### Claude 额度插件
 
 Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带一个 Claude Code 插件 `tokendock-quota` 来做这件事：
 
@@ -205,13 +213,6 @@ Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带�
   ```powershell
   & "<上面那个 claude.exe 的完整路径>" plugin uninstall tokendock-quota
   ```
-
-## 用起来
-
-- **打开仪表盘**：点小条上的图表按钮，或者在小条、托盘图标上点右键 →「打开仪表盘」。
-- **设置**：Windows 单击托盘图标，macOS 从菜单栏图标的菜单里选「设置…」，或者在小条上点右键 →「设置…」。可以改位置和显示方式、透明度、显示哪几家、模型单价，装 Claude 额度插件，也可以打开「开机自动启动」。
-- **DeepSeek 余额**（可选）：Windows 在开始菜单搜索「编辑账户的环境变量」，新建用户变量 `DEEPSEEK_API_KEY`；macOS 将 Key 写入 `~/.token-dock/deepseek.key` 并运行 `chmod 600 ~/.token-dock/deepseek.key`（或设置环境变量 `DEEPSEEK_API_KEY`），保存后点小条上的刷新按钮就能生效，不用重启 TokenDock。不用 DeepSeek 的话，可以在设置里不显示它。
-- **退出**：在小条上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」。
 
 ## 卸载
 
