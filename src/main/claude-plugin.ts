@@ -5,6 +5,7 @@ import { delimiter, extname, isAbsolute, join, relative, resolve, sep, win32 } f
 import { stripVTControlCharacters } from 'node:util';
 import { parseJson, record } from '../core/providers/parse';
 import type { ClaudeCodeKind, ClaudePluginInstallResult, ClaudePluginState } from '../shared/contracts';
+import { DARWIN_BIN_DIRS, darwinChildPath } from './darwin/child-path';
 import { log } from './log';
 
 export const CLAUDE_QUOTA_PLUGIN = 'tokendock-quota';
@@ -31,7 +32,12 @@ function fileMtime(path: string): number | null {
 
 const DESKTOP_PACKAGE_NAMES = ['Claude_pzs8sxrjxfjjc', 'AnthropicPBC.Claude_fnn82j28hfe8t'];
 
-function desktopClaudeRoots(appData: string | undefined, localAppData: string | undefined): string[] {
+function desktopClaudeRoots(
+  appData: string | undefined,
+  localAppData: string | undefined,
+  posixHome: string | undefined,
+  platform: NodeJS.Platform,
+): string[] {
   const roots: string[] = [];
   if (localAppData) {
     for (const name of DESKTOP_PACKAGE_NAMES) {
@@ -45,6 +51,9 @@ function desktopClaudeRoots(appData: string | undefined, localAppData: string | 
       roots.push(resolve(localAppData, 'Packages', name, 'LocalCache', 'Roaming', 'Claude', 'claude-code'));
     }
   }
+  if (platform === 'darwin' && posixHome) {
+    roots.push(resolve(posixHome, 'Library', 'Application Support', 'Claude', 'claude-code'));
+  }
   return roots;
 }
 
@@ -56,7 +65,7 @@ function directories(root: string): string[] | null {
   }
 }
 
-function findDesktopClaude(roots: string[]): FoundClaudeCode | null {
+function findDesktopClaude(roots: string[], platform: NodeJS.Platform): FoundClaudeCode | null {
   const compareVersions = new Intl.Collator('en', { numeric: true }).compare;
   const versions = roots.flatMap((root) => (directories(root) ?? [])
     .filter((name) => /^\d+\.\d+\.\d+$/.test(name))
@@ -71,9 +80,13 @@ function findDesktopClaude(roots: string[]): FoundClaudeCode | null {
     if (subdirs === null) continue;
     const bins = [base, ...subdirs.map((name) => join(base, name))];
     for (const dir of bins) {
-      const path = join(dir, 'claude.exe');
-      const mtime = fileMtime(path);
-      if (mtime !== null && (!newest || mtime > newest.mtime)) newest = { path, mtime, version };
+      const candidates = platform === 'win32'
+        ? [join(dir, 'claude.exe')]
+        : [join(dir, 'claude.exe'), join(dir, 'claude.app', 'Contents', 'MacOS', 'claude'), join(dir, 'claude')];
+      for (const path of candidates) {
+        const mtime = fileMtime(path);
+        if (mtime !== null && (!newest || mtime > newest.mtime)) newest = { path, mtime, version };
+      }
     }
   }
   return newest ? { path: newest.path, kind: 'desktop' } : null;
@@ -83,28 +96,45 @@ function isBatchFile(path: string): boolean {
   return extname(path).toLowerCase() === '.cmd';
 }
 
+function isInside(root: string, target: string): boolean {
+  const location = relative(root, target);
+  return location !== '..' && !location.startsWith(`..${sep}`) && !isAbsolute(location);
+}
+
 /** 先查 PATH、官方安装和 npm 的目录。桌面版迁移后旧位置可能残留旧版本，需合并所有位置比较版本。 */
-export function findClaudeCode(env: NodeJS.ProcessEnv = process.env): FoundClaudeCode | null {
-  const home = env['USERPROFILE'];
+export function findClaudeCode(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  darwinBinDirs?: readonly string[],
+): FoundClaudeCode | null {
+  const winHome = env['USERPROFILE'];
+  const posixHome = env['HOME'];
   const appData = env['APPDATA'];
-  const desktopRoots = desktopClaudeRoots(appData, env['LOCALAPPDATA']);
-  const candidates = (env['PATH'] ?? env['Path'] ?? '').split(delimiter).flatMap((entry) => {
+  const desktopRoots = desktopClaudeRoots(appData, env['LOCALAPPDATA'], posixHome, platform);
+  const pathVar = env['PATH'] ?? env['Path'] ?? '';
+  const candidates = pathVar.split(delimiter).flatMap((entry) => {
     const dir = entry.trim().replace(/^"(.*)"$/, '$1');
-    return dir ? [resolve(dir, 'claude.exe'), resolve(dir, 'claude.cmd')] : [];
+    if (!dir) return [];
+    return platform === 'win32'
+      ? [resolve(dir, 'claude.exe'), resolve(dir, 'claude.cmd')]
+      : [resolve(dir, 'claude.exe'), resolve(dir, 'claude.cmd'), resolve(dir, 'claude')];
   });
-  if (home) candidates.push(resolve(home, '.local', 'bin', 'claude.exe'));
+  if (winHome) candidates.push(resolve(winHome, '.local', 'bin', 'claude.exe'));
   if (appData) candidates.push(resolve(appData, 'npm', 'claude.cmd'));
+  if (platform === 'darwin') {
+    if (posixHome) candidates.push(resolve(posixHome, '.local', 'bin', 'claude'));
+    // 仅在显式注入或存在用户环境时扫描 Homebrew/本地常用目录，空 env ({}) 不扫本机
+    const extraDirs = darwinBinDirs ?? (posixHome || pathVar ? DARWIN_BIN_DIRS : []);
+    for (const dir of extraDirs) candidates.push(resolve(dir, 'claude'));
+  }
 
   for (const path of candidates) {
     if (isBatchFile(path) && UNSAFE_CMD_PATH.test(path)) continue;
     if (fileMtime(path) === null) continue;
-    const inDesktop = desktopRoots.some((root) => {
-      const location = relative(root, path);
-      return location !== '..' && !location.startsWith(`..${sep}`) && !isAbsolute(location);
-    });
+    const inDesktop = desktopRoots.some((root) => isInside(root, path));
     return { path, kind: inDesktop ? 'desktop' : 'external' };
   }
-  return findDesktopClaude(desktopRoots);
+  return findDesktopClaude(desktopRoots, platform);
 }
 
 const CLAUDE_ENV_NAMES = new Set([
@@ -120,7 +150,8 @@ const CLAUDE_ENV_NAMES = new Set([
 const WINDOWS_CLAUDE_ENV_NAMES = new Set([...CLAUDE_ENV_NAMES].map((name) => name.toUpperCase()));
 const CREDENTIAL_ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|SESSION/i;
 
-function claudeCodeEnv(parent: NodeJS.ProcessEnv, windows: boolean): NodeJS.ProcessEnv {
+export function claudeCodeEnv(parent: NodeJS.ProcessEnv, platform: NodeJS.Platform, executable?: string): NodeJS.ProcessEnv {
+  const windows = platform === 'win32';
   const allowed = windows ? WINDOWS_CLAUDE_ENV_NAMES : CLAUDE_ENV_NAMES;
   const env: NodeJS.ProcessEnv = Object.create(null);
   // 阻止 Node 自动把父进程的覆盖率目录加回子进程环境。
@@ -134,6 +165,10 @@ function claudeCodeEnv(parent: NodeJS.ProcessEnv, windows: boolean): NodeJS.Proc
     env['LOGONSERVER'] = '';
     env['USERDOMAIN'] = '';
     env['USERNAME'] = '';
+  } else if (platform === 'darwin') {
+    if (parent['TMPDIR']) env['TMPDIR'] = parent['TMPDIR'];
+    // 从 Finder / Spotlight 启动的 GUI 应用 PATH 缺少 Homebrew/npm 路径，补齐以便 #!/usr/bin/env node 找到 node
+    if (executable) env['PATH'] = darwinChildPath(executable, env['PATH']);
   }
   env['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'] = '1';
   return env;
@@ -189,7 +224,7 @@ function runClaude(found: FoundClaudeCode, args: string[], timeoutMs: number): P
   const windows = process.platform === 'win32';
   const batch = isBatchFile(found.path);
   if (batch && UNSAFE_CMD_PATH.test(found.path)) return Promise.resolve({ type: 'spawn-error' });
-  const env = claudeCodeEnv(process.env, windows);
+  const env = claudeCodeEnv(process.env, process.platform, found.path);
   const exe = batch ? windowsSystemExecutable('cmd.exe') : found.path;
   // cmd 的 /s 去掉最外层引号，里面的引号保留带空格的路径；参数均为固定字面量。
   const commandArgs = batch ? ['/d', '/s', '/c', `""${found.path}" ${args.join(' ')}"`] : args;

@@ -1,0 +1,229 @@
+// macOS 适配层的单元测试：Antigravity 两步进程与监听端口解析、DeepSeek Key 权限检查、Codex/Claude 查找与子进程 PATH、磨砂判断和菜单栏细线几何。
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { claudeCodeEnv, findClaudeCode } from '../../src/main/claude-plugin';
+import { codexAppServerEnv, findCodexExe } from '../../src/main/core-host/codex-appserver';
+import { readDarwinDeepSeekKey } from '../../src/main/darwin/deepseek-key';
+import {
+  isAntigravityCommandLine,
+  isLanguageServerComm,
+  listAntigravityServers,
+  parseLsofOutput,
+  parsePsCommOutput,
+  parsePsCommandOutput,
+  type ProcessRunner,
+} from '../../src/main/darwin/processes';
+import { edgeLineRect, edgeWindowRect, inHotZone } from '../../src/main/geometry';
+import { decideGlass } from '../../src/main/glass-policy';
+
+const dir = mkdtempSync(join(tmpdir(), 'tokendock-darwin-'));
+afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+
+describe('macOS Antigravity 两步进程与端口解析', () => {
+  it('第一步 comm 筛选：支持带空格路径的 language_server，忽略 vim、python3 和非 language_server 进程', () => {
+    const comm = [
+      '  123 /Applications/Antigravity.app/Contents/Resources/bin/language_server',
+      '  456 /usr/bin/vim',
+      '  789 /usr/bin/python3',
+      ' 1024 /Applications/My App.app/bin/language_server_macos_arm',
+      ' 2048 /Applications/Other.app/Contents/MacOS/language_server',
+    ].join('\n');
+    expect(isLanguageServerComm('/Applications/My App.app/bin/language_server_macos_arm')).toBe(true);
+    expect(isLanguageServerComm('/usr/bin/vim')).toBe(false);
+    expect(isLanguageServerComm('/usr/bin/python3')).toBe(false);
+    expect(parsePsCommOutput(comm)).toEqual([123, 1024, 2048]);
+  });
+
+  it('第二步命令行筛选：只认带 --app_data_dir antigravity 的候选进程，windsurf 不算', () => {
+    const cmd = [
+      '  123 /Applications/Antigravity.app/Contents/Resources/bin/language_server --app_data_dir antigravity --port 1234',
+      ' 1024 /Applications/My App.app/bin/language_server_macos_arm --app_data_dir="antigravity"',
+      ' 2048 /Applications/Other.app/Contents/MacOS/language_server --app_data_dir windsurf',
+    ].join('\n');
+    expect(isAntigravityCommandLine('/Applications/Antigravity.app/bin/language_server --app_data_dir antigravity')).toBe(true);
+    expect(isAntigravityCommandLine('/Applications/Other.app/bin/language_server --app_data_dir windsurf')).toBe(false);
+    expect(parsePsCommandOutput(cmd)).toEqual([123, 1024]);
+  });
+
+  it('没有候选 language_server 时，不运行第二次 ps 和 lsof（不读取无关进程命令行）', async () => {
+    const run = vi.fn<ProcessRunner>(async () => [
+      '  100 /usr/bin/vim',
+      '  200 /usr/bin/python3',
+    ].join('\n'));
+    expect(await listAntigravityServers(run)).toEqual([]);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledWith('/bin/ps', ['-ww', '-xo', 'pid=,comm=']);
+  });
+
+  it('有候选进程时，仅对候选 PID 取命令行，并对命中 Antigravity 的 PID 查 lsof', async () => {
+    const run = vi.fn<ProcessRunner>(async (file, args) => {
+      if (file === '/bin/ps' && args.includes('pid=,comm=')) {
+        return [
+          '  123 /Applications/Antigravity.app/Contents/Resources/bin/language_server',
+          '  456 /Applications/Other.app/Contents/MacOS/language_server',
+          '  789 /usr/bin/python3',
+        ].join('\n');
+      }
+      if (file === '/bin/ps' && args.includes('-p')) {
+        return [
+          '  123 /Applications/Antigravity.app/Contents/Resources/bin/language_server --app_data_dir antigravity',
+          '  456 /Applications/Other.app/Contents/MacOS/language_server --app_data_dir windsurf',
+        ].join('\n');
+      }
+      return 'language_  123   user    7u  IPv4 0x1234      0t0  TCP 127.0.0.1:64292 (LISTEN)\n';
+    });
+    expect(await listAntigravityServers(run)).toEqual([{ pid: 123, listeningPorts: [64292] }]);
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(run).toHaveBeenNthCalledWith(2, '/bin/ps', ['-ww', '-o', 'pid=,command=', '-p', '123,456']);
+    expect(run).toHaveBeenNthCalledWith(3, '/usr/sbin/lsof', ['-nP', '-i4TCP', '-sTCP:LISTEN', '-a', '-p', '123'], { allowExit1: true });
+  });
+
+  it('从 lsof 输出里只解析 IPv4 的 127.0.0.1 / * 监听端口，拒绝 IPv6 [::1] 与非回环地址', () => {
+    const lsof = [
+      'COMMAND    PID   USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME',
+      'language_  123   user    7u  IPv4 0x1234567890abcdef      0t0  TCP 127.0.0.1:64292 (LISTEN)',
+      'language_  123   user    8u  IPv4 0x1234567890abcde0      0t0  TCP 127.0.0.1:64293 (LISTEN)',
+      'language_  123   user    9u  IPv6 0x1234567890abcde1      0t0  TCP [::1]:64294 (LISTEN)',
+      'language_  123   user   10u  IPv4 0x1234567890abcde2      0t0  TCP 192.168.1.2:9999 (LISTEN)',
+      'language_ 1024   user   11u  IPv4 0x1234567890abcde3      0t0  TCP *:5555 (LISTEN)',
+      'language_ 1024   user   12u  IPv6 0x1234567890abcde4      0t0  TCP *:6666 (LISTEN)',
+    ].join('\n');
+    const ports = parseLsofOutput(lsof);
+    expect(ports.get(123)).toEqual([64292, 64293]);
+    expect(ports.get(1024)).toEqual([5555]);
+  });
+});
+
+describe('macOS DeepSeek Key 权限检查与 Codex / Claude 查找', () => {
+  it('环境变量优先；deepseek.key 仅允许 0600 普通文件，拒绝 0644 和符号链接', () => {
+    const data = join(dir, 'data');
+    mkdirSync(data, { recursive: true });
+    expect(readDarwinDeepSeekKey({}, data)).toBeNull();
+    expect(readDarwinDeepSeekKey({ DEEPSEEK_API_KEY: 'synthetic-from-env' }, data)).toBe('synthetic-from-env');
+
+    if (process.platform !== 'win32') {
+      const keyFile = join(data, 'deepseek.key');
+      writeFileSync(keyFile, '  synthetic-from-file  \n');
+      chmodSync(keyFile, 0o600);
+      expect(readDarwinDeepSeekKey({}, data)).toBe('synthetic-from-file');
+      expect(readDarwinDeepSeekKey({ DEEPSEEK_API_KEY: 'synthetic-from-env' }, data)).toBe('synthetic-from-env');
+
+      chmodSync(keyFile, 0o644);
+      expect(readDarwinDeepSeekKey({}, data)).toBeNull();
+
+      const symDir = join(dir, 'data-symlink');
+      mkdirSync(symDir, { recursive: true });
+      const target = join(dir, 'target.key');
+      writeFileSync(target, 'synthetic-target\n');
+      chmodSync(target, 0o600);
+      symlinkSync(target, join(symDir, 'deepseek.key'));
+      expect(readDarwinDeepSeekKey({}, symDir)).toBeNull();
+    }
+  });
+
+  it('macOS 上能从 ChatGPT.app / Codex.app 应用包或 PATH 找到 codex', () => {
+    const apps = join(dir, 'apps');
+    const older = join(apps, 'Codex.app', 'Contents', 'Resources', 'codex');
+    const newer = join(apps, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli', 'CodexCLI.app', 'Contents', 'MacOS', 'codex');
+    mkdirSync(join(apps, 'Codex.app', 'Contents', 'Resources'), { recursive: true });
+    mkdirSync(join(apps, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli', 'CodexCLI.app', 'Contents', 'MacOS'), { recursive: true });
+    writeFileSync(older, '');
+    writeFileSync(newer, '');
+    utimesSync(older, 1_000, 1_000);
+    utimesSync(newer, 2_000, 2_000);
+    expect(findCodexExe({ HOME: dir }, 'darwin', [apps])).toBe(newer);
+
+    if (process.platform !== 'win32') {
+      const binDir = join(dir, 'bin');
+      mkdirSync(binDir, { recursive: true });
+      const cli = join(binDir, 'codex');
+      writeFileSync(cli, '');
+      expect(findCodexExe({ PATH: binDir }, 'darwin', [join(dir, 'empty-apps')])).toBe(cli);
+    }
+  });
+
+  it('macOS 上能找到桌面版内置（按版本号选最新）、外装及注入目录里的 Claude Code', () => {
+    const fakeHome = join(dir, 'mac-home');
+    const oldBin = join(fakeHome, 'Library', 'Application Support', 'Claude', 'claude-code', '2.1.99', 'old', 'claude.app', 'Contents', 'MacOS', 'claude');
+    const desktopBin = join(fakeHome, 'Library', 'Application Support', 'Claude', 'claude-code', '2.1.331', 'abc123', 'claude.app', 'Contents', 'MacOS', 'claude');
+    mkdirSync(join(fakeHome, 'Library', 'Application Support', 'Claude', 'claude-code', '2.1.99', 'old', 'claude.app', 'Contents', 'MacOS'), { recursive: true });
+    mkdirSync(join(fakeHome, 'Library', 'Application Support', 'Claude', 'claude-code', '2.1.331', 'abc123', 'claude.app', 'Contents', 'MacOS'), { recursive: true });
+    writeFileSync(oldBin, '');
+    writeFileSync(desktopBin, '');
+    utimesSync(oldBin, 2_000, 2_000);
+    utimesSync(desktopBin, 1_000, 1_000);
+    expect(findClaudeCode({ HOME: fakeHome, PATH: '/usr/bin:/bin' }, 'darwin', [])).toEqual({ path: desktopBin, kind: 'desktop' });
+
+    // PATH 只有 /usr/bin:/bin（模拟 Finder 启动）时，能从注入的目录找到 claude
+    const injectedBrew = join(dir, 'fake-homebrew-bin');
+    mkdirSync(injectedBrew, { recursive: true });
+    const brewClaude = join(injectedBrew, 'claude');
+    writeFileSync(brewClaude, '');
+    expect(findClaudeCode({ HOME: fakeHome, PATH: '/usr/bin:/bin' }, 'darwin', [injectedBrew])).toEqual({ path: brewClaude, kind: 'external' });
+
+    const localBin = join(fakeHome, '.local', 'bin', 'claude');
+    mkdirSync(join(fakeHome, '.local', 'bin'), { recursive: true });
+    writeFileSync(localBin, '');
+    expect(findClaudeCode({ HOME: fakeHome, PATH: '/usr/bin:/bin' }, 'darwin', [injectedBrew])).toEqual({ path: localBin, kind: 'external' });
+  });
+
+  it('darwin 子进程 PATH 含可执行文件所在目录与 Homebrew 目录（去重），win32 子进程 PATH 保持不变', () => {
+    const macClaudeEnv = claudeCodeEnv({ PATH: '/usr/bin:/bin:/opt/homebrew/bin' }, 'darwin', '/custom/node-bin/claude');
+    expect(macClaudeEnv['PATH']).toBe('/custom/node-bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin');
+
+    const winClaudeEnv = claudeCodeEnv({ Path: 'C:\\Windows\\System32' }, 'win32', 'C:\\Tools\\claude.exe');
+    expect(winClaudeEnv['Path']).toBe('C:\\Windows\\System32');
+    expect(winClaudeEnv['PATH']).toBeUndefined();
+
+    const macCodexEnv = codexAppServerEnv({ PATH: '/usr/bin:/bin:/usr/local/bin' }, 'darwin', '/custom/codex-bin/codex');
+    expect(macCodexEnv['PATH']).toBe('/custom/codex-bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin');
+
+    const winCodexEnv = codexAppServerEnv({ PaTh: 'C:\\Windows\\System32' }, 'win32', 'C:\\Tools\\codex.exe');
+    expect(winCodexEnv['PaTh']).toBe('C:\\Windows\\System32');
+    expect(winCodexEnv['PATH']).toBeUndefined();
+  });
+
+  it('TMPDIR 仅在 darwin 传给 claude 和 codex 子进程，win32 与 linux 均不传', () => {
+    const hasAnyTmpdir = (env: NodeJS.ProcessEnv) => Object.keys(env).some((k) => k.toUpperCase() === 'TMPDIR');
+    for (const buildEnv of [claudeCodeEnv, codexAppServerEnv]) {
+      const winEnv = buildEnv({ TMPDIR: 'C:\\tmp1', TmpDir: 'C:\\tmp2' }, 'win32');
+      expect(hasAnyTmpdir(winEnv)).toBe(false);
+
+      const linuxEnv = buildEnv({ TMPDIR: '/tmp/synthetic-linux' }, 'linux');
+      expect(hasAnyTmpdir(linuxEnv)).toBe(false);
+
+      const darwinWithTmp = buildEnv({ TMPDIR: '/var/folders/synthetic/' }, 'darwin');
+      expect(darwinWithTmp['TMPDIR']).toBe('/var/folders/synthetic/');
+
+      const darwinWithoutTmp = buildEnv({}, 'darwin');
+      expect('TMPDIR' in darwinWithoutTmp).toBe(false);
+    }
+  });
+});
+
+describe('macOS 磨砂与菜单栏避让', () => {
+  it('macOS 下不校验 Windows 版本号，仍遵守高对比度、降低透明度和强制退路', () => {
+    const base = { forced: false, isDarwin: true, windowsBuild: 0, highContrast: false, transparencyEnabled: true, energySaver: false };
+    expect(decideGlass(base)).toEqual({ mode: 'frosted' });
+    expect(decideGlass({ ...base, transparencyEnabled: false })).toEqual({ mode: 'fallback', reason: 'transparency-off' });
+    expect(decideGlass({ ...base, highContrast: true })).toEqual({ mode: 'fallback', reason: 'high-contrast' });
+    expect(decideGlass({ ...base, forced: true })).toEqual({ mode: 'fallback', reason: 'forced' });
+  });
+
+  it('顶部自动隐藏细线仅在 macOS 贴着 workArea.y 避开菜单栏，Windows 保持贴着 bounds.y', () => {
+    const bounds = { x: 0, y: 0, width: 1512, height: 982 };
+    const workArea = { x: 0, y: 38, width: 1512, height: 900 };
+
+    expect(edgeLineRect('top', bounds, workArea, 'win32').y).toBe(0);
+    expect(edgeWindowRect('top', bounds, workArea, 'win32').y).toBe(0);
+    expect(inHotZone('top', { x: 756, y: 0 }, bounds, workArea, 'win32')).toBe(true);
+    expect(inHotZone('top', { x: 756, y: 38 }, bounds, workArea, 'win32')).toBe(false);
+
+    expect(edgeLineRect('top', bounds, workArea, 'darwin').y).toBe(38);
+    expect(edgeWindowRect('top', bounds, workArea, 'darwin').y).toBe(38);
+    expect(inHotZone('top', { x: 756, y: 38 }, bounds, workArea, 'darwin')).toBe(true);
+    expect(inHotZone('top', { x: 756, y: 0 }, bounds, workArea, 'darwin')).toBe(false);
+  });
+});

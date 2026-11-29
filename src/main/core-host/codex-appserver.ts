@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { DARWIN_BIN_DIRS, darwinChildPath } from '../darwin/child-path';
 
 const TIMEOUT_MS = 30_000;
 const CODEX_ENV_NAMES = new Set([
@@ -21,7 +22,7 @@ const CODEX_ENV_NAMES = new Set([
 const WINDOWS_CODEX_ENV_NAMES = new Set([...CODEX_ENV_NAMES].map((name) => name.toUpperCase()));
 const CREDENTIAL_ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|SESSION/i;
 
-function codexAppServerEnv(parent: NodeJS.ProcessEnv, platform: NodeJS.Platform): NodeJS.ProcessEnv {
+export function codexAppServerEnv(parent: NodeJS.ProcessEnv, platform: NodeJS.Platform, executable?: string): NodeJS.ProcessEnv {
   const windows = platform === 'win32';
   const allowed = windows ? WINDOWS_CODEX_ENV_NAMES : CODEX_ENV_NAMES;
   const env: NodeJS.ProcessEnv = Object.create(null);
@@ -35,41 +36,96 @@ function codexAppServerEnv(parent: NodeJS.ProcessEnv, platform: NodeJS.Platform)
     env['LOGONSERVER'] = '';
     env['USERDOMAIN'] = '';
     env['USERNAME'] = '';
+  } else if (platform === 'darwin') {
+    if (parent['TMPDIR']) env['TMPDIR'] = parent['TMPDIR'];
+    // 从 Finder / Spotlight 启动的 GUI 应用 PATH 缺少 Homebrew/npm 路径，补齐以便 #!/usr/bin/env node 找到 node
+    if (executable) env['PATH'] = darwinChildPath(executable, env['PATH']);
   }
   return env;
 }
 
-/** 找 codex.exe：CODEX_BIN 优先；否则 %LOCALAPPDATA%\OpenAI\Codex\bin\<版本>\codex.exe 里修改时间最新的（跳过 .staging）。 */
-export function findCodexExe(env: NodeJS.ProcessEnv = process.env): string | null {
+const DARWIN_BUNDLE_REL_PATHS = [
+  join('ChatGPT.app', 'Contents', 'Resources', 'codex-cli', 'CodexCLI.app', 'Contents', 'MacOS', 'codex'),
+  join('ChatGPT.app', 'Contents', 'Resources', 'codex-cli', 'bin', 'codex'),
+  join('Codex.app', 'Contents', 'Resources', 'codex-cli', 'CodexCLI.app', 'Contents', 'MacOS', 'codex'),
+  join('Codex.app', 'Contents', 'Resources', 'codex'),
+];
+
+function isFile(p: string): boolean {
+  try {
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function findDarwinCodex(env: NodeJS.ProcessEnv, appDirs?: string[]): string | null {
+  const home = env['HOME'];
+  const pathVar = env['PATH'];
+  // 单元测试传空 env（{}）时不扫描本机目录，保持测试确定性
+  if (!appDirs && !home && !pathVar) return null;
+
+  const roots = appDirs ?? ['/Applications', ...(home ? [join(home, 'Applications')] : [])];
+  let best: { path: string; mtime: number } | null = null;
+  for (const root of roots) {
+    for (const rel of DARWIN_BUNDLE_REL_PATHS) {
+      const p = join(root, rel);
+      try {
+        const st = statSync(p);
+        if (st.isFile() && (!best || st.mtimeMs > best.mtime)) best = { path: p, mtime: st.mtimeMs };
+      } catch {
+        // 未安装对应的应用包
+      }
+    }
+  }
+  if (best) return best.path;
+
+  const binDirs = [
+    ...(pathVar ? pathVar.split(':').filter(Boolean) : []),
+    ...DARWIN_BIN_DIRS,
+    ...(home ? [join(home, '.local', 'bin')] : []),
+  ];
+  for (const dir of new Set(binDirs)) {
+    const p = join(dir, 'codex');
+    if (isFile(p)) return p;
+  }
+  return null;
+}
+
+/** 找本机 codex：CODEX_BIN 优先；Windows 查 %LOCALAPPDATA%\OpenAI\Codex\bin\<版本>\codex.exe；macOS 查 ChatGPT/Codex 应用包及 PATH。 */
+export function findCodexExe(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  darwinAppDirs?: string[],
+): string | null {
   const fromEnv = env['CODEX_BIN'];
-  if (fromEnv) {
+  if (fromEnv) return isFile(fromEnv) ? fromEnv : null;
+
+  const local = env['LOCALAPPDATA'];
+  if (local) {
+    const root = join(local, 'OpenAI', 'Codex', 'bin');
+    let best: { path: string; mtime: number } | null = null;
+    let dirs: string[] = [];
     try {
-      return statSync(fromEnv).isFile() ? fromEnv : null;
+      dirs = readdirSync(root);
     } catch {
       return null;
     }
-  }
-  const local = env['LOCALAPPDATA'];
-  if (!local) return null;
-  const root = join(local, 'OpenAI', 'Codex', 'bin');
-  let best: { path: string; mtime: number } | null = null;
-  let dirs: string[] = [];
-  try {
-    dirs = readdirSync(root);
-  } catch {
-    return null;
-  }
-  for (const d of dirs) {
-    if (d.includes('.staging')) continue;
-    const p = join(root, d, 'codex.exe');
-    try {
-      const st = statSync(p);
-      if (st.isFile() && (!best || st.mtimeMs > best.mtime)) best = { path: p, mtime: st.mtimeMs };
-    } catch {
-      // 这个版本目录里没有 codex.exe
+    for (const d of dirs) {
+      if (d.includes('.staging')) continue;
+      const p = join(root, d, 'codex.exe');
+      try {
+        const st = statSync(p);
+        if (st.isFile() && (!best || st.mtimeMs > best.mtime)) best = { path: p, mtime: st.mtimeMs };
+      } catch {
+        // 这个版本目录里没有 codex.exe
+      }
     }
+    return best?.path ?? null;
   }
-  return best?.path ?? null;
+
+  if (platform === 'darwin') return findDarwinCodex(env, darwinAppDirs);
+  return null;
 }
 
 /** 读一次额度。没装 Codex、启动失败、超时、出错都返回 null（调用方保留上次的值）。 */
@@ -80,7 +136,7 @@ export function readCodexRateLimits(exe: string | null = findCodexExe(), args: s
     const child = spawn(exe, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      env: codexAppServerEnv(process.env, process.platform),
+      env: codexAppServerEnv(process.env, process.platform, exe),
     });
     const finish = (value: unknown | null) => {
       if (settled) return;

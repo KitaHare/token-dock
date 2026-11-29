@@ -183,6 +183,8 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
     void update({ orientation: next }, `[data-orient="${next}"]`);
   }
 
+  const layers = api.platform === 'darwin' ? LAYERS.filter((l) => l.value !== 'appbar') : LAYERS;
+
   return (
     <div className="settings" ref={rootRef} role="dialog" aria-labelledby="settingsTitle">
       <header>
@@ -213,7 +215,7 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
         </section>
         <section>
           <h2>显示方式</h2>
-          {LAYERS.map((l) => (
+          {layers.map((l) => (
             <label className="radio" key={l.value}>
               <input type="radio" name="layer" value={l.value} checked={settings.layer === l.value} onChange={() => void update({ layer: l.value })} />
               <span>{l.label}<span className="hint">{l.hint}</span></span>

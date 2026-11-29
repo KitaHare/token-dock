@@ -13,9 +13,8 @@ import { ResetCreditService, parseCodexResetCredits } from '../../core/providers
 import { UsageStore } from '../../core/storage/usage-store';
 import type { Settings } from '../../shared/contracts';
 import { rawRequest } from '../net/raw-request';
-import { listAntigravityServers } from '../win32/processes';
+import { listAntigravityServers, readDeepSeekKey } from '../platform';
 import { setDeepSeekKeyInjected } from '../deepseek-key';
-import { readDeepSeekKey } from '../win32/registry';
 import { readCodexRateLimits } from './codex-appserver';
 import { CoreHost } from './host';
 import type { FromCore, ToCore } from './protocol';

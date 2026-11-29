@@ -120,21 +120,27 @@ function deepseekVerdict(state: ProviderState | undefined, reading: BalanceReadi
   if (!status || status.ok) return reading ? { status: 'live', issue: null, notice: null } : { status: 'loading', issue: null, notice: null };
 
   if (status.code === 'no-key') {
+    const how = process.platform === 'darwin'
+      ? '在 ~/.token-dock/deepseek.key 里填入 Key 并运行 chmod 600 ~/.token-dock/deepseek.key（或设置环境变量 DEEPSEEK_API_KEY）'
+      : '在 Windows 用户环境变量里新建 DEEPSEEK_API_KEY';
     return {
       status: reading ? 'stale' : 'never',
       issue: 'no-key',
       notice: {
         title: '没设 DeepSeek 的 API Key',
-        text: '在 Windows 用户环境变量里新建 DEEPSEEK_API_KEY，保存后点小条上的刷新按钮就能生效，不用重启 TokenDock。不用 DeepSeek 的话，可以在设置里不显示它。',
+        text: `${how}，保存后点小条上的刷新按钮就能生效，不用重启 TokenDock。不用 DeepSeek 的话，可以在设置里不显示它。`,
         badge: BADGE.noKey,
       },
     };
   }
   const issue: ProviderIssue = status.code === 'http-error' ? 'http-error' : status.code === 'bad-format' ? 'bad-format' : 'network';
   const lead = reading ? '显示的是上次查到的余额。' : '';
+  const keyWhere = process.platform === 'darwin'
+    ? ' ~/.token-dock/deepseek.key（权限需为 600）或环境变量 DEEPSEEK_API_KEY'
+    : '环境变量 DEEPSEEK_API_KEY';
   const text =
     issue === 'http-error'
-      ? `${lead}DeepSeek 拒绝了查询，可能是 API Key 填错或已失效；改好环境变量 DEEPSEEK_API_KEY 后，点小条上的刷新按钮重试。`
+      ? `${lead}DeepSeek 拒绝了查询，可能是 API Key 填错或已失效；改好${keyWhere} 后，点小条上的刷新按钮重试。`
       : issue === 'bad-format'
         ? `${lead}DeepSeek 返回的数据格式不认识，可能接口改了；稍后自动重试。`
         : `${lead}检查网络或代理后，点小条上的刷新按钮重试。`;

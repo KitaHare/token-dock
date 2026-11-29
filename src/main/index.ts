@@ -165,6 +165,10 @@ function applyAutostart(on: boolean): void {
     log('开发模式不写开机自启');
     return;
   }
+  if (process.platform === 'darwin') {
+    app.setLoginItemSettings({ openAtLogin: on });
+    return;
+  }
   // 只写 HKCU\Software\Microsoft\Windows\CurrentVersion\Run\TokenDock（PROJECT.md 已批准）
   app.setLoginItemSettings({ openAtLogin: on, name: 'TokenDock', path: process.execPath, args: [] });
 }
@@ -330,10 +334,15 @@ on(IPC.contextMenu, () => wm.showContextMenu());
 
 // ---------- 生命周期 ----------
 
+let readyForActivate = false;
 app.on('second-instance', () => wm.openSettings());
+app.on('activate', () => {
+  if (readyForActivate) wm.openSettings();
+});
 
 app.whenReady().then(() => {
   log(`启动 TokenDock ${app.getVersion()}`);
+  if (process.platform === 'darwin') app.dock?.hide();
   // 界面进程一律不许联网（C-002）：只放行本地页面和开发时的本机服务
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
     callback({ cancel: !isRendererRequestAllowed(details.url, devRendererUrl) });
@@ -343,7 +352,9 @@ app.whenReady().then(() => {
   tray = new Tray(trayIcon());
   tray.setToolTip('TokenDock');
   tray.setContextMenu(Menu.buildFromTemplate(wm.menuTemplate()));
-  tray.on('click', () => wm.openSettings());
+  if (process.platform !== 'darwin') tray.on('click', () => wm.openSettings());
+  // 避免 macOS 首次启动或开机自启时触发的 activate 把设置窗口弹出来；启动完成后用户再次打开应用再响应
+  setTimeout(() => { readyForActivate = true; }, 1_000);
 });
 
 // 托盘程序：关掉设置窗口不退出

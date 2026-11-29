@@ -18,8 +18,8 @@
     "check:network": "node scripts/check-network.mjs",
     "check:privacy": "node scripts/check-privacy.mjs",
     "status": "electron scripts/print-status.mjs",
-    "check:totals-script": "python -I scripts/verify-totals.py --self-test",
-    "check:dashboard-script": "python -I scripts/verify-dashboard.py --self-test"
+    "check:totals-script": "node -e \"import('node:child_process').then(({spawnSync})=>{const r=spawnSync(process.platform==='win32'?'python':'python3',['-I','scripts/verify-totals.py','--self-test'],{stdio:'inherit'});process.exit(r.status??1)})\"",
+    "check:dashboard-script": "node -e \"import('node:child_process').then(({spawnSync})=>{const r=spawnSync(process.platform==='win32'?'python':'python3',['-I','scripts/verify-dashboard.py','--self-test'],{stdio:'inherit'});process.exit(r.status??1)})\""
   },
   "dependencies": {
     "koffi": "3.3.7",

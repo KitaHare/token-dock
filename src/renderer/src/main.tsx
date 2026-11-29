@@ -27,6 +27,8 @@ function App() {
   return <div className="edge-line" aria-hidden="true" />;
 }
 
+if (api.platform) document.documentElement.dataset.platform = api.platform;
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

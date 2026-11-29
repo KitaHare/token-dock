@@ -283,6 +283,7 @@ export type ClaudePluginInstallResult =
 /** 预加载脚本暴露给界面的 window.tokendock。 */
 export interface TokenDockApi {
   view: ViewName;
+  platform?: string;
   getInitial(): Promise<InitialState>;
   onSnapshot(cb: (s: DockSnapshot) => void): () => void;
   onSettingsChanged(cb: (s: Settings) => void): () => void;
