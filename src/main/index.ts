@@ -334,8 +334,11 @@ on(IPC.contextMenu, () => wm.showContextMenu());
 
 // ---------- 生命周期 ----------
 
+let readyForActivate = false;
 app.on('second-instance', () => wm.openSettings());
-app.on('activate', () => wm.openSettings());
+app.on('activate', () => {
+  if (readyForActivate) wm.openSettings();
+});
 
 app.whenReady().then(() => {
   log(`启动 TokenDock ${app.getVersion()}`);
@@ -350,6 +353,8 @@ app.whenReady().then(() => {
   tray.setToolTip('TokenDock');
   tray.setContextMenu(Menu.buildFromTemplate(wm.menuTemplate()));
   if (process.platform !== 'darwin') tray.on('click', () => wm.openSettings());
+  // 避免 macOS 首次启动或开机自启时触发的 activate 把设置窗口弹出来；启动完成后用户再次打开应用再响应
+  setTimeout(() => { readyForActivate = true; }, 1_000);
 });
 
 // 托盘程序：关掉设置窗口不退出

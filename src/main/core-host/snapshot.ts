@@ -121,7 +121,7 @@ function deepseekVerdict(state: ProviderState | undefined, reading: BalanceReadi
 
   if (status.code === 'no-key') {
     const how = process.platform === 'darwin'
-      ? '在 ~/.token-dock/deepseek.key 里填入 Key（或设置环境变量 DEEPSEEK_API_KEY）'
+      ? '在 ~/.token-dock/deepseek.key 里填入 Key 并运行 chmod 600 ~/.token-dock/deepseek.key（或设置环境变量 DEEPSEEK_API_KEY）'
       : '在 Windows 用户环境变量里新建 DEEPSEEK_API_KEY';
     return {
       status: reading ? 'stale' : 'never',
@@ -135,10 +135,12 @@ function deepseekVerdict(state: ProviderState | undefined, reading: BalanceReadi
   }
   const issue: ProviderIssue = status.code === 'http-error' ? 'http-error' : status.code === 'bad-format' ? 'bad-format' : 'network';
   const lead = reading ? '显示的是上次查到的余额。' : '';
-  const keyWhere = process.platform === 'darwin' ? '~/.token-dock/deepseek.key 或环境变量 DEEPSEEK_API_KEY' : '环境变量 DEEPSEEK_API_KEY';
+  const keyWhere = process.platform === 'darwin'
+    ? ' ~/.token-dock/deepseek.key（权限需为 600）或环境变量 DEEPSEEK_API_KEY'
+    : '环境变量 DEEPSEEK_API_KEY';
   const text =
     issue === 'http-error'
-      ? `${lead}DeepSeek 拒绝了查询，可能是 API Key 填错或已失效；改好 ${keyWhere} 后，点小条上的刷新按钮重试。`
+      ? `${lead}DeepSeek 拒绝了查询，可能是 API Key 填错或已失效；改好${keyWhere} 后，点小条上的刷新按钮重试。`
       : issue === 'bad-format'
         ? `${lead}DeepSeek 返回的数据格式不认识，可能接口改了；稍后自动重试。`
         : `${lead}检查网络或代理后，点小条上的刷新按钮重试。`;

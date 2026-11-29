@@ -53,7 +53,7 @@ async function save($: EngineInterface, limits: readonly Limit[], changed: reado
   // 用 API Key（不是订阅）时没有额度窗口；spend_limit 是网关自己的估算，不记
   const shown = limits.filter(l => KINDS.includes(l.kind))
   if (shown.length === 0) return
-  // 写用户目录，不写 AppData：Windows 读 USERPROFILE，macOS/Linux 读 HOME
+  // 写用户目录，不写 AppData：Claude 桌面版是打包应用，写进 AppData 的文件可能被系统重定向，TokenDock 看不到；macOS 读 HOME
   const winHome = await $.env.get('USERPROFILE')
   const home = winHome || (await $.env.get('HOME'))
   if (!home) return

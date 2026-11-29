@@ -45,7 +45,7 @@ const top = [...new Set(files.map((f) => f.split('/')[1]))].sort();
 const problems = [];
 if (top.join(',') !== 'node_modules,out,package.json') problems.push(`包里顶层只该有 out、node_modules、package.json，实际是 ${top.join('、')}`);
 if (files.some((f) => /(^|\/)\.git(\/|$)/.test(f))) problems.push('包里有 .git');
-if (!isMac && !files.includes('/node_modules/koffi/src/koffi/index.js')) problems.push('包里缺 koffi 的源码文件');
+if (!files.includes('/node_modules/koffi/src/koffi/index.js')) problems.push('包里缺 koffi 的源码文件');
 const check = spawnSync(exePath, [join(appDir, 'scripts', 'check-package.mjs'), asarPath], {
   env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
   encoding: 'utf8',
@@ -58,4 +58,4 @@ if (problems.length > 0) {
   console.error(`打包自检没通过：\n${problems.join('\n')}`);
   process.exit(1);
 }
-console.log(isMac ? '打包自检通过：包里只有构建结果、依赖和 package.json；node:sqlite 能加载' : '打包自检通过：包里只有构建结果、依赖和 package.json；koffi、node:sqlite 都能加载');
+console.log('打包自检通过：包里只有构建结果、依赖和 package.json；koffi、node:sqlite 都能加载');

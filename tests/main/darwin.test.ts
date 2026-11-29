@@ -1,30 +1,83 @@
-// macOS 适配层的单元测试：Antigravity 进程与监听端口解析、DeepSeek Key 读取、Codex 查找、磨砂判断和菜单栏细线几何。
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+// macOS 适配层的单元测试：Antigravity 两步进程与监听端口解析、DeepSeek Key 权限检查、Codex/Claude 查找与子进程 PATH、磨砂判断和菜单栏细线几何。
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
-import { findClaudeCode } from '../../src/main/claude-plugin';
-import { findCodexExe } from '../../src/main/core-host/codex-appserver';
-import { createCodexAppServerCache, parseCodexAppServerRateLimits } from '../../src/core/providers/codex-quota';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { claudeCodeEnv, findClaudeCode } from '../../src/main/claude-plugin';
+import { codexAppServerEnv, findCodexExe } from '../../src/main/core-host/codex-appserver';
 import { readDarwinDeepSeekKey } from '../../src/main/darwin/deepseek-key';
-import { isAntigravityCommandLine, parseLsofOutput, parsePsOutput } from '../../src/main/darwin/processes';
-import { edgeLineRect, edgeWindowRect } from '../../src/main/geometry';
+import {
+  isAntigravityCommandLine,
+  isLanguageServerComm,
+  listAntigravityServers,
+  parseLsofOutput,
+  parsePsCommOutput,
+  parsePsCommandOutput,
+  type ProcessRunner,
+} from '../../src/main/darwin/processes';
+import { edgeLineRect, edgeWindowRect, inHotZone } from '../../src/main/geometry';
 import { decideGlass } from '../../src/main/glass-policy';
 
 const dir = mkdtempSync(join(tmpdir(), 'tokendock-darwin-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
 
-describe('macOS Antigravity 进程与端口解析', () => {
-  it('只认 language_server 且命令行带 --app_data_dir antigravity 的进程', () => {
-    const ps = [
+describe('macOS Antigravity 两步进程与端口解析', () => {
+  it('第一步 comm 筛选：支持带空格路径的 language_server，忽略 vim、python3 和非 language_server 进程', () => {
+    const comm = [
+      '  123 /Applications/Antigravity.app/Contents/Resources/bin/language_server',
+      '  456 /usr/bin/vim',
+      '  789 /usr/bin/python3',
+      ' 1024 /Applications/My App.app/bin/language_server_macos_arm',
+      ' 2048 /Applications/Other.app/Contents/MacOS/language_server',
+    ].join('\n');
+    expect(isLanguageServerComm('/Applications/My App.app/bin/language_server_macos_arm')).toBe(true);
+    expect(isLanguageServerComm('/usr/bin/vim')).toBe(false);
+    expect(isLanguageServerComm('/usr/bin/python3')).toBe(false);
+    expect(parsePsCommOutput(comm)).toEqual([123, 1024, 2048]);
+  });
+
+  it('第二步命令行筛选：只认带 --app_data_dir antigravity 的候选进程，windsurf 不算', () => {
+    const cmd = [
       '  123 /Applications/Antigravity.app/Contents/Resources/bin/language_server --app_data_dir antigravity --port 1234',
-      '  456 /Applications/Other.app/Contents/MacOS/language_server --app_data_dir windsurf',
-      '  789 /usr/bin/python3 --app_data_dir antigravity',
       ' 1024 /Applications/My App.app/bin/language_server_macos_arm --app_data_dir="antigravity"',
+      ' 2048 /Applications/Other.app/Contents/MacOS/language_server --app_data_dir windsurf',
     ].join('\n');
     expect(isAntigravityCommandLine('/Applications/Antigravity.app/bin/language_server --app_data_dir antigravity')).toBe(true);
-    expect(isAntigravityCommandLine('/Applications/Other.app/bin/language_server --app_data_dir other')).toBe(false);
-    expect(parsePsOutput(ps)).toEqual([123, 1024]);
+    expect(isAntigravityCommandLine('/Applications/Other.app/bin/language_server --app_data_dir windsurf')).toBe(false);
+    expect(parsePsCommandOutput(cmd)).toEqual([123, 1024]);
+  });
+
+  it('没有候选 language_server 时，不运行第二次 ps 和 lsof（不读取无关进程命令行）', async () => {
+    const run = vi.fn<ProcessRunner>(async () => [
+      '  100 /usr/bin/vim',
+      '  200 /usr/bin/python3',
+    ].join('\n'));
+    expect(await listAntigravityServers(run)).toEqual([]);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledWith('/bin/ps', ['-ww', '-xo', 'pid=,comm=']);
+  });
+
+  it('有候选进程时，仅对候选 PID 取命令行，并对命中 Antigravity 的 PID 查 lsof', async () => {
+    const run = vi.fn<ProcessRunner>(async (file, args) => {
+      if (file === '/bin/ps' && args.includes('pid=,comm=')) {
+        return [
+          '  123 /Applications/Antigravity.app/Contents/Resources/bin/language_server',
+          '  456 /Applications/Other.app/Contents/MacOS/language_server',
+          '  789 /usr/bin/python3',
+        ].join('\n');
+      }
+      if (file === '/bin/ps' && args.includes('-p')) {
+        return [
+          '  123 /Applications/Antigravity.app/Contents/Resources/bin/language_server --app_data_dir antigravity',
+          '  456 /Applications/Other.app/Contents/MacOS/language_server --app_data_dir windsurf',
+        ].join('\n');
+      }
+      return 'language_  123   user    7u  IPv4 0x1234      0t0  TCP 127.0.0.1:64292 (LISTEN)\n';
+    });
+    expect(await listAntigravityServers(run)).toEqual([{ pid: 123, listeningPorts: [64292] }]);
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(run).toHaveBeenNthCalledWith(2, '/bin/ps', ['-ww', '-o', 'pid=,command=', '-p', '123,456']);
+    expect(run).toHaveBeenNthCalledWith(3, '/usr/sbin/lsof', ['-nP', '-i4TCP', '-sTCP:LISTEN', '-a', '-p', '123'], { allowExit1: true });
   });
 
   it('从 lsof 输出里只解析 IPv4 的 127.0.0.1 / * 监听端口，拒绝 IPv6 [::1] 与非回环地址', () => {
@@ -43,14 +96,31 @@ describe('macOS Antigravity 进程与端口解析', () => {
   });
 });
 
-describe('macOS DeepSeek Key 与 Codex 查找', () => {
-  it('环境变量优先，否则读数据目录下的 deepseek.key', () => {
+describe('macOS DeepSeek Key 权限检查与 Codex / Claude 查找', () => {
+  it('环境变量优先；deepseek.key 仅允许 0600 普通文件，拒绝 0644 和符号链接', () => {
     const data = join(dir, 'data');
     mkdirSync(data, { recursive: true });
     expect(readDarwinDeepSeekKey({}, data)).toBeNull();
-    writeFileSync(join(data, 'deepseek.key'), '  synthetic-from-file  \n');
-    expect(readDarwinDeepSeekKey({}, data)).toBe('synthetic-from-file');
     expect(readDarwinDeepSeekKey({ DEEPSEEK_API_KEY: 'synthetic-from-env' }, data)).toBe('synthetic-from-env');
+
+    if (process.platform !== 'win32') {
+      const keyFile = join(data, 'deepseek.key');
+      writeFileSync(keyFile, '  synthetic-from-file  \n');
+      chmodSync(keyFile, 0o600);
+      expect(readDarwinDeepSeekKey({}, data)).toBe('synthetic-from-file');
+      expect(readDarwinDeepSeekKey({ DEEPSEEK_API_KEY: 'synthetic-from-env' }, data)).toBe('synthetic-from-env');
+
+      chmodSync(keyFile, 0o644);
+      expect(readDarwinDeepSeekKey({}, data)).toBeNull();
+
+      const symDir = join(dir, 'data-symlink');
+      mkdirSync(symDir, { recursive: true });
+      const target = join(dir, 'target.key');
+      writeFileSync(target, 'synthetic-target\n');
+      chmodSync(target, 0o600);
+      symlinkSync(target, join(symDir, 'deepseek.key'));
+      expect(readDarwinDeepSeekKey({}, symDir)).toBeNull();
+    }
   });
 
   it('macOS 上能从 ChatGPT.app / Codex.app 应用包或 PATH 找到 codex', () => {
@@ -74,7 +144,7 @@ describe('macOS DeepSeek Key 与 Codex 查找', () => {
     }
   });
 
-  it('macOS 上能找到桌面版内置（按版本号选最新）和外装的 Claude Code', () => {
+  it('macOS 上能找到桌面版内置（按版本号选最新）、外装及注入目录里的 Claude Code', () => {
     const fakeHome = join(dir, 'mac-home');
     const oldBin = join(fakeHome, 'Library', 'Application Support', 'Claude', 'claude-code', '2.1.99', 'old', 'claude.app', 'Contents', 'MacOS', 'claude');
     const desktopBin = join(fakeHome, 'Library', 'Application Support', 'Claude', 'claude-code', '2.1.331', 'abc123', 'claude.app', 'Contents', 'MacOS', 'claude');
@@ -84,12 +154,35 @@ describe('macOS DeepSeek Key 与 Codex 查找', () => {
     writeFileSync(desktopBin, '');
     utimesSync(oldBin, 2_000, 2_000);
     utimesSync(desktopBin, 1_000, 1_000);
-    expect(findClaudeCode({ HOME: fakeHome, PATH: join(dir, 'nope') }, 'darwin')).toEqual({ path: desktopBin, kind: 'desktop' });
+    expect(findClaudeCode({ HOME: fakeHome, PATH: '/usr/bin:/bin' }, 'darwin', [])).toEqual({ path: desktopBin, kind: 'desktop' });
+
+    // PATH 只有 /usr/bin:/bin（模拟 Finder 启动）时，能从注入的目录找到 claude
+    const injectedBrew = join(dir, 'fake-homebrew-bin');
+    mkdirSync(injectedBrew, { recursive: true });
+    const brewClaude = join(injectedBrew, 'claude');
+    writeFileSync(brewClaude, '');
+    expect(findClaudeCode({ HOME: fakeHome, PATH: '/usr/bin:/bin' }, 'darwin', [injectedBrew])).toEqual({ path: brewClaude, kind: 'external' });
 
     const localBin = join(fakeHome, '.local', 'bin', 'claude');
     mkdirSync(join(fakeHome, '.local', 'bin'), { recursive: true });
     writeFileSync(localBin, '');
-    expect(findClaudeCode({ HOME: fakeHome, PATH: join(dir, 'nope') }, 'darwin')).toEqual({ path: localBin, kind: 'external' });
+    expect(findClaudeCode({ HOME: fakeHome, PATH: '/usr/bin:/bin' }, 'darwin', [injectedBrew])).toEqual({ path: localBin, kind: 'external' });
+  });
+
+  it('darwin 子进程 PATH 含可执行文件所在目录与 Homebrew 目录（去重），win32 子进程 PATH 保持不变', () => {
+    const macClaudeEnv = claudeCodeEnv({ PATH: '/usr/bin:/bin:/opt/homebrew/bin' }, 'darwin', '/custom/node-bin/claude');
+    expect(macClaudeEnv['PATH']).toBe('/custom/node-bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin');
+
+    const winClaudeEnv = claudeCodeEnv({ Path: 'C:\\Windows\\System32' }, 'win32', 'C:\\Tools\\claude.exe');
+    expect(winClaudeEnv['Path']).toBe('C:\\Windows\\System32');
+    expect(winClaudeEnv['PATH']).toBeUndefined();
+
+    const macCodexEnv = codexAppServerEnv({ PATH: '/usr/bin:/bin:/usr/local/bin' }, 'darwin', '/custom/codex-bin/codex');
+    expect(macCodexEnv['PATH']).toBe('/custom/codex-bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin');
+
+    const winCodexEnv = codexAppServerEnv({ PaTh: 'C:\\Windows\\System32' }, 'win32', 'C:\\Tools\\codex.exe');
+    expect(winCodexEnv['PaTh']).toBe('C:\\Windows\\System32');
+    expect(winCodexEnv['PATH']).toBeUndefined();
   });
 });
 
@@ -102,62 +195,18 @@ describe('macOS 磨砂与菜单栏避让', () => {
     expect(decideGlass({ ...base, forced: true })).toEqual({ mode: 'fallback', reason: 'forced' });
   });
 
-  it('顶部自动隐藏细线贴着 workArea.y，避开 macOS 菜单栏', () => {
+  it('顶部自动隐藏细线仅在 macOS 贴着 workArea.y 避开菜单栏，Windows 保持贴着 bounds.y', () => {
     const bounds = { x: 0, y: 0, width: 1512, height: 982 };
     const workArea = { x: 0, y: 38, width: 1512, height: 900 };
-    expect(edgeLineRect('top', bounds, workArea).y).toBe(38);
-    expect(edgeWindowRect('top', bounds, workArea).y).toBe(38);
-  });
 
-  it('从 codex app-server 的 account/rateLimits/read 返回值解析实时 5 小时、周额度和套餐', () => {
-    const now = Date.UTC(2026, 10, 28, 15, 0, 0);
-    const reading = parseCodexAppServerRateLimits({
-      rateLimits: {
-        limitId: 'codex',
-        planType: 'team',
-        primary: { usedPercent: 2, windowDurationMins: 300, resetsAt: 1_795_896_660 },
-        secondary: { usedPercent: 28, windowDurationMins: 10_080, resetsAt: 1_796_394_259 },
-      },
-    }, now);
-    expect(reading).toEqual({
-      provider: 'codex',
-      plan: 'Team',
-      seenAt: now,
-      fiveHour: { usedPercent: 2, resetsAt: 1_795_896_660_000 },
-      week: { usedPercent: 28, resetsAt: 1_796_394_259_000 },
-    });
-    expect(parseCodexAppServerRateLimits({ rateLimits: { limitId: 'other' } }, now)).toBeNull();
-  });
+    expect(edgeLineRect('top', bounds, workArea, 'win32').y).toBe(0);
+    expect(edgeWindowRect('top', bounds, workArea, 'win32').y).toBe(0);
+    expect(inHotZone('top', { x: 756, y: 0 }, bounds, workArea, 'win32')).toBe(true);
+    expect(inHotZone('top', { x: 756, y: 38 }, bounds, workArea, 'win32')).toBe(false);
 
-  it('codex app-server 失败结果同样进入 2 分钟冷却，且手动刷新使额度和重置卡共享同一次新查询', async () => {
-    let clock = 1_000_000;
-    let calls = 0;
-    let nextResult: unknown | null = null;
-    const cache = createCodexAppServerCache(async () => {
-      calls += 1;
-      return nextResult;
-    }, 120_000, () => clock);
-
-    // 首次失败：15 秒后自动轮询不重复拉起子进程
-    expect(await cache.read(false)).toEqual({ raw: null, at: clock });
-    clock += 15_000;
-    expect(await cache.read(false)).toEqual({ raw: null, at: 1_000_000 });
-    expect(calls).toBe(1);
-
-    // 冷却期满后查到 3 张重置卡
-    clock += 120_000;
-    nextResult = { rateLimitResetCredits: { availableCount: 3 } };
-    expect((await cache.read(false)).raw).toEqual({ rateLimitResetCredits: { availableCount: 3 } });
-    expect(calls).toBe(2);
-
-    // 手动刷新（invalidate 后即使重置卡分支先完成，额度分支随后调 cache.read() 也复用本轮结果，只查一次）
-    clock += 5_000;
-    nextResult = { rateLimitResetCredits: { availableCount: 2 } };
-    cache.invalidate();
-    const resetRes = await cache.read();
-    const quotaRes = await cache.read();
-    expect(calls).toBe(3);
-    expect(quotaRes.raw).toEqual({ rateLimitResetCredits: { availableCount: 2 } });
-    expect(resetRes.raw).toEqual({ rateLimitResetCredits: { availableCount: 2 } });
+    expect(edgeLineRect('top', bounds, workArea, 'darwin').y).toBe(38);
+    expect(edgeWindowRect('top', bounds, workArea, 'darwin').y).toBe(38);
+    expect(inHotZone('top', { x: 756, y: 38 }, bounds, workArea, 'darwin')).toBe(true);
+    expect(inHotZone('top', { x: 756, y: 0 }, bounds, workArea, 'darwin')).toBe(false);
   });
 });

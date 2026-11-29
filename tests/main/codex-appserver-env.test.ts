@@ -39,6 +39,10 @@ it('启动额度查询时显式传入白名单环境，不读取合成密钥的�
     child.stdout.destroy();
     child.stderr.destroy();
   }
-  const expected = process.platform === 'win32' ? { ...allowed, LOGONSERVER: '', USERDOMAIN: '', USERNAME: '' } : allowed;
+  const expected = process.platform === 'win32'
+    ? { ...allowed, LOGONSERVER: '', USERDOMAIN: '', USERNAME: '' }
+    : process.platform === 'darwin'
+      ? { ...allowed, PATH: `/opt/homebrew/bin:/usr/local/bin:${allowed[pathName]}` }
+      : allowed;
   expect(spawn).toHaveBeenCalledWith('synthetic-app-server.exe', ['app-server'], expect.objectContaining({ env: expected }));
 });

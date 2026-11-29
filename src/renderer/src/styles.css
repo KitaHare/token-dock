@@ -17,8 +17,11 @@
   --fs-m: 13px;
   --fs-l: 15px;
   --fs-xl: 18px;
-  --font: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
   /* --dock-w、--dock-h、--card-w 由脚本从 src/shared/layout.ts 写入 */
+}
+:root[data-platform="darwin"] {
+  --font: system-ui, -apple-system, "SF Pro Text", "PingFang SC", sans-serif;
 }
 
 * { box-sizing: border-box; }

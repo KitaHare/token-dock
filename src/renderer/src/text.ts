@@ -20,7 +20,7 @@ export const LOADING_TEXT: Record<ProviderId, string> = {
   deepseek: '正在查询 API 余额。',
 };
 
-const IS_MAC_UI = typeof navigator !== 'undefined' && /Macintosh|Mac OS/i.test(navigator.userAgent);
+const IS_MAC_UI = typeof window !== 'undefined' && window.tokendock?.platform === 'darwin';
 
 /** 磨砂用不了时的原因（第 02 轮 PLAN.md 2.3 的五种；文案定稿于 design/draft-5/app.js）。 */
 export const FALLBACK_TEXT: Record<GlassFallbackReason, string> = IS_MAC_UI

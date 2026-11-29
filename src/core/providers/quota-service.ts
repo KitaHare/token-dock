@@ -12,8 +12,6 @@ export interface QuotaServiceDeps {
   /** `~/.claude.json`：只从里面取套餐（R-017、C-008）；不给就不显示 Claude 套餐。 */
   claudeConfigFile?: string;
   codexRoots: string[];
-  /** 可选：通过本机 `codex app-server` 补读实时额度（新版 Codex 不再只写未压缩的 .jsonl 时仍能拿到实时额度）。 */
-  codexLive?: (latestLogAt: number | null) => Promise<QuotaReading | null>;
   gemini: GeminiDeps;
   deepseek: DeepSeekDeps;
   now?: () => number;
@@ -174,7 +172,7 @@ export class QuotaService {
   private read(provider: ProviderId, now: number): Promise<SourceResult<QuotaReading | BalanceReading>> {
     switch (provider) {
       case 'claude': return readClaudeQuota(this.deps.claudeDir);
-      case 'codex': return readCodexQuota(this.deps.codexRoots, now, this.deps.codexLive);
+      case 'codex': return readCodexQuota(this.deps.codexRoots, now);
       case 'gemini': return readGeminiQuota(this.deps.gemini, now);
       case 'deepseek': return readDeepSeekBalance(this.deps.deepseek, now);
     }

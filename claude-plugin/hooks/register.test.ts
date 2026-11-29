@@ -1,7 +1,9 @@
 import { expect, test } from 'claude-code/testing'
 
 // 跑法：claude plugin test claude-plugin（在仓库根目录）
-const DIR = 'C:\\Users\\me\\.token-dock\\claude-quota\\'
+const WIN = typeof process !== 'undefined' && process.platform === 'win32'
+const HOME = WIN ? 'C:\\Users\\me' : '/Users/me'
+const DIR = WIN ? `${HOME}\\.token-dock\\claude-quota\\` : `${HOME}/.token-dock/claude-quota/`
 const CONTEXT = { window: 1000000 }
 
 // 假的引擎：会话 id 可以换；文件放在 files 里（可以预先放东西，模拟 Claude Code 重启前留下的文件）；
@@ -9,7 +11,7 @@ const CONTEXT = { window: 1000000 }
 function engine(on: any, files: Record<string, string> = {}) {
   const state = { session: 'session-1', failReads: 0, failWrites: 0 }
   const writes: { path: string; text: string }[] = []
-  on('env.get', () => ({ value: 'C:\\Users\\me' }))
+  on('env.get', (_: unknown, e: { name: string }) => ({ value: e.name === (WIN ? 'USERPROFILE' : 'HOME') ? HOME : undefined }))
   on('session.id', () => ({ value: state.session }))
   on('fs.exists', (_: unknown, e: { path: string }) => ({ value: e.path in files }))
   on('fs.read', (_: unknown, e: { path: string }) => {

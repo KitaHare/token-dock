@@ -8,7 +8,6 @@ import { CodexTitles } from '../../core/ingest/codex-titles';
 import { IngestEngine } from '../../core/ingest/engine';
 import { createGuardedHttp } from '../../core/net/guarded-fetch';
 import { PricingService } from '../../core/pricing';
-import { createCodexAppServerCache, parseCodexAppServerRateLimits, type CodexAppServerCache } from '../../core/providers/codex-quota';
 import { QuotaService } from '../../core/providers/quota-service';
 import { ResetCreditService, parseCodexResetCredits } from '../../core/providers/reset-credits';
 import { UsageStore } from '../../core/storage/usage-store';
@@ -27,8 +26,6 @@ const port = process.parentPort;
 let host: CoreHost | null = null;
 let store: UsageStore | null = null;
 let settingsSink: ((s: Settings) => void) | null = null;
-let codexCache: CodexAppServerCache | null = null;
-let forceCodexLive = false;
 
 function send(msg: FromCore): void {
   port.postMessage(msg);
@@ -43,25 +40,11 @@ port.on('message', (e: { data: ToCore }) => {
     const http = createGuardedHttp(rawRequest);
     const engine = new IngestEngine({ store, roots: { claudeProjects: paths.claudeProjects, codexRoots: paths.codexRoots } });
     let current = settings;
-    // 共享本机 codex app-server 的额度查询：启动、手动刷新以及每 2 分钟查一次（含失败冷却），同时供 5 小时/周额度和重置卡复用
-    const CODEX_LIVE_EVERY_MS = 2 * 60_000;
-    const cache = createCodexAppServerCache(() => readCodexRateLimits(), CODEX_LIVE_EVERY_MS);
-    codexCache = cache;
     const quota = new QuotaService({
       store,
       claudeDir: paths.claudeQuotaDir,
       claudeConfigFile: paths.claudeConfigFile,
       codexRoots: paths.codexRoots,
-      codexLive: async (latestLogAt) => {
-        const now = Date.now();
-        // 本地 rollout 日志最近 2 分钟刚更新且非手动刷新时，直接用日志即可，不额外拉起子进程
-        const force = forceCodexLive;
-        forceCodexLive = false;
-        if (!force && latestLogAt !== null && now - latestLogAt < CODEX_LIVE_EVERY_MS) return null;
-        // 手动刷新入口已先 invalidate()；这里用 cache.read()，即使重置卡分支先完成也能复用本轮结果
-        const { raw, at } = await cache.read();
-        return raw === null ? null : parseCodexAppServerRateLimits(raw, at);
-      },
       gemini: { hubDir: paths.antigravityHubDir, http, listServers: listAntigravityServers },
       deepseek: { http, getApiKey: readDeepSeekKey },
       isEnabled: (id) => current.shown[id],
@@ -101,8 +84,8 @@ port.on('message', (e: { data: ToCore }) => {
           log,
           sources: {
             codex: async () => {
-              const { raw, at } = await cache.read(false);
-              return raw === null ? null : parseCodexResetCredits(raw, at);
+              const result = await readCodexRateLimits();
+              return result === null ? null : parseCodexResetCredits(result, Date.now());
             },
             claude: null,
             gemini: null,
@@ -133,8 +116,6 @@ port.on('message', (e: { data: ToCore }) => {
   }
   if (msg.type === 'refresh' && host) {
     const id = msg.id;
-    codexCache?.invalidate();
-    forceCodexLive = true;
     host.refreshNow().then(
       (ok) => send({ type: 'refreshDone', id, ok }),
       () => send({ type: 'refreshDone', id, ok: false }),
