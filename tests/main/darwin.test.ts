@@ -184,6 +184,23 @@ describe('macOS DeepSeek Key 权限检查与 Codex / Claude 查找', () => {
     expect(winCodexEnv['PaTh']).toBe('C:\\Windows\\System32');
     expect(winCodexEnv['PATH']).toBeUndefined();
   });
+
+  it('TMPDIR 仅在 darwin 传给 claude 和 codex 子进程，win32 与 linux 均不传', () => {
+    const hasAnyTmpdir = (env: NodeJS.ProcessEnv) => Object.keys(env).some((k) => k.toUpperCase() === 'TMPDIR');
+    for (const buildEnv of [claudeCodeEnv, codexAppServerEnv]) {
+      const winEnv = buildEnv({ TMPDIR: 'C:\\tmp1', TmpDir: 'C:\\tmp2' }, 'win32');
+      expect(hasAnyTmpdir(winEnv)).toBe(false);
+
+      const linuxEnv = buildEnv({ TMPDIR: '/tmp/synthetic-linux' }, 'linux');
+      expect(hasAnyTmpdir(linuxEnv)).toBe(false);
+
+      const darwinWithTmp = buildEnv({ TMPDIR: '/var/folders/synthetic/' }, 'darwin');
+      expect(darwinWithTmp['TMPDIR']).toBe('/var/folders/synthetic/');
+
+      const darwinWithoutTmp = buildEnv({}, 'darwin');
+      expect('TMPDIR' in darwinWithoutTmp).toBe(false);
+    }
+  });
 });
 
 describe('macOS 磨砂与菜单栏避让', () => {

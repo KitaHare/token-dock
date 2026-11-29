@@ -1,10 +1,11 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readdirSync, statSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
+import { delimiter, extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { parseJson, record } from '../core/providers/parse';
 import type { ClaudeCodeKind, ClaudePluginInstallResult, ClaudePluginState } from '../shared/contracts';
+import { DARWIN_BIN_DIRS, darwinChildPath } from './darwin/child-path';
 import { log } from './log';
 
 export const CLAUDE_QUOTA_PLUGIN = 'tokendock-quota';
@@ -100,18 +101,6 @@ function isInside(root: string, target: string): boolean {
   return location !== '..' && !location.startsWith(`..${sep}`) && !isAbsolute(location);
 }
 
-const DARWIN_BIN_DIRS = ['/opt/homebrew/bin', '/usr/local/bin'];
-
-function darwinChildPath(executable: string, existingPath: string | undefined): string {
-  const exeDir = isAbsolute(executable) ? [dirname(executable)] : [];
-  const parts = [
-    ...exeDir,
-    ...DARWIN_BIN_DIRS,
-    ...(existingPath ? existingPath.split(':').filter(Boolean) : []),
-  ];
-  return [...new Set(parts)].join(':');
-}
-
 /** 先查 PATH、官方安装和 npm 的目录。桌面版迁移后旧位置可能残留旧版本，需合并所有位置比较版本。 */
 export function findClaudeCode(
   env: NodeJS.ProcessEnv = process.env,
@@ -150,7 +139,7 @@ export function findClaudeCode(
 
 const CLAUDE_ENV_NAMES = new Set([
   'SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATH', 'PATHEXT', 'OS', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
-  'TEMP', 'TMP', 'TMPDIR', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'HOME', 'APPDATA', 'LOCALAPPDATA',
+  'TEMP', 'TMP', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'HOME', 'APPDATA', 'LOCALAPPDATA',
   'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432',
   'CommonProgramFiles', 'CommonProgramFiles(x86)', 'CommonProgramW6432',
   'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'GIT_SSH_COMMAND', 'GIT_CONFIG_GLOBAL',
@@ -176,9 +165,10 @@ export function claudeCodeEnv(parent: NodeJS.ProcessEnv, platform: NodeJS.Platfo
     env['LOGONSERVER'] = '';
     env['USERDOMAIN'] = '';
     env['USERNAME'] = '';
-  } else if (platform === 'darwin' && executable) {
+  } else if (platform === 'darwin') {
+    if (parent['TMPDIR']) env['TMPDIR'] = parent['TMPDIR'];
     // 从 Finder / Spotlight 启动的 GUI 应用 PATH 缺少 Homebrew/npm 路径，补齐以便 #!/usr/bin/env node 找到 node
-    env['PATH'] = darwinChildPath(executable, env['PATH']);
+    if (executable) env['PATH'] = darwinChildPath(executable, env['PATH']);
   }
   env['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'] = '1';
   return env;

@@ -4,13 +4,14 @@
 // 返回值原样交给 parseCodexResetCredits，只取重置卡的张数和过期时间；整个返回值不写日志、不存。
 import { spawn } from 'node:child_process';
 import { readdirSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { DARWIN_BIN_DIRS, darwinChildPath } from '../darwin/child-path';
 
 const TIMEOUT_MS = 30_000;
 const CODEX_ENV_NAMES = new Set([
   'SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATH', 'PATHEXT', 'OS', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
-  'TEMP', 'TMP', 'TMPDIR', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'HOME', 'APPDATA', 'LOCALAPPDATA',
+  'TEMP', 'TMP', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'HOME', 'APPDATA', 'LOCALAPPDATA',
   'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432',
   'CommonProgramFiles', 'CommonProgramFiles(x86)', 'CommonProgramW6432',
   'CODEX_HOME',
@@ -20,18 +21,6 @@ const CODEX_ENV_NAMES = new Set([
 ]);
 const WINDOWS_CODEX_ENV_NAMES = new Set([...CODEX_ENV_NAMES].map((name) => name.toUpperCase()));
 const CREDENTIAL_ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|SESSION/i;
-
-const DARWIN_BIN_DIRS = ['/opt/homebrew/bin', '/usr/local/bin'];
-
-function darwinChildPath(executable: string, existingPath: string | undefined): string {
-  const exeDir = isAbsolute(executable) ? [dirname(executable)] : [];
-  const parts = [
-    ...exeDir,
-    ...DARWIN_BIN_DIRS,
-    ...(existingPath ? existingPath.split(':').filter(Boolean) : []),
-  ];
-  return [...new Set(parts)].join(':');
-}
 
 export function codexAppServerEnv(parent: NodeJS.ProcessEnv, platform: NodeJS.Platform, executable?: string): NodeJS.ProcessEnv {
   const windows = platform === 'win32';
@@ -47,9 +36,10 @@ export function codexAppServerEnv(parent: NodeJS.ProcessEnv, platform: NodeJS.Pl
     env['LOGONSERVER'] = '';
     env['USERDOMAIN'] = '';
     env['USERNAME'] = '';
-  } else if (platform === 'darwin' && executable) {
+  } else if (platform === 'darwin') {
+    if (parent['TMPDIR']) env['TMPDIR'] = parent['TMPDIR'];
     // 从 Finder / Spotlight 启动的 GUI 应用 PATH 缺少 Homebrew/npm 路径，补齐以便 #!/usr/bin/env node 找到 node
-    env['PATH'] = darwinChildPath(executable, env['PATH']);
+    if (executable) env['PATH'] = darwinChildPath(executable, env['PATH']);
   }
   return env;
 }
@@ -92,8 +82,7 @@ function findDarwinCodex(env: NodeJS.ProcessEnv, appDirs?: string[]): string | n
 
   const binDirs = [
     ...(pathVar ? pathVar.split(':').filter(Boolean) : []),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
+    ...DARWIN_BIN_DIRS,
     ...(home ? [join(home, '.local', 'bin')] : []),
   ];
   for (const dir of new Set(binDirs)) {
