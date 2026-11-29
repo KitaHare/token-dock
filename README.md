@@ -276,7 +276,8 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 npm run dev        # 开发模式
 npm run check      # 类型检查、测试、构建、联网扫描、隐私扫描（要装 Python 3）
 npm run package    # 打包成 release/TokenDock-win32-x64/TokenDock.exe（Windows）或 release/TokenDock-darwin-<arch>/TokenDock.app（macOS）
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-release-zip.ps1   # 把打包结果做成发布用的 zip 和校验文件
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-release-zip.ps1   # Windows：做成发布用的 zip 和校验文件
+bash scripts/make-release-zip-mac.sh                                               # macOS：做成发布用的 zip 和校验文件
 claude plugin validate .           # 检查 Claude 额度插件和插件市场文件
 claude plugin test claude-plugin   # 跑 Claude 额度插件自己的测试
 ```
