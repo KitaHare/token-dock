@@ -20,14 +20,24 @@ export const LOADING_TEXT: Record<ProviderId, string> = {
   deepseek: '正在查询 API 余额。',
 };
 
+const IS_MAC_UI = typeof navigator !== 'undefined' && /Macintosh|Mac OS/i.test(navigator.userAgent);
+
 /** 磨砂用不了时的原因（第 02 轮 PLAN.md 2.3 的五种；文案定稿于 design/draft-5/app.js）。 */
-export const FALLBACK_TEXT: Record<GlassFallbackReason, string> = {
-  'transparency-off': 'Windows 的透明效果已关闭（或正处于节能模式），小条和详情卡改成了半透明深色。在 Windows 设置 → 个性化 → 颜色里打开「透明效果」后自动恢复。',
-  'high-contrast': 'Windows 正在使用高对比度主题，小条和详情卡改成了半透明深色；关掉高对比度后自动恢复。',
-  unsupported: '这台电脑的 Windows 用不了磨砂效果，小条和详情卡改成了半透明深色。',
-  'api-failed': '这台电脑的 Windows 用不了磨砂效果，小条和详情卡改成了半透明深色。',
-  forced: '配置文件里设成了一直用半透明深色，没有开磨砂。',
-};
+export const FALLBACK_TEXT: Record<GlassFallbackReason, string> = IS_MAC_UI
+  ? {
+      'transparency-off': '系统已开启「降低透明度」，小条和详情卡改成了半透明深色。在「系统设置 → 辅助功能 → 显示」里关闭「降低透明度」后自动恢复。',
+      'high-contrast': '系统已开启「提高对比度」，小条和详情卡改成了半透明深色；关闭后自动恢复。',
+      unsupported: '当前系统用不了磨砂效果，小条和详情卡改成了半透明深色。',
+      'api-failed': '当前系统用不了磨砂效果，小条和详情卡改成了半透明深色。',
+      forced: '配置文件里设成了一直用半透明深色，没有开磨砂。',
+    }
+  : {
+      'transparency-off': 'Windows 的透明效果已关闭（或正处于节能模式），小条和详情卡改成了半透明深色。在 Windows 设置 → 个性化 → 颜色里打开「透明效果」后自动恢复。',
+      'high-contrast': 'Windows 正在使用高对比度主题，小条和详情卡改成了半透明深色；关掉高对比度后自动恢复。',
+      unsupported: '这台电脑的 Windows 用不了磨砂效果，小条和详情卡改成了半透明深色。',
+      'api-failed': '这台电脑的 Windows 用不了磨砂效果，小条和详情卡改成了半透明深色。',
+      forced: '配置文件里设成了一直用半透明深色，没有开磨砂。',
+    };
 
 export const INTERVAL_LABEL: Record<DeepSeekInterval, string> = {
   5: '5 分钟', 15: '15 分钟', 30: '30 分钟', 60: '1 小时', 360: '6 小时', 720: '12 小时', 1440: '24 小时',

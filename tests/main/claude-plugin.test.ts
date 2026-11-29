@@ -322,11 +322,17 @@ describe('找 Claude Code', () => {
       mkdirSync(join(dir, ...root.slice(0, -1), 'other'), { recursive: true });
     }
     mkdirSync(join(dir, 'synthetic-localappdata', 'Packages', 'Claude_zzz'), { recursive: true });
+    const darwinRoot = process.platform === 'darwin'
+      ? [join(dir, 'synthetic-home', 'Library', 'Application Support', 'Claude', 'claude-code')]
+      : [];
     readDirectory.mockClear();
 
     expect(findClaudeCode()).not.toBeNull();
     const listed = new Set(readDirectory.mock.calls.map(([path]) => path));
-    const allowed = new Set(desktopRoots.flatMap((root) => [join(dir, ...root), join(dir, ...root, version)]));
+    const allowed = new Set([
+      ...desktopRoots.flatMap((root) => [join(dir, ...root), join(dir, ...root, version)]),
+      ...darwinRoot,
+    ]);
     expect(listed).toEqual(allowed);
   });
 
@@ -429,7 +435,9 @@ describe('查询 Claude 插件', () => {
       ['/d', '/s', '/c', `""${found.path}" plugin list --json"`],
       expect.objectContaining({
         cwd: join(dir, windows ? 'synthetic-profile' : 'synthetic-home'),
-        env: expect.objectContaining({ NoDefaultCurrentDirectoryInExePath: windows ? '1' : undefined }),
+        env: windows
+          ? expect.objectContaining({ NoDefaultCurrentDirectoryInExePath: '1' })
+          : expect.not.objectContaining({ NoDefaultCurrentDirectoryInExePath: expect.anything() }),
         windowsVerbatimArguments: true,
       }),
     );

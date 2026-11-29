@@ -6,15 +6,17 @@ const { createRequire } = await import('node:module');
 const { pathToFileURL } = await import('node:url');
 const req = createRequire(`${base}/out/main/index.js`);
 try {
-  const resolved = req.resolve('koffi');
-  console.log('koffi resolved inside app.asar:', resolved.includes('app.asar'));
-  const k = await import(pathToFileURL(resolved).href);
-  const koffi = k.default ?? k;
-  const lib = koffi.load('user32.dll');
-  console.log('koffi native ok:', typeof lib.func === 'function');
-  // ESM 入口（主进程 import 'koffi' 走的是这个）
-  const esm = await import(pathToFileURL(`${base}/node_modules/koffi/index.js`).href);
-  console.log('koffi ESM entry ok:', typeof esm.default.load === 'function');
+  if (process.platform === 'win32') {
+    const resolved = req.resolve('koffi');
+    console.log('koffi resolved inside app.asar:', resolved.includes('app.asar'));
+    const k = await import(pathToFileURL(resolved).href);
+    const koffi = k.default ?? k;
+    const lib = koffi.load('user32.dll');
+    console.log('koffi native ok:', typeof lib.func === 'function');
+    // ESM 入口（主进程 import 'koffi' 走的是这个）
+    const esm = await import(pathToFileURL(`${base}/node_modules/koffi/index.js`).href);
+    console.log('koffi ESM entry ok:', typeof esm.default.load === 'function');
+  }
   const sqlite = await import('node:sqlite');
   console.log('node:sqlite ok:', typeof sqlite.DatabaseSync === 'function');
 } catch (e) {

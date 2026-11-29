@@ -16,6 +16,8 @@ import { setWindowRectPx } from './win32/window-pos';
 import { IPC } from '../shared/contracts';
 import { clampTransparency } from '../shared/glass';
 
+const IS_WIN = process.platform === 'win32';
+const IS_MAC = process.platform === 'darwin';
 const WM_SETTINGCHANGE = 0x001a;
 const WM_DWMCOMPOSITIONCHANGED = 0x031e;
 const WM_POWERBROADCAST = 0x0218;
@@ -102,7 +104,9 @@ export class WindowManager {
       this.ready.card = true;
       this.refreshGlass('创建窗口');
     });
-    this.edge.once('ready-to-show', () => setCorners(hwndOf(this.edge), false));
+    this.edge.once('ready-to-show', () => {
+      if (IS_WIN) setCorners(hwndOf(this.edge), false);
+    });
 
     // 点到别处（小条失去焦点）就收起固定住的悬停卡
     this.dock.on('blur', () => {
@@ -110,19 +114,25 @@ export class WindowManager {
     });
     this.dock.on('session-end', () => this.dispose());
 
-    // 系统设置变了（透明效果、主题、高对比度、节能）：重新判断磨砂
-    for (const msg of [WM_SETTINGCHANGE, WM_DWMCOMPOSITIONCHANGED, WM_POWERBROADCAST]) {
-      this.dock.hookWindowMessage(msg, () => this.scheduleGlass('系统设置变化'));
-    }
-    this.dock.hookWindowMessage(APPBAR_CALLBACK, (wParam, lParam) => {
-      const code = readWord(wParam);
-      if (code === ABN_POSCHANGED) this.layout();
-      if (code === ABN_FULLSCREENAPP) {
-        // 有程序全屏（看视频、演示）时停靠栏让到下面，退出全屏再回到最上面
-        const fullscreen = readWord(lParam) !== 0;
-        this.dock.setAlwaysOnTop(!fullscreen);
+    if (IS_WIN) {
+      // 系统设置变了（透明效果、主题、高对比度、节能）：重新判断磨砂
+      for (const msg of [WM_SETTINGCHANGE, WM_DWMCOMPOSITIONCHANGED, WM_POWERBROADCAST]) {
+        this.dock.hookWindowMessage(msg, () => this.scheduleGlass('系统设置变化'));
       }
-    });
+      this.dock.hookWindowMessage(APPBAR_CALLBACK, (wParam, lParam) => {
+        const code = readWord(wParam);
+        if (code === ABN_POSCHANGED) this.layout();
+        if (code === ABN_FULLSCREENAPP) {
+          // 有程序全屏（看视频、演示）时停靠栏让到下面，退出全屏再回到最上面
+          const fullscreen = readWord(lParam) !== 0;
+          this.dock.setAlwaysOnTop(!fullscreen);
+        }
+      });
+    } else if (IS_MAC) {
+      this.configureMacOverlay(this.dock);
+      this.configureMacOverlay(this.card);
+      this.configureMacOverlay(this.edge);
+    }
 
     screen.on('display-metrics-changed', () => {
       this.scheduleGlass('显示器缩放变化');
@@ -137,7 +147,26 @@ export class WindowManager {
     nativeTheme.on('updated', () => this.scheduleGlass('系统主题变化'));
   }
 
+  private configureMacOverlay(win: BrowserWindow): void {
+    win.setAlwaysOnTop?.(true, 'floating');
+    win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
+  }
+
+  private setWindowBounds(win: BrowserWindow, rect: Rect, scaleFactor: number): void {
+    if (IS_WIN) {
+      setWindowRectPx(hwndOf(win), toPx(rect, scaleFactor));
+      return;
+    }
+    win.setBounds?.({
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.ceil(rect.width),
+      height: Math.ceil(rect.height),
+    });
+  }
+
   private makeGlassWindow(view: ViewName, focusable: boolean): BrowserWindow {
+    const macGlass = IS_MAC && view !== 'edge';
     const win = new BrowserWindow({
       width: view === 'dock' ? DOCK_WIDTH : 10,
       height: 10,
@@ -153,10 +182,11 @@ export class WindowManager {
       maximizable: false,
       fullscreenable: false,
       skipTaskbar: true,
-      hasShadow: false,
+      hasShadow: IS_MAC && view === 'card',
       thickFrame: false,
       alwaysOnTop: true,
       focusable,
+      ...(macGlass ? { vibrancy: 'under-window' as const, visualEffectState: 'active' as const, roundedCorners: true } : IS_MAC ? { roundedCorners: false } : {}),
       title: 'TokenDock',
       webPreferences: this.webPreferences(),
     });
@@ -193,9 +223,10 @@ export class WindowManager {
 
   // ---------- 设置 ----------
 
-  /** 给界面用的设置：拖滑块时带上还没写盘的透明度。 */
+  /** 给界面用的设置：拖滑块时带上还没写盘的透明度；非 Windows 平台没有 AppBar，自动按 topmost 处理。 */
   effectiveSettings(): Settings {
-    const s = this.deps.store.get();
+    const raw = this.deps.store.get();
+    const s = !IS_WIN && raw.layer === 'appbar' ? { ...raw, layer: 'topmost' as const } : raw;
     return this.previewTransparency === null ? s : { ...s, glassTransparency: this.previewTransparency };
   }
 
@@ -273,12 +304,12 @@ export class WindowManager {
 
   layout(): void {
     if (this.disposed || !this.dock || this.dock.isDestroyed() || !this.ready.dock) return;
-    const s = this.deps.store.get();
+    const s = this.effectiveSettings();
     const d = this.display();
     const sf = d.scaleFactor;
-    const hwnd = hwndOf(this.dock);
 
-    if (s.layer === 'appbar') {
+    if (IS_WIN && s.layer === 'appbar') {
+      const hwnd = hwndOf(this.dock);
       this.stopAutohide();
       this.edge.hide();
       this.appbar ??= new AppBar(hwnd);
@@ -306,8 +337,8 @@ export class WindowManager {
     if (!report) return; // 等界面按新的摆法报告尺寸
     const rect = floatingDockRect(s.orientation, d.workArea, report);
     this.dockRect = rect;
-    setWindowRectPx(hwnd, toPx(rect, sf));
-    setCorners(hwnd, true);
+    this.setWindowBounds(this.dock, rect, sf);
+    if (IS_WIN) setCorners(hwndOf(this.dock), true);
 
     if (s.layer === 'autohide') {
       this.startAutohide();
@@ -315,7 +346,7 @@ export class WindowManager {
         this.hideHover();
         this.dock.hide();
         const line = edgeWindowRect(s.orientation, d.bounds, d.workArea);
-        setWindowRectPx(hwndOf(this.edge), toPx(line, sf));
+        this.setWindowBounds(this.edge, line, sf);
         this.edge.webContents.send(IPC.settingsChanged, this.effectiveSettings());
         this.edge.showInactive();
         return;
@@ -404,10 +435,10 @@ export class WindowManager {
     }
     const r = this.cardReport;
     if (!r || r.key !== this.hover.id) return;
-    const s = this.deps.store.get();
+    const s = this.effectiveSettings();
     const d = this.display();
     const rect = cardRect(s.orientation, this.dockRect, this.anchor, r, d.workArea);
-    setWindowRectPx(hwndOf(this.card), toPx(rect, d.scaleFactor));
+    this.setWindowBounds(this.card, rect, d.scaleFactor);
     this.cardShownRect = rect;
     if (!this.card.isVisible()) {
       this.card.showInactive();
@@ -491,33 +522,44 @@ export class WindowManager {
   /** 判断能不能用磨砂，并对小条和悬停卡重设一次；状态变了就告诉界面、记日志。 */
   refreshGlass(reason: string): void {
     if (this.disposed) return;
-    const s = this.deps.store.get();
+    const s = this.effectiveSettings();
+    const reducedTransparency = Boolean((nativeTheme as { prefersReducedTransparency?: boolean }).prefersReducedTransparency);
     let status = decideGlass({
       forced: s.glassMode === 'fallback',
-      windowsBuild: windowsBuildOf(release()),
+      isDarwin: IS_MAC,
+      windowsBuild: IS_WIN ? windowsBuildOf(release()) : 0,
       highContrast: nativeTheme.shouldUseHighContrastColors,
-      transparencyEnabled: isTransparencyEnabled(),
-      energySaver: isEnergySaverOn(),
+      transparencyEnabled: IS_WIN ? isTransparencyEnabled() : !reducedTransparency,
+      energySaver: IS_WIN ? isEnergySaverOn() : false,
     });
     const wins: Array<[BrowserWindow, boolean, boolean]> = [
       [this.dock, this.ready.dock, s.layer !== 'appbar'],
       [this.card, this.ready.card, true],
     ];
     if (this.dashWin && !this.dashWin.isDestroyed()) wins.push([this.dashWin, this.dashReady, true]);
-    for (const [win, ready, round] of wins) {
-      if (!win || win.isDestroyed() || !ready) continue;
-      const hwnd = hwndOf(win);
-      if (status.mode === 'frosted') status = afterApply(status, enableFrosted(hwnd));
-      else disableFrosted(hwnd);
-      setCorners(hwnd, round);
+    if (IS_WIN) {
+      for (const [win, ready, round] of wins) {
+        if (!win || win.isDestroyed() || !ready) continue;
+        const hwnd = hwndOf(win);
+        if (status.mode === 'frosted') status = afterApply(status, enableFrosted(hwnd));
+        else disableFrosted(hwnd);
+        setCorners(hwnd, round);
+      }
+      // 小条接口失败时，悬停卡也一起走退路，两边样子一致
+      if (status.mode === 'fallback') for (const [win, ready] of wins) if (win && !win.isDestroyed() && ready) disableFrosted(hwndOf(win));
+    } else if (IS_MAC) {
+      const vib = status.mode === 'frosted' ? 'under-window' : null;
+      for (const [win, ready] of wins) {
+        if (!win || win.isDestroyed() || !ready) continue;
+        win.setVibrancy?.(vib);
+      }
     }
-    // 小条接口失败时，悬停卡也一起走退路，两边样子一致
-    if (status.mode === 'fallback') for (const [win, ready] of wins) if (win && !win.isDestroyed() && ready) disableFrosted(hwndOf(win));
 
     const changed = JSON.stringify(status) !== JSON.stringify(this.glass);
     this.glass = status;
     if (changed || reason === '创建窗口') {
-      this.deps.log(`玻璃：${describeGlass(status)}；Windows ${release()}；原因：${reason}`);
+      const osLabel = IS_MAC ? 'macOS' : IS_WIN ? 'Windows' : process.platform;
+      this.deps.log(`玻璃：${describeGlass(status)}；${osLabel} ${release()}；原因：${reason}`);
     }
     if (changed) this.broadcast(IPC.glassStatus, status);
   }
@@ -540,8 +582,8 @@ export class WindowManager {
       maximizable: false,
       fullscreenable: false,
       backgroundColor: '#1d2129',
+      ...(IS_MAC ? { roundedCorners: true, hasShadow: true } : { icon: trayIcon() }),
       title: 'TokenDock 设置',
-      icon: trayIcon(),
       webPreferences: this.webPreferences(),
     });
     this.settingsWin = w;
@@ -549,7 +591,9 @@ export class WindowManager {
     this.guard(w.webContents);
     // 从仪表盘的「去设置里填单价」打开时，地址里带上 tab，界面一挂上就是模型价格页
     this.deps.load(w, 'settings', tab ? { tab } : undefined);
-    w.once('ready-to-show', () => setCorners(hwndOf(w), true));
+    w.once('ready-to-show', () => {
+      if (IS_WIN) setCorners(hwndOf(w), true);
+    });
     // 界面报告高度后再显示；万一没报告，半秒后照样显示
     setTimeout(() => this.showSettings(), 500);
     w.on('closed', () => {
@@ -622,11 +666,11 @@ export class WindowManager {
       maximizable: false,
       fullscreenable: false,
       minimizable: true,
-      hasShadow: false,
+      hasShadow: IS_MAC,
       minWidth: DASH_MIN.width,
       minHeight: DASH_MIN.height,
+      ...(IS_MAC ? { vibrancy: 'under-window' as const, visualEffectState: 'active' as const, roundedCorners: true } : { icon: trayIcon() }),
       title: 'TokenDock 仪表盘',
-      icon: trayIcon(),
       webPreferences: this.webPreferences(),
     });
     this.dashWin = w;
@@ -713,7 +757,7 @@ export class WindowManager {
   // ---------- 菜单 ----------
 
   menuTemplate(): MenuItemConstructorOptions[] {
-    const s = this.deps.store.get();
+    const s = this.effectiveSettings();
     const layer = (value: Settings['layer'], label: string): MenuItemConstructorOptions => ({
       label, type: 'radio', checked: s.layer === value, click: () => this.updateSettings({ layer: value }),
     });
@@ -727,7 +771,7 @@ export class WindowManager {
       { type: 'separator' },
       { label: '显示方式', enabled: false },
       layer('topmost', '一直在最上面'),
-      layer('appbar', '占一条屏幕边'),
+      ...(IS_MAC ? [] : [layer('appbar', '占一条屏幕边')]),
       layer('autohide', '自动隐藏'),
       { type: 'separator' },
       { label: '位置', enabled: false },

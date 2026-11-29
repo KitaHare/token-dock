@@ -33,12 +33,12 @@ export function cardRect(o: DockOrientation, dock: Rect, anchor: AnchorRect, siz
   return { x: Math.round(x), y: Math.round(y), width, height };
 }
 
-/** 自动隐藏收起时的细线：贴屏幕边、在工作区里居中。 */
+/** 自动隐藏收起时的细线：贴屏幕边、在工作区里居中（顶部贴 workArea.y，macOS 下自动避开菜单栏）。 */
 export function edgeLineRect(o: DockOrientation, bounds: Rect, workArea: Rect): Rect {
   if (o === 'right') {
     return { x: bounds.x + bounds.width - EDGE_LINE_THICKNESS, y: workArea.y + Math.round((workArea.height - EDGE_LINE_LENGTH) / 2), width: EDGE_LINE_THICKNESS, height: EDGE_LINE_LENGTH };
   }
-  return { x: workArea.x + Math.round((workArea.width - EDGE_LINE_LENGTH) / 2), y: bounds.y, width: EDGE_LINE_LENGTH, height: EDGE_LINE_THICKNESS };
+  return { x: workArea.x + Math.round((workArea.width - EDGE_LINE_LENGTH) / 2), y: workArea.y, width: EDGE_LINE_LENGTH, height: EDGE_LINE_THICKNESS };
 }
 
 /**

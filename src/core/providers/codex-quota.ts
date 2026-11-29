@@ -97,7 +97,90 @@ function parseReading(line: string): QuotaReading | null {
   };
 }
 
-export async function readCodexQuota(codexRoots: string[], now: number): Promise<SourceResult<QuotaReading>> {
+export interface CodexAppServerCache {
+  read(force?: boolean): Promise<{ raw: unknown | null; at: number }>;
+  invalidate(): void;
+}
+
+/**
+ * 共享本机 codex app-server 的额度/重置卡查询：
+ * - 成功和失败结果都记入冷却窗口（默认 2 分钟），防止失败后每 15 秒反复拉起子进程；
+ * - 手动刷新先 invalidate()，本次刷新的额度和重置卡共享同一个新请求。
+ */
+export function createCodexAppServerCache(
+  query: () => Promise<unknown | null>,
+  ttlMs = 2 * 60_000,
+  now: () => number = Date.now,
+): CodexAppServerCache {
+  let inFlight: Promise<{ raw: unknown | null; at: number }> | null = null;
+  let cache: { raw: unknown | null; at: number } | null = null;
+  return {
+    invalidate() {
+      cache = null;
+    },
+    read(force = false) {
+      if (!force && !inFlight && cache && now() - cache.at < ttlMs) {
+        return Promise.resolve(cache);
+      }
+      if (!inFlight) {
+        inFlight = query()
+          .catch(() => null)
+          .then((raw) => {
+            const entry = { raw, at: now() };
+            cache = entry;
+            return entry;
+          })
+          .finally(() => { inFlight = null; });
+      }
+      return inFlight;
+    },
+  };
+}
+
+/**
+ * 解析本机 `codex app-server` 的 `account/rateLimits/read` 返回值里的 5 小时 / 周额度和套餐名。
+ * 只读取 rateLimits / rateLimitsByLimitId.codex 的用量和重置时间，不触碰任何账号字段。
+ */
+export function parseCodexAppServerRateLimits(raw: unknown, now: number): QuotaReading | null {
+  const root = record(raw);
+  if (!root) return null;
+  const byId = record(root.rateLimitsByLimitId);
+  const limits = record(byId?.codex) ?? record(root.rateLimits);
+  if (!limits) return null;
+  const limitId = limits.limitId ?? limits.limit_id;
+  if (limitId !== undefined && limitId !== null && limitId !== 'codex') return null;
+
+  let fiveHour: QuotaWindowReading | null = null;
+  let week: QuotaWindowReading | null = null;
+  for (const value of [limits.primary, limits.secondary]) {
+    const data = record(value);
+    if (!data) continue;
+    const used = data.usedPercent ?? data.used_percent;
+    if (!isPercentage(used)) continue;
+    const rawReset = data.resetsAt ?? data.resets_at;
+    const resetTime = typeof rawReset === 'number' ? new Date(rawReset * 1_000).getTime() : NaN;
+    const window = { usedPercent: used, resetsAt: Number.isFinite(resetTime) ? resetTime : null };
+    const mins = data.windowDurationMins ?? data.window_minutes;
+    if (mins === 300) fiveHour = window;
+    if (mins === 10_080) week = window;
+  }
+  if (!fiveHour && !week) return null;
+
+  const plan = limits.planType ?? limits.plan_type;
+  return {
+    provider: 'codex',
+    fiveHour,
+    week,
+    plan: typeof plan === 'string' && /^[a-z][a-z0-9_-]*$/i.test(plan) ? plan.charAt(0).toUpperCase() + plan.slice(1) : null,
+    seenAt: now,
+  };
+}
+
+export async function readCodexQuota(
+  codexRoots: string[],
+  now: number,
+  readLive?: (latestLogAt: number | null) => Promise<QuotaReading | null>,
+): Promise<SourceResult<QuotaReading>> {
   const cutoff = now - LOOKBACK_DAYS * DAY_MS;
   let latest: QuotaReading | null = null;
   for (const root of codexRoots) {
@@ -111,6 +194,15 @@ export async function readCodexQuota(codexRoots: string[], now: number): Promise
       } catch {
         // 文件可能在扫描时被移到归档目录，继续读其他文件。
       }
+    }
+  }
+
+  if (readLive) {
+    try {
+      const live = await readLive(latest?.seenAt ?? null);
+      if (live && (!latest || live.seenAt >= latest.seenAt)) latest = live;
+    } catch {
+      // 本机 app-server 查询失败时回退到日志文件读数
     }
   }
 

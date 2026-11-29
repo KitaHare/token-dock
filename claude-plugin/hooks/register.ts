@@ -53,11 +53,13 @@ async function save($: EngineInterface, limits: readonly Limit[], changed: reado
   // 用 API Key（不是订阅）时没有额度窗口；spend_limit 是网关自己的估算，不记
   const shown = limits.filter(l => KINDS.includes(l.kind))
   if (shown.length === 0) return
-  // 写用户目录，不写 AppData：Claude 桌面版是打包应用，写进 AppData 的文件可能被系统重定向，TokenDock 看不到
-  const home = await $.env.get('USERPROFILE')
+  // 写用户目录，不写 AppData：Windows 读 USERPROFILE，macOS/Linux 读 HOME
+  const winHome = await $.env.get('USERPROFILE')
+  const home = winHome || (await $.env.get('HOME'))
   if (!home) return
+  const sep = winHome ? '\\' : '/'
   const id = await $.session.id()
-  const file = `${home}\\.token-dock\\claude-quota\\claude-${id}.json`
+  const file = `${home.replace(/[\\/]+$/, '')}${sep}.token-dock${sep}claude-quota${sep}claude-${id}.json`
   let state = bySession.get(id)
   if (!state) {
     state = { observed: {}, written: '', loaded: false }

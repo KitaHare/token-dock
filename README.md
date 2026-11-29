@@ -1,6 +1,6 @@
 # TokenDock
 
-TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，用来看几家 AI 编程助手的用量：
+TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 与 macOS），用来看几家 AI 编程助手的用量：
 
 - Claude、GPT（Codex）、Gemini（Antigravity）各自的 5 小时额度和周额度；
 - 今天用了多少 token，以及按 API 单价折算的费用；
@@ -20,7 +20,7 @@ TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，用来看�
 
 - **小条**：
   - 位置：竖着贴在屏幕右侧，或者横着贴在屏幕顶部；
-  - 显示方式三选一：一直在最上面、占一条屏幕边（别的窗口最大化时会让开）、自动隐藏（平时只露一条细线，鼠标移到屏幕边上时出现）。
+  - 显示方式三选一：一直在最上面、占一条屏幕边（仅 Windows，别的窗口最大化时会让开）、自动隐藏（平时只露一条细线，鼠标移到屏幕边上时出现）。
 - **额度圈**：
   - 每家一个 Logo，外圈是周额度，内圈是 5 小时额度，下面写剩余的百分比；
   - DeepSeek 只显示 API 余额；
@@ -41,7 +41,7 @@ TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，用来看�
 
 ## 安装
 
-只支持 Windows 11（64 位）。安装包是一个 zip，解压出来就能用，不用管理员权限，也不写注册表（打开「开机自动启动」时除外）。
+支持 Windows 11（64 位）和 macOS（目前 macOS 请用下面的「方法三：从源码构建」）。Windows 安装包是一个 zip，解压出来就能用，不用管理员权限，也不写注册表（打开「开机自动启动」时除外）。
 
 三种方法任选一种。
 
@@ -110,8 +110,8 @@ TokenDock 是一个贴在 Windows 屏幕边上的磨砂玻璃小条，用来看�
    npm run package
    ```
 
-2. 构建好的程序在 `release\TokenDock-win32-x64\` 里。整个文件夹可以留在原地，也可以挪到别处。
-3. 双击里面的 `TokenDock.exe`，小条会出现在屏幕右侧。
+2. 构建好的程序在 `release\TokenDock-win32-x64\`（Windows）或 `release/TokenDock-darwin-<arch>/TokenDock.app`（macOS）里。整个文件夹或 `.app` 可以留在原地，也可以挪到别处（macOS 可拖进 `/Applications`）。
+3. Windows 双击里面的 `TokenDock.exe`，macOS 打开 `TokenDock.app`，小条会出现在屏幕右侧。
 4. 用 Claude Code 的话，再装上 [Claude 额度插件](#claude-额度插件)：在设置里点「安装」，或者直接运行 `claude plugin install tokendock-quota --marketplace weit0529/token-dock`。
 5. 以后重新打包之前，先退出从这个文件夹启动的 TokenDock，不然文件被占用，打包会失败。
 
@@ -163,7 +163,7 @@ Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带�
 
 - **打开仪表盘**：点小条上的图表按钮，或者在小条、托盘图标上点右键 →「打开仪表盘」。
 - **设置**：单击托盘图标，或者在小条上点右键 →「设置…」。可以改位置和显示方式、透明度、显示哪几家、模型单价，装 Claude 额度插件，也可以打开「开机自动启动」。
-- **DeepSeek 余额**（可选）：在开始菜单搜索「编辑账户的环境变量」，新建用户变量 `DEEPSEEK_API_KEY`，填上你的 Key，然后点小条上的刷新按钮，不用重启 TokenDock。不用 DeepSeek 的话，可以在设置里不显示它。
+- **DeepSeek 余额**（可选）：Windows 在开始菜单搜索「编辑账户的环境变量」，新建用户变量 `DEEPSEEK_API_KEY`；macOS 将 Key 写入 `~/.token-dock/deepseek.key`（或设置环境变量 `DEEPSEEK_API_KEY`），保存后点小条上的刷新按钮就能生效，不用重启 TokenDock。不用 DeepSeek 的话，可以在设置里不显示它。
 - **退出**：在小条上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」。
 
 ## 卸载
@@ -196,11 +196,11 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 
 | 连到哪 | 做什么 |
 |---|---|
-| `api.deepseek.com` | 查 DeepSeek 余额。Key 读 Windows 环境变量 `DEEPSEEK_API_KEY`，只在内存里用；没设这个变量就不查 |
+| `api.deepseek.com` | 查 DeepSeek 余额。Key 在 Windows 读环境变量 `DEEPSEEK_API_KEY`，在 macOS 读环境变量 `DEEPSEEK_API_KEY` 或 `~/.token-dock/deepseek.key`，只在内存里用；没设就不查 |
 | `raw.githubusercontent.com`（LiteLLM 价格表） | 每天下载一次，只下载，不发送任何本机信息 |
 | `127.0.0.1`（本机，不出网） | 问本机的 Antigravity 服务要 Gemini 的额度和套餐名 |
 
-- **重置卡**：重置卡张数是 TokenDock 启动本机 Codex 应用自带的 `codex app-server` 问到的。登录和联网都由 Codex 自己做（它会连 OpenAI），TokenDock 不读 Codex 的登录文件。
+- **Codex 重置卡与实时额度**：重置卡张数是 TokenDock 启动本机 Codex 应用自带的 `codex app-server` 问到的；当本地未压缩 `.jsonl` 会话日志超过 2 分钟没有更新时（例如新版 Codex 改存 SQLite / `.jsonl.zst`），也会复用同一次调用读取 5 小时、周额度和套餐（最多每 2 分钟一次，手动刷新立即查）。登录和联网都由 Codex 自己做（它会连 OpenAI），TokenDock 不读 Codex 的登录文件。
 - **Claude 额度插件**：
   - 打开设置时，TokenDock 会运行一次本机 Claude Code 的 `claude plugin list`，看插件装没装；
   - 只有你点了「安装」，才会运行 `claude plugin install`，由 Claude Code 自己从 GitHub 下载插件。TokenDock 自己不发请求；
@@ -219,7 +219,7 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 ```powershell
 npm run dev        # 开发模式
 npm run check      # 类型检查、测试、构建、联网扫描、隐私扫描（要装 Python 3）
-npm run package    # 打包成 release\TokenDock-win32-x64\TokenDock.exe
+npm run package    # 打包成 release/TokenDock-win32-x64/TokenDock.exe（Windows）或 release/TokenDock-darwin-<arch>/TokenDock.app（macOS）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-release-zip.ps1   # 把打包结果做成发布用的 zip 和校验文件
 claude plugin validate .           # 检查 Claude 额度插件和插件市场文件
 claude plugin test claude-plugin   # 跑 Claude 额度插件自己的测试

@@ -165,6 +165,10 @@ function applyAutostart(on: boolean): void {
     log('开发模式不写开机自启');
     return;
   }
+  if (process.platform === 'darwin') {
+    app.setLoginItemSettings({ openAtLogin: on });
+    return;
+  }
   // 只写 HKCU\Software\Microsoft\Windows\CurrentVersion\Run\TokenDock（PROJECT.md 已批准）
   app.setLoginItemSettings({ openAtLogin: on, name: 'TokenDock', path: process.execPath, args: [] });
 }
@@ -331,9 +335,11 @@ on(IPC.contextMenu, () => wm.showContextMenu());
 // ---------- 生命周期 ----------
 
 app.on('second-instance', () => wm.openSettings());
+app.on('activate', () => wm.openSettings());
 
 app.whenReady().then(() => {
   log(`启动 TokenDock ${app.getVersion()}`);
+  if (process.platform === 'darwin') app.dock?.hide();
   // 界面进程一律不许联网（C-002）：只放行本地页面和开发时的本机服务
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
     callback({ cancel: !isRendererRequestAllowed(details.url, devRendererUrl) });
@@ -343,7 +349,7 @@ app.whenReady().then(() => {
   tray = new Tray(trayIcon());
   tray.setToolTip('TokenDock');
   tray.setContextMenu(Menu.buildFromTemplate(wm.menuTemplate()));
-  tray.on('click', () => wm.openSettings());
+  if (process.platform !== 'darwin') tray.on('click', () => wm.openSettings());
 });
 
 // 托盘程序：关掉设置窗口不退出

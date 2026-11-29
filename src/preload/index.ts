@@ -15,6 +15,7 @@ function subscribe<T>(channel: string, cb: (v: T) => void): () => void {
 
 const api: TokenDockApi = {
   view,
+  platform: process.platform,
   getInitial: () => ipcRenderer.invoke(IPC.getInitial),
   onSnapshot: (cb) => subscribe(IPC.snapshot, cb),
   onSettingsChanged: (cb) => subscribe(IPC.settingsChanged, cb),

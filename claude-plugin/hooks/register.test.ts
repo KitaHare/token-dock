@@ -181,3 +181,23 @@ test('恢复旧会话后收到标了额度变化的新读数，和以前的数�
   expect(saved.windows.five_hour.seenAt).not.toBe(OLD)
   expect(saved.windows.seven_day.seenAt).toBe(OLD)
 })
+
+test('macOS 下没有 USERPROFILE 时回退到 HOME 并使用正斜杠路径', async ($, on) => {
+  const writes: { path: string; text: string }[] = []
+  on('env.get', (_: unknown, e: { name: string }) => ({ value: e.name === 'HOME' ? '/Users/me' : undefined }))
+  on('session.id', () => ({ value: 'mac-session' }))
+  on('fs.exists', () => ({ value: false }))
+  on('fs.write', (_: unknown, e: { path: string; text: string }) => {
+    writes.push(e)
+    return { value: undefined }
+  })
+  on('session.measure', (_: unknown, e: { changed: string[] }) => ({ changed: e.changed }))
+  await $.session.measure({
+    context: CONTEXT,
+    changed: ['rateLimits'],
+    rateLimits: [{ kind: 'five_hour', percentUsed: 15, resetsAt: '2026-11-29T08:00:00.000Z' }],
+  })
+  expect(writes.length).toBe(1)
+  expect(writes[0].path.replace(/\\/g, '/').endsWith('/Users/me/.token-dock/claude-quota/claude-mac-session.json')).toBe(true)
+  expect(JSON.parse(writes[0].text).windows.five_hour.percentUsed).toBe(15)
+})

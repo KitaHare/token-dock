@@ -50,7 +50,9 @@ function generationMetadata(id: number, name: string, otherFields: Buffer[] = []
 }
 
 function insertStep(db: DatabaseSync, idx: number | bigint, metadata: Buffer, type = 15, status = 3): void {
-  db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)').run(idx, type, status, metadata);
+  const stmt = db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)');
+  if (typeof idx === 'bigint') stmt.setReadBigInts(true);
+  stmt.run(idx, type, status, metadata);
 }
 
 function insertModel(db: DatabaseSync, id: number, name: string, otherFields?: Buffer[]): void {
