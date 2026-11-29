@@ -5,8 +5,8 @@ export interface CorePaths {
   db: string;
   claudeProjects: string;
   codexRoots: string[];
-  /** TokenDock 和旧 QuotaWidget 的 Claude Code 插件写入额度文件的目录。 */
-  claudeQuotaDirs: string[];
+  /** TokenDock 的 Claude Code 插件写入额度文件的目录。 */
+  claudeQuotaDir: string;
   /** `~/.claude.json`，只从里面取套餐（第 03 轮 C-008）。 */
   claudeConfigFile: string;
   antigravityHubDir: string;

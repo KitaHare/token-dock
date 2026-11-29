@@ -20,40 +20,37 @@ function readWindow(value: unknown, mtimeMs: number): TimedWindow | null {
   return { reading: { usedPercent: data.percentUsed, resetsAt: parseTime(data.resetsAt) }, seenAt };
 }
 
-export async function readClaudeQuota(claudeDirs: readonly string[]): Promise<SourceResult<QuotaReading>> {
-  let emptyStatus: 'no-data' | 'bad-format' = 'no-data';
+export async function readClaudeQuota(claudeDir: string): Promise<SourceResult<QuotaReading>> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(claudeDir, { withFileTypes: true });
+  } catch (error) {
+    return failed((error as NodeJS.ErrnoException).code === 'ENOENT' ? 'no-data' : 'bad-format');
+  }
+
+  const quotaFiles = entries.filter((entry) => entry.isFile() && /^claude-.+\.json$/.test(entry.name));
+  if (quotaFiles.length === 0) return failed('no-data');
+
   let fiveHour: TimedWindow | null = null;
   let week: TimedWindow | null = null;
-  for (const dir of claudeDirs) {
-    let entries: Dirent[];
+  for (const entry of quotaFiles) {
     try {
-      entries = await readdir(dir, { withFileTypes: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') emptyStatus = 'bad-format';
-      continue;
-    }
+      await using file = await open(join(claudeDir, entry.name), 'r');
+      const data = record(parseJson(await file.readFile('utf8')));
+      const windows = record(data?.windows);
+      if (!windows) continue;
 
-    for (const entry of entries) {
-      if (!entry.isFile() || !/^claude-.+\.json$/.test(entry.name)) continue;
-      emptyStatus = 'bad-format';
-      try {
-        await using file = await open(join(dir, entry.name), 'r');
-        const data = record(parseJson(await file.readFile('utf8')));
-        const windows = record(data?.windows);
-        if (!windows) continue;
-
-        const { mtimeMs } = await file.stat();
-        const nextFiveHour = readWindow(windows.five_hour, mtimeMs);
-        const nextWeek = readWindow(windows.seven_day, mtimeMs);
-        if (nextFiveHour && (!fiveHour || nextFiveHour.seenAt > fiveHour.seenAt)) fiveHour = nextFiveHour;
-        if (nextWeek && (!week || nextWeek.seenAt > week.seenAt)) week = nextWeek;
-      } catch {
-        // 插件可能正在替换文件，继续找其他会话的读数。
-      }
+      const { mtimeMs } = await file.stat();
+      const nextFiveHour = readWindow(windows.five_hour, mtimeMs);
+      const nextWeek = readWindow(windows.seven_day, mtimeMs);
+      if (nextFiveHour && (!fiveHour || nextFiveHour.seenAt > fiveHour.seenAt)) fiveHour = nextFiveHour;
+      if (nextWeek && (!week || nextWeek.seenAt > week.seenAt)) week = nextWeek;
+    } catch {
+      // 插件可能正在替换文件，继续找其他会话的读数。
     }
   }
 
-  if (!fiveHour && !week) return failed(emptyStatus);
+  if (!fiveHour && !week) return failed('bad-format');
   return {
     reading: {
       provider: 'claude',
@@ -67,7 +64,7 @@ export async function readClaudeQuota(claudeDirs: readonly string[]): Promise<So
 }
 
 /**
- * Claude 的套餐（R-017、C-008）：和旧 QuotaWidget 一样，只用文本匹配取 `~/.claude.json` 里的
+ * Claude 的套餐（R-017、C-008）：只用文本匹配取 `~/.claude.json` 里的
  * `"organizationType": "claude_xxx"`，不做 JSON 解析——账号对象里的邮箱、账号 id 等都不碰。
  * claude_pro → Pro、claude_max（含 claude_max_20x 等）→ Max、claude_team → Team、claude_enterprise → Enterprise。
  */

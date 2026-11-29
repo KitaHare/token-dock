@@ -64,7 +64,7 @@ function ClaudePluginRow() {
       hint = '没找到 Claude Code。装好命令行版 Claude Code 或 Claude 桌面版以后，点「重新检查」。';
       button = { label: '重新检查', onClick: check };
     } else if (s.state === 'installed') {
-      hint = s.tokendock ? '已安装。用 Claude Code 时会自动更新额度。' : '已装旧版额度插件（quota-widget），额度照常显示。';
+      hint = '已安装。用 Claude Code 时会自动更新额度。';
     } else if (s.state === 'not-installed') {
       hint = `Claude 的 5 小时和周额度要靠这个插件读出来。点「安装」后，${CLAUDE_KIND[s.claude]} 会从 GitHub 下载它。`;
       button = { label: '安装', primary: true, onClick: () => void install(s.claude) };

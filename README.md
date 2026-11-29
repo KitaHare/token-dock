@@ -126,7 +126,7 @@ Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带�
 
 - **它做什么**：Claude Code 每次回复后，插件把 Claude Code 自己收到的额度写到 `%USERPROFILE%\.token-dock\claude-quota\`，TokenDock 再去读；
 - **它不做什么**：不发任何请求，不读对话，也不读登录信息。代码在 [`claude-plugin/`](claude-plugin)；
-- **对哪些 Claude Code 生效**：命令行版和 Claude 桌面版内置的 Claude Code 共用 `~/.claude`，装一次两边都生效；
+- **对哪些 Claude Code 生效**：命令行版和 Claude 桌面版内置的 Claude Code 共用 `~/.claude`，装一次两边都生效；VS Code 扩展的聊天面板也支持运行这类插件（见[官方文档](https://code.claude.com/docs/en/plugins/mods/overview#where-mods-run)）。Claude 桌面版里的 WSL 会话不运行插件，SSH 会话不运行只装在本机的插件。以上按 Claude Code 官方文档；实际测过的是 Windows 上 Claude 桌面版内置的 Claude Code；
 - **版本要求**（Claude Code 的版本）：
   - 插件要能运行：命令行版 2.1.287 或更新，Claude 桌面版内置的 2.1.286 或更新；
   - 装插件：在 TokenDock 里装、或者在终端运行 `claude plugin install …`，要 2.1.292 或更新，版本太旧时 TokenDock 会提示你先升级；在 Claude Code 会话里输入 `/plugin install …`，要 2.1.275 或更新。
@@ -181,7 +181,6 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 | Antigravity 的摘要库 `~/.gemini/antigravity/conversation_summaries.db` | 只读对话 id、标题、状态、上级对话、时间这几列；不读预览、摘要和全文搜索表 |
 | `~/.claude.json` | 只用文本匹配取套餐（`organizationType`）这一个字段 |
 | `~/.token-dock/claude-quota/claude-*.json` | Claude 的 5 小时和周额度，由 [Claude 额度插件](#claude-额度插件)写出。没有这些文件只影响 Claude 的额度，不影响它的 token、费用和会话统计 |
-| `~/.quota-widget/claude-*.json` | 同上，是更早的一个旧插件写的位置，照样会读 |
 | `~/.gemini/antigravity/daemon` | 本机 Antigravity 服务的端口和访问令牌，只在内存里用，不存、不写日志 |
 
 - Claude Code 和 Codex 的数据目录，分别可以用环境变量 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 改。

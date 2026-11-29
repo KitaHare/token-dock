@@ -264,15 +264,14 @@ export type SettingsTab = 'general' | 'pricing';
 
 /**
  * Claude 额度插件（issue #1）。Claude 的 5 小时、周额度要靠 TokenDock 自带的 Claude Code 插件
- * `tokendock-quota` 写到 ~/.token-dock/claude-quota/；用户自己以前装的旧插件 quota-widget（写 ~/.quota-widget/）也认。
+ * `tokendock-quota` 写到 ~/.token-dock/claude-quota/。
  * claude：找到的是哪个 Claude Code——外装的命令行版，还是 Claude 桌面版内置的（两者共用 ~/.claude，装一次两边都生效）。
  */
 export type ClaudeCodeKind = 'external' | 'desktop';
 export type ClaudePluginState =
   /** 外装的、桌面版内置的 Claude Code 都没找到 */
   | { state: 'no-claude' }
-  /** tokendock：装了 tokendock-quota；legacy：装了旧的 quota-widget。至少一个为 true */
-  | { state: 'installed'; claude: ClaudeCodeKind; tokendock: boolean; legacy: boolean }
+  | { state: 'installed'; claude: ClaudeCodeKind }
   | { state: 'not-installed'; claude: ClaudeCodeKind }
   /** claude plugin list 没跑成；detail 是给用户看的一句话（已去掉用户目录、邮箱、令牌） */
   | { state: 'unknown'; claude: ClaudeCodeKind; detail: string };

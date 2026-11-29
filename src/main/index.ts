@@ -26,7 +26,7 @@ const paths: CorePaths = {
   db: join(dataDir, 'tokendock.db'),
   claudeProjects: join(claudeHome, 'projects'),
   codexRoots: [join(codexHome, 'sessions'), join(codexHome, 'archived_sessions')],
-  claudeQuotaDirs: [join(home, '.token-dock', 'claude-quota'), join(home, '.quota-widget')],
+  claudeQuotaDir: join(home, '.token-dock', 'claude-quota'),
   // 设了 CLAUDE_CONFIG_DIR 时 Claude Code 把 .claude.json 放在那个目录里，否则在用户目录下
   claudeConfigFile: process.env['CLAUDE_CONFIG_DIR'] ? join(process.env['CLAUDE_CONFIG_DIR'], '.claude.json') : join(home, '.claude.json'),
   antigravityHubDir: join(home, '.gemini', 'antigravity', 'daemon'),
