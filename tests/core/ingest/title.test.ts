@@ -156,7 +156,10 @@ it('Gemini 摘要同步清洗带引号的账号字段和带空格的用户目录
       )
     `);
     const insert = db.prepare('INSERT INTO conversation_summaries (conversation_id, title) VALUES (?, ?)');
+    // 放进一个事务：逐条落盘在 GitHub 的机器上会超过 5 秒
+    db.exec('BEGIN');
     for (const { id, input } of titles) insert.run(id, input);
+    db.exec('COMMIT');
 
     expect(await new AntigravitySummaries({ store, file }).sync()).toEqual({ opened: true, updated: titles.length });
     for (const { id, expected } of titles) expect.soft(store.rootSessionDetails('antigravity', id).title, id).toBe(expected);
