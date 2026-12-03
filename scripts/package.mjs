@@ -2,6 +2,8 @@
 // 不在 package.json 里直接写 electron-packager 的 --ignore：Windows 的命令行会把「^」当转义符吃掉，
 // 「^/src」变成「/src」，连 node_modules/koffi/src 也一起排除了，打包版一启动就找不到模块（2026-11-25 踩过）。
 import { spawnSync } from 'node:child_process';
+import { existsSync, readdirSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { scrubHome } from './lib/script-privacy.mjs';
 import { extractFile as readFile, listPackage } from '@electron/asar';
@@ -33,6 +35,14 @@ const paths = await packager({
     const p = path.replace(/\\/g, '/');
     return p !== '' && (!TOP_LEVEL_KEPT.test(p) || NODE_MODULES_HIDDEN.test(p) || (targetPlatform === 'darwin' && WINDOWS_ONLY.test(p)));
   },
+  // 上面的 ignore 管不到 node_modules 下的包文件夹本身：打包工具对带 package.json 的文件夹只问「是不是生产依赖」，
+  // 不问 ignore（@electron/packager 的 copy-filter.js）。koffi 是生产依赖，文件夹会留下来，只是里面是空的。
+  // 所以 macOS 在复制完、打成 asar 之前再删一次；删完 node_modules 空了就一起删（#10 第 1 轮 macOS CI）
+  afterCopy: targetPlatform === 'darwin' ? [async ({ buildPath }) => {
+    const modules = join(buildPath, 'node_modules');
+    for (const name of ['koffi', '@koromix']) await rm(join(modules, name), { recursive: true, force: true });
+    if (existsSync(modules) && readdirSync(modules).length === 0) await rm(modules, { recursive: true });
+  }] : [],
 });
 console.log(`打包完成：${paths.join(', ')}`);
 
@@ -61,9 +71,10 @@ if (isMac) {
 } else if (!files.includes('/node_modules/koffi/src/koffi/index.js')) {
   problems.push('包里缺 koffi 的源码文件');
 }
-// 主进程的构建结果不能在文件顶上 import koffi：那样 macOS 包一启动就找不到模块
+// 主进程的构建结果不能在文件顶上 import koffi：那样 macOS 包一启动就找不到模块。
+// 构建结果以后要是压缩成一行，import 前面是分号，也要认出来
 const topLevelKoffi = files.filter((f) => /^\/out\/main\/.*\.js$/.test(f)
-  && /^\s*import[^;]*['"]koffi['"]/m.test(readFile(asarPath, f.slice(1).split('/').join(sep)).toString('utf8')));
+  && /(?:^|;)\s*import\b[^;]*['"]koffi['"]/m.test(readFile(asarPath, f.slice(1).split('/').join(sep)).toString('utf8')));
 if (topLevelKoffi.length > 0) problems.push(`主进程在文件顶上 import 了 koffi：${topLevelKoffi.join('、')}`);
 const check = spawnSync(exePath, [join(appDir, 'scripts', 'check-package.mjs'), asarPath], {
   env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
