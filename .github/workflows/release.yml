@@ -38,7 +38,7 @@ jobs:
       - name: 装 Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
       - name: 核对标签和版本号
         id: tag
         shell: bash
@@ -114,7 +114,7 @@ jobs:
       - name: 装 Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
       - name: 装依赖
         run: npm ci
       - name: 检查

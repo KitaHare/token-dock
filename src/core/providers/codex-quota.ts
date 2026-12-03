@@ -1,5 +1,5 @@
-import { open, readdir, stat } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { open, stat } from 'node:fs/promises';
+import { decompressedChunks, findCodexRollouts, localDateFolder, type CodexRollout } from '../ingest/codex-rollouts';
 import type { QuotaReading, QuotaWindowReading } from '../types';
 import { isPercentage, parseJson, parseTime, record } from './parse';
 import { failed, type SourceResult } from './source-result';
@@ -7,26 +7,16 @@ import { failed, type SourceResult } from './source-result';
 const LOOKBACK_DAYS = 8;
 const DAY_MS = 24 * 60 * 60 * 1_000;
 const TAIL_BYTES = 4 * 1024 * 1024;
+const RATE_LIMITS = Buffer.from('"rate_limits"');
 
-function recentDirectories(root: string, now: number): Set<string> {
-  const directories = new Set<string>();
+function recentDateFolders(now: number): Set<string> {
+  const folders = new Set<string>();
   const day = new Date(now);
   for (let offset = 0; offset < LOOKBACK_DAYS; offset += 1) {
-    const month = String(day.getMonth() + 1).padStart(2, '0');
-    const date = String(day.getDate()).padStart(2, '0');
-    directories.add(join(root, String(day.getFullYear()), month, date));
+    folders.add(localDateFolder(day));
     day.setDate(day.getDate() - 1);
   }
-  return directories;
-}
-
-async function* rolloutFiles(root: string): AsyncGenerator<string> {
-  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    const path = join(root, entry.name);
-    if (entry.isDirectory()) yield* rolloutFiles(path);
-    if (entry.isFile() && /^rollout-.+\.jsonl$/.test(entry.name)) yield path;
-  }
+  return folders;
 }
 
 // 小条每 15 秒刷新一次；文件大小没变（日志只会追加）就沿用上次从这个文件读到的结果，不再读 4MB 尾巴。
@@ -34,7 +24,7 @@ async function* rolloutFiles(root: string): AsyncGenerator<string> {
 // 同一路径被等长的新文件替换时，大小不变但文件身份（ino）和修改时间会变，一起比（审查第 1 轮第 13 条）。
 const tailCache = new Map<string, { key: string; latest: QuotaReading | null }>();
 
-async function latestInFile(path: string): Promise<QuotaReading | null> {
+async function latestInFile({ path, compressed }: CodexRollout): Promise<QuotaReading | null> {
   await using file = await open(path, 'r');
   const { size, ino, mtimeMs } = await file.stat();
   const key = `${size}:${ino}:${mtimeMs}`;
@@ -42,10 +32,34 @@ async function latestInFile(path: string): Promise<QuotaReading | null> {
   if (cached && cached.key === key) return cached.latest;
 
   let latest: QuotaReading | null = null;
-  // 起点可能在半行中间。JSON 解析会跳过不完整的行。
-  for (const line of (await readTail(file, size)).split('\n')) {
+  const consider = (line: string) => {
     const reading = parseReading(line);
     if (reading && (!latest || reading.seenAt > latest.seenAt)) latest = reading;
+  };
+  if (compressed) {
+    // 压缩文件读不了尾巴，只能整个流式解压；它不再变化，每个文件只解一次，之后走上面的缓存。
+    // 按字节找换行，不在块边界上切坏多字节字符；只解析带额度的行。
+    const fragments: Buffer[] = [];
+    const take = (line: Buffer) => {
+      if (fragments.length > 0) {
+        fragments.push(line);
+        line = Buffer.concat(fragments);
+        fragments.length = 0;
+      }
+      if (line.includes(RATE_LIMITS)) consider(line.toString('utf8'));
+    };
+    for await (const data of decompressedChunks(file)) {
+      let lineStart = 0;
+      for (let newline = data.indexOf(10); newline !== -1; newline = data.indexOf(10, lineStart)) {
+        take(data.subarray(lineStart, newline));
+        lineStart = newline + 1;
+      }
+      if (lineStart < data.length) fragments.push(data.subarray(lineStart));
+    }
+    if (fragments.length > 0) take(Buffer.alloc(0));
+  } else {
+    // 起点可能在半行中间。JSON 解析会跳过不完整的行。
+    for (const line of (await readTail(file, size)).split('\n')) consider(line);
   }
   tailCache.set(path, { key, latest });
   return latest;
@@ -100,13 +114,13 @@ function parseReading(line: string): QuotaReading | null {
 export async function readCodexQuota(codexRoots: string[], now: number): Promise<SourceResult<QuotaReading>> {
   const cutoff = now - LOOKBACK_DAYS * DAY_MS;
   let latest: QuotaReading | null = null;
+  const recentFolders = recentDateFolders(now);
   for (const root of codexRoots) {
-    const datedDirectories = recentDirectories(root, now);
-    for await (const path of rolloutFiles(root)) {
+    for (const rollout of await findCodexRollouts(root)) {
       try {
-        if (!datedDirectories.has(dirname(path)) && (await stat(path)).mtimeMs < cutoff) continue;
+        if (!(rollout.dateFolder !== null && recentFolders.has(rollout.dateFolder)) && (await stat(rollout.path)).mtimeMs < cutoff) continue;
 
-        const reading = await latestInFile(path);
+        const reading = await latestInFile(rollout);
         if (reading && (!latest || reading.seenAt > latest.seenAt)) latest = reading;
       } catch {
         // 文件可能在扫描时被移到归档目录，继续读其他文件。

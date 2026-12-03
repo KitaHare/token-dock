@@ -1,6 +1,7 @@
 import { basename } from 'node:path';
 import type { FileCursor, UsageStore } from '../storage/usage-store';
 import type { SessionInfo, UsageEvent } from '../types';
+import { rolloutName } from './codex-rollouts';
 import { sanitizeTitle } from './title';
 
 export type LogTool = 'claude' | 'codex';
@@ -45,7 +46,7 @@ export function createLogDecoder(
   store: UsageStore, tool: LogTool, path: string, cursor: FileCursor | null, parentSessionId: string | null = null,
 ): LogDecoder {
   if (tool === 'claude') return new ClaudeDecoder(store, cursor?.lastEventTs ?? null, parentSessionId, basename(path, '.jsonl'));
-  return new CodexDecoder(store, basename(path), cursor);
+  return new CodexDecoder(store, rolloutName(path), cursor);
 }
 
 class ClaudeDecoder implements LogDecoder {
