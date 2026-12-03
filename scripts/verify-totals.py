@@ -6,7 +6,8 @@
   只看 type=assistant 且带 message.usage 的行；模型 <synthetic> 不算；同一条回复（message.id + requestId）写了几行、
   出现在几个文件里，都只算一次、每项取最大值。总数 = input + cache_creation + cache_read + output。
   根会话 = 行里的 sessionId；子代理行没有 sessionId 时用上两级文件夹名（父会话 id）。
-- Codex：<CODEX_HOME 或 ~/.codex>/sessions/**/rollout-*.jsonl 和 archived_sessions/。根会话 = session_meta 的 parent_thread_id，
+- Codex：<CODEX_HOME 或 ~/.codex>/sessions/**/rollout-*.jsonl 和 archived_sessions/，压缩过的 rollout-*.jsonl.zst 也读（要 Python 3.14+），
+  和同名的 .jsonl 算同一份。根会话 = session_meta 的 parent_thread_id，
   没有就是这个文件自己的 id。文件里有 token_usage_record 就只用它（按 response_id 去重），总数 = input_tokens（已含缓存读）
   + cache_write_input_tokens + output_tokens。没有记录的老文件按 token_count：同一线程同一累计数只算一次（归档副本也是），
   子代理文件的第一条是照抄父线程的累计数（重放），只当起点不算。
@@ -40,9 +41,34 @@ def num(v):
     return v if isinstance(v, int) and v >= 0 else 0
 
 
+def open_log(path):
+    """按行读的文本流。Codex 压缩过的旧会话（.jsonl.zst）用 Python 3.14 起自带的 compression.zstd 流式解压。"""
+    if path.endswith('.zst'):
+        try:
+            from compression import zstd
+        except ImportError:
+            sys.exit(f'读 Codex 压缩日志（.jsonl.zst）要 Python 3.14 或更新的版本，当前是 {sys.version.split()[0]}')
+        return zstd.open(path, 'rt', encoding='utf-8', errors='replace')
+    return open(path, encoding='utf-8', errors='replace')
+
+
+def codex_files(root):
+    """Codex 的会话日志：sessions/年/月/日/ 和平铺的 archived_sessions/，普通的和压缩过的都算。"""
+    found = []
+    for pattern in ('rollout-*.jsonl', 'rollout-*.jsonl.zst'):
+        found += glob.glob(os.path.join(root, 'sessions', '*', '*', '*', pattern)) + glob.glob(os.path.join(root, 'archived_sessions', pattern))
+    return found
+
+
+def rollout_name(path):
+    """压缩前后算同一份日志：rollout-x.jsonl.zst 和 rollout-x.jsonl 同名。"""
+    name = os.path.basename(path)
+    return name[:-4] if name.endswith('.zst') else name
+
+
 def read_rows(path, markers):
     """逐行读：只解析含有关心字段的行，不把整份日志留在内存（修 bug 分支审查第 1 轮第 11 条）。"""
-    with open(path, encoding='utf-8', errors='replace') as f:
+    with open_log(path) as f:
         for line in f:
             if not any(m in line for m in markers):
                 continue
@@ -90,17 +116,17 @@ def claude_events(root):
 
 def codex_events(root):
     """返回 (有记录的 [(时间, 根会话, 总数, 输出)], 老格式的同样结构)。"""
-    files = glob.glob(os.path.join(root, 'sessions', '*', '*', '*', 'rollout-*.jsonl')) + glob.glob(os.path.join(root, 'archived_sessions', 'rollout-*.jsonl'))
+    files = codex_files(root)
     markers = ('"session_meta"', '"token_usage_record"', '"token_count"')
 
     def has_records(path):
-        with open(path, encoding='utf-8', errors='replace') as f:
+        with open_log(path) as f:
             return any('"token_usage_record"' in line for line in f)
 
     # 同一个 rollout 文件（活动目录和归档里各一份）只要有一份带记录，就全部只用记录（修 bug 分支审查第 1 轮第 5 条）
     by_name = {}
     for path in sorted(files):
-        by_name.setdefault(os.path.basename(path), []).append(path)
+        by_name.setdefault(rollout_name(path), []).append(path)
     rollout_has_records = {name: any(has_records(p) for p in paths) for name, paths in by_name.items()}
 
     records = {}
@@ -223,16 +249,32 @@ def self_test():
         # 同一个 rollout：活动目录里的版本已有记录，归档里的旧副本只有 token_count → 只用记录
         write(os.path.join(codex, 'sessions', '2026', '11', '25', 'rollout-c.jsonl'), [meta('root-c'), count(7, 100, 90, 10), rec(7, 'resp-3', 90, 10)])
         write(os.path.join(codex, 'archived_sessions', 'rollout-c.jsonl'), [meta('root-c'), count(7, 100, 90, 10)])
+        zstd_note = '、Codex 压缩日志'
+        try:
+            from compression import zstd
+        except ImportError:
+            zstd = None
+            zstd_note = '（没测 Codex 压缩日志：要 Python 3.14+）'
+        if zstd:
+            def write_zst(path, rows):
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with zstd.open(path, 'wt', encoding='utf-8') as f:
+                    f.write(''.join(json.dumps(r) + '\n' for r in rows))
+            # 压缩过的旧会话照样算。归档里压缩过的 rollout-c 只有 token_count，但和活动目录里带记录的 rollout-c.jsonl
+            # 是同一份 → 只用记录，它的 token_count 不算
+            write_zst(os.path.join(codex, 'sessions', '2026', '11', '25', 'rollout-d.jsonl.zst'), [meta('root-d'), rec(8, 'resp-4', 40, 10)])
+            write_zst(os.path.join(codex, 'archived_sessions', 'rollout-c.jsonl.zst'), [meta('root-c'), count(9, 160, 50, 10)])
         recs, fb, x_activity = codex_events(codex)
         x_today, x_sessions, _ = summarize(recs + fb, x_activity, start, end)
-        expect('Codex 今日（记录 100 + 100 + 100，老格式 100 + 30；重放、归档副本、有记录的那份的旧格式都不算）', x_today, 430)
-        expect('Codex 会话（子线程归到根会话）', sorted(x_sessions), ['root-a', 'root-b', 'root-c'])
+        expect('Codex 今日（记录 100 + 100 + 100，老格式 100 + 30；重放、归档副本、有记录的那份的旧格式都不算；压缩的 rollout-d 50）',
+               x_today, 480 if zstd else 430)
+        expect('Codex 会话（子线程归到根会话）', sorted(x_sessions), ['root-a', 'root-b', 'root-c'] + (['root-d'] if zstd else []))
 
     sys.stdout.reconfigure(encoding='utf-8')
     if failures:
         print('自测没通过：\n' + '\n'.join(failures))
         sys.exit(1)
-    print('自测通过：子代理归并、跨文件去重、老格式重放和归档副本、有记录的 rollout 只用记录、缺 sessionId 的子代理行、重复写的行算活动')
+    print('自测通过：子代理归并、跨文件去重、老格式重放和归档副本、有记录的 rollout 只用记录、缺 sessionId 的子代理行、重复写的行算活动' + zstd_note)
 
 
 def main():

@@ -1,6 +1,7 @@
 import { mkdir, mkdtempDisposable, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 import { expect, it } from 'vitest';
 import { readCodexQuota } from '../../../src/core/providers/codex-quota';
 
@@ -128,4 +129,22 @@ it('同一个文件再次读取时，追加了新事件就用新的，没变化�
   const appended = await readCodexQuota([join(dir.path, 'sessions')], now);
   expect(appended.reading?.fiveHour?.usedPercent).toBe(35);
   expect(appended.reading?.seenAt).toBe(now - 1000);
+});
+
+it('读 Codex 压缩过的会话（.jsonl.zst），和普通日志一起按事件时间挑最新的；坏的压缩文件跳过', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-codex-'));
+  const sessions = join(dir.path, 'sessions');
+  const day = join(sessions, '2026', '11', '23');
+  await mkdir(day, { recursive: true });
+  await writeFile(join(day, 'rollout-plain.jsonl'), `${logLine(now - 5 * hourMs, 20)}\n`);
+  // 很长的一行跨好几个解压块；最后一行没有换行
+  const filler = JSON.stringify({ type: 'event_msg', payload: { type: 'agent_message', text: '长'.repeat(300_000) } });
+  await writeFile(join(day, 'rollout-packed.jsonl.zst'), zstdCompressSync(Buffer.from(
+    [logLine(now - 6 * hourMs, 70), filler, logLine(now - 2 * hourMs, 64, { limit_id: 'codex' })].join('\n'),
+  )));
+  await writeFile(join(day, 'rollout-broken.jsonl.zst'), 'not zstd');
+
+  const result = await readCodexQuota([sessions], now);
+  expect(result.reading?.fiveHour?.usedPercent).toBe(64);
+  expect(result.reading?.seenAt).toBe(now - 2 * hourMs);
 });

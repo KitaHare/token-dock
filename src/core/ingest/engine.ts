@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs, type Dirent } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { FileCursor, UsageStore } from '../storage/usage-store';
+import { decompressedChunks, findCodexRollouts, localDateFolder } from './codex-rollouts';
 import { createLogDecoder, parseLogLine, type LogTool } from './log-records';
 
 export interface IngestRoots {
@@ -34,6 +35,8 @@ interface LogFile {
   tool: LogTool;
   dateFolder: string | null;
   parentSessionId?: string;
+  /** Codex 压缩过的旧会话（.jsonl.zst）：不再变化，每次都从头解压着读完，读完才记位置。 */
+  compressed?: boolean;
 }
 
 const chunkSize = 1024 * 1024;
@@ -74,35 +77,7 @@ async function findClaudeFiles(root: string): Promise<LogFile[]> {
 }
 
 async function findCodexFiles(root: string): Promise<LogFile[]> {
-  const files: LogFile[] = [];
-  function addFile(entry: Dirent, folder: string, dateFolder: string | null): void {
-    if (entry.isFile() && entry.name.startsWith('rollout-') && entry.name.endsWith('.jsonl')) {
-      files.push({ path: join(folder, entry.name), tool: 'codex', dateFolder });
-    }
-  }
-
-  for (const year of await readDirectory(root)) {
-    addFile(year, root, null);
-    if (!year.isDirectory() || !/^\d{4}$/.test(year.name)) continue;
-    const yearFolder = join(root, year.name);
-    for (const month of await readDirectory(yearFolder)) {
-      if (!month.isDirectory() || !/^(0[1-9]|1[0-2])$/.test(month.name)) continue;
-      const monthFolder = join(yearFolder, month.name);
-      for (const day of await readDirectory(monthFolder)) {
-        if (!day.isDirectory() || !/^(0[1-9]|[12]\d|3[01])$/.test(day.name)) continue;
-        const dayFolder = join(monthFolder, day.name);
-        const date = `${year.name}/${month.name}/${day.name}`;
-        for (const entry of await readDirectory(dayFolder)) addFile(entry, dayFolder, date);
-      }
-    }
-  }
-  return files;
-}
-
-function localDateFolder(date: Date): string {
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${date.getFullYear()}/${month}/${day}`;
+  return (await findCodexRollouts(root)).map(({ path, dateFolder, compressed }) => ({ path, tool: 'codex', dateFolder, compressed }));
 }
 
 async function hashHead(file: FileHandle, size: number): Promise<string> {
@@ -114,6 +89,17 @@ async function hashHead(file: FileHandle, size: number): Promise<string> {
     offset += bytesRead;
   }
   return createHash('sha256').update(head).digest('hex');
+}
+
+/** 普通日志从上次读到的位置往后读，一次最多 1 MB；读到文件变短就停。 */
+async function* plainChunks(file: FileHandle, start: number, size: number): AsyncGenerator<Buffer> {
+  for (let position = start; position < size;) {
+    const chunk = Buffer.allocUnsafe(Math.min(chunkSize, size - position));
+    const { bytesRead } = await file.read(chunk, 0, chunk.length, position);
+    if (bytesRead === 0) return;
+    yield chunk.subarray(0, bytesRead);
+    position += bytesRead;
+  }
 }
 
 export class IngestEngine {
@@ -225,7 +211,7 @@ export class IngestEngine {
   }
 
   private async readFile(log: LogFile, stats: IngestStats, cold?: { size: number; mtimeMs: number }): Promise<void> {
-    const { path, tool, parentSessionId } = log;
+    const { path, tool, parentSessionId, compressed = false } = log;
     const file = await fs.open(path, 'r');
     try {
       const { size, mtimeMs } = await file.stat();
@@ -237,6 +223,11 @@ export class IngestEngine {
       let cursor = store.getCursor(path);
       if (cursor && (cursor.tool !== tool || cursor.offset < 0 || cursor.offset > size
         || size < cursor.size || cursor.headHash !== headHash)) {
+        cursor = null;
+      }
+      if (compressed) {
+        // 压缩文件只有读完一次（位置 = 文件大小）才算数，没读完的从头再读；同一条用量按键去重，重读不会多算
+        if (cursor && cursor.offset === size && cursor.size === size && cursor.mtimeMs === mtimeMs) return;
         cursor = null;
       }
 
@@ -251,6 +242,7 @@ export class IngestEngine {
       const start = cursor?.offset ?? 0;
       if (cursor && start === size && cursor.size === size && cursor.mtimeMs === mtimeMs) return;
 
+      // 已读到的位置：普通文件是文件里的字节位置；压缩文件没读完时记 0，读完记文件大小
       let offset = start;
       let savedOffset: number | null = null;
       let batchLines = 0;
@@ -269,14 +261,13 @@ export class IngestEngine {
       };
 
       const fragments: Buffer[] = [];
-      for (let position = start; position < size;) {
-        const chunk = Buffer.allocUnsafe(Math.min(chunkSize, size - position));
-        const { bytesRead } = await file.read(chunk, 0, chunk.length, position);
-        if (bytesRead === 0) break;
-        if (position === start) stats.filesRead++;
-        stats.bytesRead += bytesRead;
+      let position = start;
+      let first = true;
+      for await (const data of compressed ? decompressedChunks(file) : plainChunks(file, start, size)) {
+        if (first) stats.filesRead++;
+        first = false;
+        stats.bytesRead += data.length;
 
-        const data = chunk.subarray(0, bytesRead);
         let lineStart = 0;
         for (let newline = data.indexOf(10); newline !== -1; newline = data.indexOf(10, lineStart)) {
           let line = data.subarray(lineStart, newline);
@@ -287,17 +278,22 @@ export class IngestEngine {
           }
           this.consumeLine(tool, line, decoder, stats);
           lineStart = newline + 1;
-          offset = position + lineStart;
+          if (!compressed) offset = position + lineStart;
           if (++batchLines === linesPerTransaction) {
             flush();
             await new Promise<void>((done) => setImmediate(done));
           }
         }
 
-        if (lineStart < bytesRead) fragments.push(data.subarray(lineStart));
-        position += bytesRead;
+        if (lineStart < data.length) fragments.push(data.subarray(lineStart));
+        position += data.length;
       }
 
+      if (compressed) {
+        // 压缩文件已经写完，最后一行没有换行也是完整的一行
+        if (fragments.length > 0) this.consumeLine(tool, Buffer.concat(fragments), decoder, stats);
+        offset = size;
+      }
       // Only checkpoint through a complete newline. The trailing fragments stay on disk.
       if (savedOffset !== offset) flush();
     } finally {

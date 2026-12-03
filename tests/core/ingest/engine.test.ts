@@ -1,6 +1,7 @@
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { zstdCompressSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getDockMetrics } from '../../../src/core/analytics/dock-metrics';
 import { COLD_CHECK_INTERVAL_MS, IngestEngine, type IngestRoots } from '../../../src/core/ingest/engine';
@@ -471,5 +472,113 @@ describe('IngestEngine', () => {
     } finally {
       full.close();
     }
+  });
+
+  describe('Codex 压缩过的旧会话（.jsonl.zst）', () => {
+    function compress(file: string, mtime?: Date): string {
+      const target = `${file}.zst`;
+      writeLog(target, zstdCompressSync(readFileSync(file)), mtime);
+      rmSync(file);
+      return target;
+    }
+
+    it('新装时直接读压缩日志；读完一次后不再重读', async () => {
+      const file = codexFile('packed');
+      writeLog(file, jsonl(
+        codexMeta(ts - 500, 'packed'), codexTurn(ts - 400, 'codex-fixture'),
+        codexRecord(ts, 'packed', 'resp-packed', { input_tokens: 40, cached_input_tokens: 10, output_tokens: 5 }),
+      ));
+      compress(file);
+
+      expect(await engine.pollActive()).toMatchObject({ filesRead: 1, eventsInserted: 1, badLines: 0 });
+      expect(store.sumByTool(0, now).codex).toMatchObject({ total: 45, events: 1 });
+      expect(await engine.pollActive()).toMatchObject({ filesRead: 0, eventsInserted: 0 });
+      expectPrivateValuesAbsent();
+    });
+
+    it('已导入的会话被压缩、再移到归档，总数不变', async () => {
+      // 旧版累计事件：去重靠「同一线程同一累计数」和来源名，压缩前后来源名必须一致
+      const parent = codexFile('zst-parent');
+      const child = codexFile('zst-child');
+      writeLog(parent, jsonl(
+        codexMeta(ts - 500, 'zst-parent'),
+        codexCount(ts, 1000, { input_tokens: 90, output_tokens: 10 }),
+      ));
+      writeLog(child, jsonl(
+        codexMeta(ts - 500, 'zst-child', 'zst-parent'),
+        codexCount(ts - 5, 900, { input_tokens: 90, output_tokens: 10 }),
+        codexCount(ts + 2, 1100, { input_tokens: 70, output_tokens: 30 }),
+      ));
+      const modern = codexFile('zst-modern');
+      writeLog(modern, jsonl(
+        codexMeta(ts - 500, 'zst-modern'),
+        codexRecord(ts, 'zst-modern', 'resp-zst', { input_tokens: 20, output_tokens: 3 }),
+      ));
+      await engine.pollActive();
+      const before = store.sumByTool(0, now).codex;
+      expect(before).toMatchObject({ total: 223, events: 3 });
+
+      const packed = [parent, child, modern].map((file) => compress(file));
+      expect(await engine.pollActive()).toMatchObject({ filesRead: 3, eventsInserted: 0, badLines: 0 });
+      expect(store.sumByTool(0, now).codex).toEqual(before);
+
+      mkdirSync(archived, { recursive: true });
+      for (const file of packed) renameSync(file, join(archived, basename(file)));
+      await engine.pollActive();
+      expect(store.sumByTool(0, now).codex).toEqual(before);
+    });
+
+    it('先有累计事件、后有正式记录的会话被压缩后，不会把撤回过的累计数又写回来', async () => {
+      const file = codexFile('zst-upgrading');
+      writeLog(file, jsonl(
+        codexMeta(ts - 500, 'zst-upgrading', 'zst-root'),
+        codexCount(ts - 400, 975, { input_tokens: 10, output_tokens: 2 }),
+        codexCount(ts + 100, 1000, { input_tokens: 18, cached_input_tokens: 5, output_tokens: 7 }),
+      ) + jsonl({ type: 'ignored' }).repeat(4997));
+      await engine.pollActive();
+      appendFileSync(file, jsonl(codexRecord(ts - 200, 'zst-upgrading', 'resp-zst-upgraded', {
+        input_tokens: 20, cached_input_tokens: 2, output_tokens: 3,
+      })));
+      await engine.pollActive();
+      const before = store.sumByTool(0, now).codex;
+      expect(before).toMatchObject({ total: 23, events: 1 });
+
+      // 压缩前后算同一来源：一开始就知道它有正式记录，前一批的累计数不会先写进去再删掉
+      compress(file);
+      expect(await engine.pollActive()).toMatchObject({ filesRead: 1, eventsInserted: 0, badLines: 0 });
+      expect(store.sumByTool(0, now).codex).toEqual(before);
+    });
+
+    it('大文件分多批写入、最后一行没有换行也照样算；读到一半的从头再读', async () => {
+      const file = codexFile('big');
+      const lines = jsonl(codexMeta(ts - 500, 'big'))
+        + jsonl({ type: 'ignored' }).repeat(12_000)
+        + jsonl(codexRecord(ts, 'big', 'resp-big-1', { input_tokens: 10, output_tokens: 1 }))
+        + JSON.stringify(codexRecord(ts + 1, 'big', 'resp-big-2', { input_tokens: 20, output_tokens: 2 }));
+      writeLog(file, lines);
+      const packed = compress(file);
+
+      await engine.pollActive();
+      expect(store.sumByTool(0, now).codex).toMatchObject({ total: 33, events: 2 });
+      const { size } = statSync(packed);
+      expect(store.getCursor(packed)).toMatchObject({ offset: size, size });
+
+      // 模拟读到一半退出：位置留在 0，下次从头读，按键去重不多算
+      store.setCursor({ ...store.getCursor(packed)!, offset: 0 });
+      expect(await engine.pollActive()).toMatchObject({ filesRead: 1, eventsInserted: 0 });
+      expect(store.sumByTool(0, now).codex).toMatchObject({ total: 33, events: 2 });
+      expect(store.getCursor(packed)).toMatchObject({ offset: size });
+    });
+
+    it('压缩文件坏了不影响别的文件，也不记位置', async () => {
+      writeLog(`${codexFile('broken')}.zst`, Buffer.from('not zstd at all'));
+      writeLog(codexFile('fine'), jsonl(
+        codexMeta(ts - 500, 'fine'),
+        codexRecord(ts, 'fine', 'resp-fine', { input_tokens: 5, output_tokens: 1 }),
+      ));
+      expect(await engine.pollActive()).toMatchObject({ eventsInserted: 1, badLines: 1 });
+      expect(store.getCursor(`${codexFile('broken')}.zst`)).toBeNull();
+      expect(store.sumByTool(0, now).codex).toMatchObject({ total: 6, events: 1 });
+    });
   });
 });
