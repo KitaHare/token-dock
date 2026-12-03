@@ -3,18 +3,27 @@
 const BS = String.fromCharCode(92);
 const base = process.argv[2].split(BS).join('/');
 const { createRequire } = await import('node:module');
-const { pathToFileURL } = await import('node:url');
 const req = createRequire(`${base}/out/main/index.js`);
 try {
-  const resolved = req.resolve('koffi');
-  console.log('koffi resolved inside app.asar:', resolved.includes('app.asar'));
-  const k = await import(pathToFileURL(resolved).href);
-  const koffi = k.default ?? k;
-  const lib = koffi.load(process.platform === 'win32' ? 'user32.dll' : '/usr/lib/libSystem.B.dylib');
-  console.log('koffi native ok:', typeof lib.func === 'function');
-  // ESM 入口（主进程 import 'koffi' 走的是这个）
-  const esm = await import(pathToFileURL(`${base}/node_modules/koffi/index.js`).href);
-  console.log('koffi ESM entry ok:', typeof esm.default.load === 'function');
+  if (process.platform === 'win32') {
+    // 主进程第一次调 Windows 接口时用 require 加载 koffi（src/main/win32/ffi.ts），走的是它的 CommonJS 入口
+    const resolved = req.resolve('koffi');
+    console.log('koffi resolved inside app.asar:', resolved.includes('app.asar'));
+    const koffi = req('koffi');
+    const lib = koffi.load('user32.dll');
+    console.log('koffi native ok:', typeof lib.func === 'function');
+  } else {
+    // macOS 包不带 koffi（#5 第 3 项）：确认包里找不到它。打包目录在仓库里，往上找可能找到仓库自己的
+    // node_modules，那个不算，只看是不是在 app.asar 里
+    let packaged = false;
+    try {
+      packaged = req.resolve('koffi').includes('app.asar');
+    } catch {
+      // 找不到才对
+    }
+    if (packaged) throw new Error('macOS 包里还有 koffi');
+    console.log('koffi not packaged: true');
+  }
   const sqlite = await import('node:sqlite');
   console.log('node:sqlite ok:', typeof sqlite.DatabaseSync === 'function');
 } catch (e) {
