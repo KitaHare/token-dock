@@ -1,6 +1,8 @@
 // 所有 Windows 接口都从这里声明（koffi）。只在 Windows 上加载；声明一次、到处复用。
 // 第 02 轮 PLAN.md 2.2：调 Windows 接口的代码都放在 src/main/win32/，好审查、好换。
-import koffi from 'koffi';
+// koffi 只在第一次调 win32() 时才加载（只有 Windows 会调），不在文件顶上 import：
+// 这样 win32/* 被别的文件 import 也不会碰 koffi，macOS 包里可以不带它这个原生模块（#5 第 3 项）。
+import { createRequire } from 'node:module';
 
 // koffi 声明出来的函数参数类型由声明字符串决定，这里统一按宽松的函数类型用
 type Fn = (...args: unknown[]) => unknown;
@@ -16,6 +18,7 @@ function optional(bind: () => Fn): Fn | null {
 }
 
 function declare() {
+  const koffi = createRequire(import.meta.url)('koffi') as typeof import('koffi');
   const user32 = koffi.load('user32.dll');
   const shell32 = koffi.load('shell32.dll');
   const dwmapi = koffi.load('dwmapi.dll');
