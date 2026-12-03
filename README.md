@@ -236,7 +236,7 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 | 来源 | 读什么 |
 |---|---|
 | Claude Code 的会话日志 `~/.claude/projects/**/*.jsonl` | 每次回复的模型名和 token 数、会话标题 |
-| Codex 的会话日志 `~/.codex/sessions`、`~/.codex/archived_sessions` | token 数、5 小时和周额度、套餐名 |
+| Codex 的会话日志 `~/.codex/sessions`、`~/.codex/archived_sessions`（含新版 Codex 压缩过的 `.jsonl.zst`） | token 数、5 小时和周额度、套餐名 |
 | Codex 的会话标题 `~/.codex/session_index.jsonl` | 标题 |
 | Antigravity 的对话库 `~/.gemini/antigravity/conversations/*.db` | 只取 token 数字和模型名，不读对话内容 |
 | Antigravity 的摘要库 `~/.gemini/antigravity/conversation_summaries.db` | 只读对话 id、标题、状态、上级对话、时间这几列；不读预览、摘要和全文搜索表 |
@@ -274,7 +274,7 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 
 ```powershell
 npm run dev        # 开发模式
-npm run check      # 类型检查、测试、构建、联网扫描、隐私扫描（要装 Python 3）
+npm run check      # 类型检查、测试、构建、联网扫描、隐私扫描（要装 Python 3；核对脚本读 Codex 压缩日志 .jsonl.zst 的那部分要 3.14+）
 npm run package    # 打包成 release/TokenDock-win32-x64/TokenDock.exe（Windows）或 release/TokenDock-darwin-<arch>/TokenDock.app（macOS）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-release-zip.ps1   # Windows：做成发布用的 zip 和校验文件
 bash scripts/make-release-zip-mac.sh                                               # macOS：做成发布用的 zip 和校验文件

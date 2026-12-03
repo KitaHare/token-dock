@@ -3,7 +3,7 @@
 再和真机核对导出的 dashboard-data.json（scripts/verify-glass.mjs 第 5 步，用临时数据目录从头导入）比。
 
 口径（按 PLAN.md 的文字自己写一遍，不照抄 TypeScript）：
-- Claude、Codex 的读法和去重同 verify-totals.py（复用它的逐行读取），另外记下模型和各项 token：
+- Claude、Codex 的读法和去重同 verify-totals.py（复用它的找文件和逐行读取，压缩过的 .jsonl.zst 也读，要 Python 3.14+），另外记下模型和各项 token：
   Claude：未缓存输入 = input_tokens，缓存写 = cache_creation 的 5 分钟 / 1 小时（没有细分时全算 5 分钟），缓存读，输出。
   Codex：未缓存输入 = input_tokens − cached_input_tokens，缓存读 = cached_input_tokens，缓存写 = cache_write_input_tokens，输出；
   模型取这一行之前最近的 turn_context.model，没有就是 unknown。
@@ -35,7 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location('verify_totals', os.path.join(HERE, 'verify-totals.py'))
 vt = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(vt)
-num, parse_ts, read_rows = vt.num, vt.parse_ts, vt.read_rows
+num, parse_ts, read_rows, open_log, codex_files, rollout_name = vt.num, vt.parse_ts, vt.read_rows, vt.open_log, vt.codex_files, vt.rollout_name
 
 HOME = os.path.expanduser('~')
 TOOL_ID = {'claude': 'claude', 'codex': 'codex', 'antigravity': 'gemini'}
@@ -98,14 +98,14 @@ def codex_usage(model, ts, u):
 
 
 def codex_events(root, cutoff):
-    files = glob.glob(os.path.join(root, 'sessions', '*', '*', '*', 'rollout-*.jsonl')) + glob.glob(os.path.join(root, 'archived_sessions', 'rollout-*.jsonl'))
+    files = codex_files(root)
     markers = ('"session_meta"', '"token_usage_record"', '"token_count"', '"turn_context"')
     by_name = {}
     for path in sorted(files):
-        by_name.setdefault(os.path.basename(path), []).append(path)
+        by_name.setdefault(rollout_name(path), []).append(path)
 
     def has_records(path):
-        with open(path, encoding='utf-8', errors='replace') as f:
+        with open_log(path) as f:
             return any('"token_usage_record"' in line for line in f)
 
     records, fallback = {}, {}

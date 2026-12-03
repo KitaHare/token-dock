@@ -37,7 +37,7 @@ jobs:
       - name: 装 Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
       - name: 版本
         shell: bash
         run: node -v && npm -v && python --version
@@ -70,7 +70,7 @@ jobs:
       - name: 装 Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
       - name: 版本
         shell: bash
         run: node -v && npm -v && python --version
