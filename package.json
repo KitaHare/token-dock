@@ -22,10 +22,7 @@
     "check:dashboard-script": "node -e \"import('node:child_process').then(({spawnSync})=>{const r=spawnSync(process.platform==='win32'?'python':'python3',['-I','scripts/verify-dashboard.py','--self-test'],{stdio:'inherit'});process.exit(r.status??1)})\""
   },
   "dependencies": {
-    "koffi": "3.3.7",
-    "lucide-react": "1.71.0",
-    "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "koffi": "3.3.7"
   },
   "devDependencies": {
     "@electron/packager": "20.3.0",
@@ -35,6 +32,9 @@
     "@vitejs/plugin-react": "6.3.0",
     "electron": "45.3.0",
     "electron-vite": "6.0.0",
+    "lucide-react": "1.71.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "typescript": "7.0.2",
     "vite": "8.3.7",
     "vitest": "5.1.0"
