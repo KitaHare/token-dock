@@ -392,6 +392,11 @@ export class AntigravityIngest {
     };
     this.conversations.set(path, conversation);
     if (previous?.fingerprint === fingerprintJson) return true;
+    // 空文件（刚建还没建表，或编辑器留下的空库）没有可读的，不算出错，也不每次重开；写进东西后指纹会变，再读
+    if (fingerprint.db.size === 0 && !fingerprint.wal?.size) {
+      conversation.committed = { fingerprint: fingerprintJson };
+      return true;
+    }
 
     const db = new DatabaseSync(path, { readOnly: true });
     result.opened++;

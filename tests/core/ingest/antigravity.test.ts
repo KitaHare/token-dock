@@ -240,6 +240,19 @@ describe('AntigravityIngest', () => {
     });
   });
 
+  it('空的库文件不算出错、不记日志，写进内容后照常读', async () => {
+    writeFileSync(sourcePath('empty'), '');
+    expect(await ingest.poll()).toEqual({ inserted: 0, opened: 0, skipped: 0, activityChanged: false });
+    expect(await ingest.poll()).toEqual({ inserted: 0, opened: 0, skipped: 0, activityChanged: false });
+    expect(logs).toEqual([]);
+
+    clock += 6_000;
+    const db = createConversation('empty');
+    insertModel(db, modelId, model);
+    insertStep(db, 0, stepMetadata(1, { 1: modelId, 2: 10, 3: 1 }));
+    expect(await ingest.poll()).toMatchObject({ inserted: 1, skipped: 0 });
+  });
+
   it('给多个对话库目录时都读，不存在的目录跳过', async () => {
     const acp = join(directory, 'acp-conversations');
     mkdirSync(acp);
