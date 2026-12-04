@@ -38,6 +38,8 @@ export type ToCore =
   | { type: 'settings'; settings: Settings }
   | { type: 'refresh'; id: number }
   | { type: 'query'; id: number; query: CoreQuery }
+  /** 锁屏、睡眠时 false：定时器全停；解锁、唤醒后 true：马上刷新一次再接着走。 */
+  | { type: 'power'; active: boolean }
   | { type: 'shutdown' };
 
 export type FromCore =

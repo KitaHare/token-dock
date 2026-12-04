@@ -46,6 +46,7 @@ port.on('message', (e: { data: ToCore }) => {
       claudeDir: paths.claudeQuotaDir,
       claudeConfigFile: paths.claudeConfigFile,
       codexRoots: paths.codexRoots,
+      codexRollouts: () => engine.codexRollouts(),
       gemini: { hubDir: paths.antigravityHubDir, http, listServers: listAntigravityServers },
       deepseek: { http, getApiKey: readDeepSeekKey },
       isEnabled: (id) => current.shown[id],
@@ -109,6 +110,7 @@ port.on('message', (e: { data: ToCore }) => {
     return;
   }
   if (msg.type === 'settings') settingsSink?.(msg.settings);
+  if (msg.type === 'power') host?.setActive(msg.active);
   if (msg.type === 'query' && host) {
     const id = msg.id;
     host.query(msg.query).then(
