@@ -2,7 +2,7 @@ import type { ProviderId } from '../../shared/contracts';
 import type { BalanceReading, QuotaReading, QuotaStore, QuotaWindowReading, SourceStatus } from '../types';
 import { readGeminiPlan, readGeminiQuota, type GeminiDeps } from './antigravity';
 import { readClaudePlan, readClaudeQuota } from './claude-quota';
-import { readCodexQuota } from './codex-quota';
+import { readCodexQuota, type KnownRollout } from './codex-quota';
 import { readDeepSeekBalance, type DeepSeekDeps } from './deepseek';
 import { failed, type SourceResult } from './source-result';
 
@@ -12,6 +12,8 @@ export interface QuotaServiceDeps {
   /** `~/.claude.json`：只从里面取套餐（R-017、C-008）；不给就不显示 Claude 套餐。 */
   claudeConfigFile?: string;
   codexRoots: string[];
+  /** 导入器已经列好的 Codex 会话日志，省得读额度时再列一遍；返回 null 时自己列。 */
+  codexRollouts?: () => KnownRollout[] | null;
   gemini: GeminiDeps;
   deepseek: DeepSeekDeps;
   now?: () => number;
@@ -172,7 +174,7 @@ export class QuotaService {
   private read(provider: ProviderId, now: number): Promise<SourceResult<QuotaReading | BalanceReading>> {
     switch (provider) {
       case 'claude': return readClaudeQuota(this.deps.claudeDir);
-      case 'codex': return readCodexQuota(this.deps.codexRoots, now);
+      case 'codex': return readCodexQuota(this.deps.codexRoots, now, this.deps.codexRollouts?.());
       case 'gemini': return readGeminiQuota(this.deps.gemini, now);
       case 'deepseek': return readDeepSeekBalance(this.deps.deepseek, now);
     }

@@ -111,20 +111,29 @@ function parseReading(line: string): QuotaReading | null {
   };
 }
 
-export async function readCodexQuota(codexRoots: string[], now: number): Promise<SourceResult<QuotaReading>> {
+/** 导入器已经列好的会话日志；knownMtimeMs 是导入时记下的修改时间，还没导入过是 null。 */
+export type KnownRollout = CodexRollout & { knownMtimeMs: number | null };
+
+/**
+ * known：导入器列好的文件（不给或给 null 就自己列一遍目录）。
+ * 旧日期文件夹里的文件按导入时记下的修改时间筛，不再每 15 秒逐个查几百个文件；
+ * 停过的旧会话接着写，导入器的冷检查（最多 45 秒）更新修改时间后这里就会读到。
+ */
+export async function readCodexQuota(codexRoots: string[], now: number, known?: KnownRollout[] | null): Promise<SourceResult<QuotaReading>> {
   const cutoff = now - LOOKBACK_DAYS * DAY_MS;
   let latest: QuotaReading | null = null;
   const recentFolders = recentDateFolders(now);
-  for (const root of codexRoots) {
-    for (const rollout of await findCodexRollouts(root)) {
-      try {
-        if (!(rollout.dateFolder !== null && recentFolders.has(rollout.dateFolder)) && (await stat(rollout.path)).mtimeMs < cutoff) continue;
+  const rollouts: KnownRollout[] = known
+    ?? (await Promise.all(codexRoots.map((root) => findCodexRollouts(root)))).flat().map((rollout) => ({ ...rollout, knownMtimeMs: null }));
+  for (const rollout of rollouts) {
+    try {
+      if (!(rollout.dateFolder !== null && recentFolders.has(rollout.dateFolder))
+        && (rollout.knownMtimeMs ?? (await stat(rollout.path)).mtimeMs) < cutoff) continue;
 
-        const reading = await latestInFile(rollout);
-        if (reading && (!latest || reading.seenAt > latest.seenAt)) latest = reading;
-      } catch {
-        // 文件可能在扫描时被移到归档目录，继续读其他文件。
-      }
+      const reading = await latestInFile(rollout);
+      if (reading && (!latest || reading.seenAt > latest.seenAt)) latest = reading;
+    } catch {
+      // 文件可能在扫描时被移到归档目录，继续读其他文件。
     }
   }
 

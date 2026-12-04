@@ -148,3 +148,25 @@ it('读 Codex 压缩过的会话（.jsonl.zst），和普通日志一起按事�
   expect(result.reading?.fiveHour?.usedPercent).toBe(64);
   expect(result.reading?.seenAt).toBe(now - 2 * hourMs);
 });
+
+it('给了导入器列好的文件时不再列目录；旧文件按导入时记下的修改时间筛，没导入过的才去查', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-codex-'));
+  const old = join(dir.path, '2026', '10', '15');
+  await mkdir(old, { recursive: true });
+  const known = join(old, 'rollout-known.jsonl');
+  const fresh = join(old, 'rollout-fresh.jsonl');
+  const unlisted = join(old, 'rollout-unlisted.jsonl');
+  await writeFile(known, logLine(now, 7));
+  await writeFile(fresh, logLine(now - hourMs, 9));
+  await writeFile(unlisted, logLine(now + 1, 11));
+  await utimes(fresh, new Date(now - hourMs), new Date(now - hourMs));
+  const rollout = (path: string, knownMtimeMs: number | null) => ({ path, dateFolder: '2026/10/15', compressed: false, knownMtimeMs });
+
+  // known 实际刚改过，但导入时记下的修改时间早于 8 天前：按记下的算，不读；fresh 没导入过，查修改时间后读到
+  await expect(readCodexQuota([dir.path], now, [
+    rollout(known, now - 9 * 24 * hourMs),
+    rollout(fresh, null),
+  ])).resolves.toMatchObject({ reading: { fiveHour: { usedPercent: 9 } }, status: { ok: true } });
+  // 列表还没准备好（null）时照旧自己列目录，三个都看得到
+  await expect(readCodexQuota([dir.path], now, null)).resolves.toMatchObject({ reading: { fiveHour: { usedPercent: 11 } } });
+});

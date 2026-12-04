@@ -46,6 +46,7 @@ port.on('message', (e: { data: ToCore }) => {
       claudeDir: paths.claudeQuotaDir,
       claudeConfigFile: paths.claudeConfigFile,
       codexRoots: paths.codexRoots,
+      codexRollouts: () => engine.codexRollouts(),
       gemini: { hubDir: paths.antigravityHubDir, http, listServers: listAntigravityServers },
       deepseek: { http, getApiKey: readDeepSeekKey },
       isEnabled: (id) => current.shown[id],

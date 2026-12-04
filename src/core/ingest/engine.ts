@@ -1,14 +1,11 @@
 import { createHash } from 'node:crypto';
-import { promises as fs, type Dirent } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { promises as fs } from 'node:fs';
 import type { FileCursor, UsageStore } from '../storage/usage-store';
-import { decompressedChunks, findCodexRollouts, localDateFolder } from './codex-rollouts';
+import { decompressedChunks, localDateFolder, type CodexRollout } from './codex-rollouts';
+import { LogFileIndex, sessionFolderOf, type LogFile, type LogRoots } from './log-files';
 import { createLogDecoder, parseLogLine, type LogTool } from './log-records';
 
-export interface IngestRoots {
-  claudeProjects: string;
-  codexRoots: string[];
-}
+export type IngestRoots = LogRoots;
 
 export interface IngestStats {
   filesScanned: number;
@@ -30,15 +27,6 @@ type Pass = 'fast' | 'backfill' | 'poll';
 type Progress = (p: { done: number; total: number }) => void;
 type FileHandle = Awaited<ReturnType<typeof fs.open>>;
 
-interface LogFile {
-  path: string;
-  tool: LogTool;
-  dateFolder: string | null;
-  parentSessionId?: string;
-  /** Codex 压缩过的旧会话（.jsonl.zst）：不再变化，每次都从头解压着读完，读完才记位置。 */
-  compressed?: boolean;
-}
-
 const chunkSize = 1024 * 1024;
 const linesPerTransaction = 5000;
 const defaultHotWindowMs = 30 * 60 * 1000;
@@ -47,37 +35,15 @@ const defaultHotWindowMs = 30 * 60 * 1000;
  */
 export const COLD_CHECK_INTERVAL_MS = 45_000;
 
-async function readDirectory(path: string): Promise<Dirent[]> {
-  try {
-    return await fs.readdir(path, { withFileTypes: true });
-  } catch {
-    return [];
+/** 正在写的 Claude 会话（热窗口内有用量，或者最近改过还没有用量）：它们的子代理日志每次轮询都去找。 */
+function activeSessionFolders(cursors: Iterable<FileCursor>, hotSince: number): string[] {
+  const folders: string[] = [];
+  for (const cursor of cursors) {
+    if (cursor.tool !== 'claude') continue;
+    const active = cursor.lastEventTs === null ? cursor.mtimeMs >= hotSince : cursor.lastEventTs >= hotSince;
+    if (active) folders.push(sessionFolderOf(cursor.path));
   }
-}
-
-async function findClaudeFiles(root: string): Promise<LogFile[]> {
-  const files: LogFile[] = [];
-  for (const project of await readDirectory(root)) {
-    if (!project.isDirectory()) continue;
-    const folder = join(root, project.name);
-    for (const entry of await readDirectory(folder)) {
-      if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-        files.push({ path: join(folder, entry.name), tool: 'claude', dateFolder: null });
-      } else if (entry.isDirectory()) {
-        const subagents = join(folder, entry.name, 'subagents');
-        for (const agent of await readDirectory(subagents)) {
-          if (agent.isFile() && agent.name.endsWith('.jsonl')) {
-            files.push({ path: join(subagents, agent.name), tool: 'claude', dateFolder: null, parentSessionId: entry.name });
-          }
-        }
-      }
-    }
-  }
-  return files;
-}
-
-async function findCodexFiles(root: string): Promise<LogFile[]> {
-  return (await findCodexRollouts(root)).map(({ path, dateFolder, compressed }) => ({ path, tool: 'codex', dateFolder, compressed }));
+  return folders;
 }
 
 async function hashHead(file: FileHandle, size: number): Promise<string> {
@@ -106,8 +72,23 @@ export class IngestEngine {
   private fastPassFiles = new Set<string>();
   private readonly inFlight = new Map<string, Promise<boolean>>();
   private coldCheckDueAt = -Infinity;
+  private readonly index: LogFileIndex;
 
-  constructor(private readonly options: IngestOptions) {}
+  constructor(private readonly options: IngestOptions) {
+    this.index = new LogFileIndex(options.roots);
+  }
+
+  /**
+   * 上次列出的 Codex 会话日志，带上导入时记下的修改时间（还没导入过是 null）。
+   * 读额度用：省得每 15 秒再列一遍目录、再逐个查几百个旧文件的修改时间。还没列过时返回 null。
+   */
+  codexRollouts(): Array<CodexRollout & { knownMtimeMs: number | null }> | null {
+    if (!this.index.ready) return null;
+    const mtimes = new Map(this.options.store.listCursors('codex').map((cursor) => [cursor.path, cursor.mtimeMs]));
+    return this.index.codexFiles().map(({ path, dateFolder, compressed = false }) => ({
+      path, dateFolder, compressed, knownMtimeMs: mtimes.get(path) ?? null,
+    }));
+  }
 
   runFastPass(): Promise<IngestStats> {
     return this.run('fast');
@@ -129,12 +110,16 @@ export class IngestEngine {
   private async run(pass: Pass, onProgress?: Progress): Promise<IngestStats> {
     const stats: IngestStats = { filesScanned: 0, filesRead: 0, bytesRead: 0, eventsInserted: 0, badLines: 0 };
     try {
-      const { claudeProjects, codexRoots } = this.options.roots;
-      const groups = await Promise.all([
-        findClaudeFiles(resolve(claudeProjects)),
-        ...codexRoots.map((root) => findCodexFiles(resolve(root))),
-      ]);
-      const files = new Map(groups.flat().map((file) => [file.path, file]));
+      const now = (this.options.now ?? Date.now)();
+      const hotSince = now - (this.options.hotWindowMs ?? defaultHotWindowMs);
+      const cursors = new Map(this.options.store.listCursors().map((cursor) => [cursor.path, cursor]));
+      const checkCold = pass === 'poll' && now >= this.coldCheckDueAt;
+      if (checkCold) this.coldCheckDueAt = now + COLD_CHECK_INTERVAL_MS;
+      // 平时轮询只看可能有新文件的地方，冷检查、首次导入、补历史时才完整列一遍
+      const listed = pass === 'poll' && !checkCold
+        ? await this.index.listChanged(new Date(now), activeSessionFolders(cursors.values(), hotSince))
+        : await this.index.listAll();
+      const files = new Map(listed.map((file) => [file.path, file]));
       stats.filesScanned = files.size;
 
       if (pass === 'backfill') {
@@ -149,24 +134,21 @@ export class IngestEngine {
         }
       } else {
         const completed = new Set<string>();
-        const now = (this.options.now ?? Date.now)();
         const today = new Date(now);
         const previousMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
         const recentSince = pass === 'fast' ? this.options.recentSince?.() ?? +previousMidnight : +previousMidnight;
         const yesterdayFolder = localDateFolder(new Date(recentSince));
         const todayFolder = localDateFolder(today);
-        const hotSince = now - (this.options.hotWindowMs ?? defaultHotWindowMs);
-        const cursors = new Map(this.options.store.listCursors().map((cursor) => [cursor.path, cursor]));
-        const checkCold = pass === 'poll' && now >= this.coldCheckDueAt;
-        if (checkCold) this.coldCheckDueAt = now + COLD_CHECK_INTERVAL_MS;
 
         for (const file of files.values()) {
           const cursor = cursors.get(file.path);
           const hot = cursor?.lastEventTs != null && cursor.lastEventTs >= hotSince;
           const todayFile = file.dateFolder === todayFolder;
           if (pass === 'poll') {
-            // A new session may still be writing its first usage record or an unfinished line.
-            if (!cursor || hot || todayFile || cursor.lastEventTs === null || cursor.offset < cursor.size) {
+            // 新会话可能还没写出第一笔用量，或者最后一行还没写完。
+            // 一直没有用量的旧文件（上次读到时已经过了热窗口）不再每次都读，交给冷检查。
+            const waitingForUsage = cursor?.lastEventTs === null && cursor.mtimeMs >= hotSince;
+            if (!cursor || hot || todayFile || waitingForUsage || cursor.offset < cursor.size) {
               await this.processFile(file, pass, stats);
             } else if (checkCold) {
               await this.processFile(file, pass, stats, { size: cursor.size, mtimeMs: cursor.mtimeMs });
@@ -199,8 +181,10 @@ export class IngestEngine {
     }
     const reading = this.readFile(file, stats, cold).then(
       () => true,
-      () => {
-        stats.badLines++;
+      (error: unknown) => {
+        // 列表是之前列的，文件可能已经不在了：不算读坏，等下次完整列的时候再看
+        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') this.index.forget(file.path);
+        else stats.badLines++;
         return false;
       },
     ).finally(() => {
