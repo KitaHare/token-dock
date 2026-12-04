@@ -22,7 +22,9 @@ const WM_SETTINGCHANGE = 0x001a;
 const WM_DWMCOMPOSITIONCHANGED = 0x031e;
 const WM_POWERBROADCAST = 0x0218;
 const GLASS_DEBOUNCE_MS = 150;
-const AUTOHIDE_POLL_MS = 50;
+export const AUTOHIDE_POLL_MS = 50;
+/** 收起且鼠标不在热区时的轮询间隔（放慢以降低常驻 CPU；进入热区或展开时立即切回 50 ms）。 */
+export const AUTOHIDE_COLLAPSED_POLL_MS = 150;
 /** 仪表盘：默认 1080×720，最小 920×620，没有最大化（用户 1B）。 */
 const DASH_DEFAULT = { width: 1080, height: 720 };
 const DASH_MIN = { width: 920, height: 620 };
@@ -75,9 +77,13 @@ export class WindowManager {
 
   private appbar: AppBar | null = null;
   private collapsed = false;
-  private autohideTimer: ReturnType<typeof setInterval> | null = null;
+  private autohideTimer: ReturnType<typeof setTimeout> | null = null;
+  private autohideDelayMs = 0;
   private hotSince: number | null = null;
   private leaveSince: number | null = null;
+  private suspended = false;
+  private screenLocked = false;
+  private cachedDisplay: Electron.Display | null = null;
   private keyboardFocus = false;
   private menuOpen = false;
   private previewTransparency: number | null = null;
@@ -132,14 +138,36 @@ export class WindowManager {
     }
 
     screen.on('display-metrics-changed', () => {
+      this.cachedDisplay = null;
       this.scheduleGlass('显示器缩放变化');
       this.layout();
     });
-    screen.on('display-added', () => this.layout());
-    screen.on('display-removed', () => this.layout());
-    powerMonitor.on('resume', () => {
-      this.scheduleGlass('睡眠唤醒');
+    screen.on('display-added', () => {
+      this.cachedDisplay = null;
       this.layout();
+    });
+    screen.on('display-removed', () => {
+      this.cachedDisplay = null;
+      this.layout();
+    });
+    powerMonitor.on('suspend', () => {
+      this.suspended = true;
+      this.pauseAutohide();
+    });
+    powerMonitor.on('resume', () => {
+      this.suspended = false;
+      this.cachedDisplay = null;
+      this.scheduleGlass('睡眠唤醒');
+      if (!this.screenLocked) this.layout();
+    });
+    powerMonitor.on('lock-screen', () => {
+      this.screenLocked = true;
+      this.pauseAutohide();
+    });
+    powerMonitor.on('unlock-screen', () => {
+      this.screenLocked = false;
+      this.cachedDisplay = null;
+      if (!this.suspended) this.layout();
     });
     nativeTheme.on('updated', () => this.scheduleGlass('系统主题变化'));
   }
@@ -308,7 +336,9 @@ export class WindowManager {
   // ---------- 摆放 ----------
 
   private display() {
-    return screen.getPrimaryDisplay();
+    const d = screen.getPrimaryDisplay();
+    this.cachedDisplay = d;
+    return d;
   }
 
   reportContentSize(wc: WebContents, size: Size): void {
@@ -476,17 +506,39 @@ export class WindowManager {
     this.keyboardFocus = on;
   }
 
+  private isPowerPaused(): boolean {
+    return this.suspended || this.screenLocked;
+  }
+
+  private autohideDelay(): number {
+    return this.collapsed && this.hotSince === null ? AUTOHIDE_COLLAPSED_POLL_MS : AUTOHIDE_POLL_MS;
+  }
+
   private startAutohide(): void {
-    if (this.autohideTimer) return;
-    this.autohideTimer = setInterval(() => this.autohideTick(), AUTOHIDE_POLL_MS);
+    if (this.disposed || this.isPowerPaused()) return;
+    const delay = this.autohideDelay();
+    if (this.autohideTimer && this.autohideDelayMs === delay) return;
+    if (this.autohideTimer) clearTimeout(this.autohideTimer);
+    this.autohideDelayMs = delay;
+    this.autohideTimer = setTimeout(() => {
+      this.autohideTimer = null;
+      this.autohideDelayMs = 0;
+      this.autohideTick();
+    }, delay);
+  }
+
+  /** 睡眠或锁屏时只暂停轮询并清掉悬停计时，保留当前的展开/收起状态。 */
+  private pauseAutohide(): void {
+    if (this.autohideTimer) clearTimeout(this.autohideTimer);
+    this.autohideTimer = null;
+    this.autohideDelayMs = 0;
+    this.hotSince = null;
+    this.leaveSince = null;
   }
 
   private stopAutohide(): void {
-    if (this.autohideTimer) clearInterval(this.autohideTimer);
-    this.autohideTimer = null;
+    this.pauseAutohide();
     this.collapsed = false;
-    this.hotSince = null;
-    this.leaveSince = null;
   }
 
   /** 设置窗口开着、菜单开着、悬停卡固定着、键盘焦点在小条上时都不收（设计稿 draft-5、Gemini 审稿第 5、6 条）。 */
@@ -497,9 +549,10 @@ export class WindowManager {
   }
 
   private autohideTick(): void {
+    if (this.disposed || this.isPowerPaused()) return;
     const s = this.deps.store.get();
     if (s.layer !== 'autohide') return this.stopAutohide();
-    const d = this.display();
+    const d = this.cachedDisplay ?? this.display();
     const p = screen.getCursorScreenPoint();
     const now = Date.now();
     if (this.collapsed) {
@@ -509,16 +562,22 @@ export class WindowManager {
       } else {
         this.hotSince = null;
       }
+      this.startAutohide();
       return;
     }
-    if (!this.dockRect) return;
+    if (!this.dockRect) {
+      this.startAutohide();
+      return;
+    }
     const card = this.card.isVisible() ? this.cardShownRect : null;
     if (this.isBusy() || inSafeZone(s.orientation, p, this.dockRect, d.bounds, card)) {
       this.leaveSince = null;
+      this.startAutohide();
       return;
     }
     this.leaveSince ??= now;
     if (now - this.leaveSince >= AUTOHIDE_HIDE_DELAY) this.collapse();
+    this.startAutohide();
   }
 
   private expand(): void {
