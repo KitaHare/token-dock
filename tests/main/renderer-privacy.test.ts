@@ -4,7 +4,8 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { installClaudeQuotaPlugin, readClaudePluginState } from '../../src/main/claude-plugin';
 import { buildSnapshot } from '../../src/main/core-host/snapshot';
-import { DEFAULT_SETTINGS, IPC, type ActiveSession, type DockSnapshot, type InitialState, type ViewName } from '../../src/shared/contracts';
+import { DEFAULT_SETTINGS, IPC, type ActiveSession, type DockSnapshot, type InitialState, type Settings, type ViewName } from '../../src/shared/contracts';
+import { dockLayoutKey } from '../../src/shared/layout';
 
 const windows: TestWindow[] = [];
 
@@ -31,9 +32,20 @@ class TestWindow extends EventEmitter {
     windows.push(this);
   }
 
+  destroyed = false;
+  visible = false;
   readonly hookWindowMessage = vi.fn();
   readonly setIgnoreMouseEvents = vi.fn();
-  isDestroyed() { return false; }
+  readonly setAlwaysOnTop = vi.fn();
+  readonly setVisibleOnAllWorkspaces = vi.fn();
+  readonly setVibrancy = vi.fn();
+  readonly setBounds = vi.fn();
+  readonly hide = vi.fn(() => { this.visible = false; });
+  readonly show = vi.fn(() => { this.visible = true; });
+  readonly showInactive = vi.fn(() => { this.visible = true; });
+  readonly destroy = vi.fn(() => { this.destroyed = true; this.visible = false; this.emit('closed'); });
+  isVisible() { return this.visible; }
+  isDestroyed() { return this.destroyed; }
 }
 
 const app = Object.assign(new EventEmitter(), {
@@ -51,16 +63,16 @@ const on = vi.fn<(channel: string, listener: IpcListener) => void>();
 const onBeforeRequest = vi.fn<(listener: RequestListener) => void>();
 
 vi.mock('electron', () => {
-  const display = { workArea: { x: 0, y: 0, width: 1600, height: 1000 } };
+  const display = { bounds: { x: 0, y: 0, width: 1600, height: 1000 }, workArea: { x: 0, y: 0, width: 1600, height: 1000 }, scaleFactor: 1 };
   return {
     app,
     BrowserWindow: TestWindow,
     ipcMain: { handle, on },
     session: { defaultSession: { webRequest: { onBeforeRequest } } },
     utilityProcess: { fork: () => core },
-    screen: { on: vi.fn(), getPrimaryDisplay: () => display, getDisplayMatching: () => display },
+    screen: { on: vi.fn(), getPrimaryDisplay: () => display, getDisplayMatching: () => display, getCursorScreenPoint: () => ({ x: 0, y: 0 }) },
     powerMonitor: { on: vi.fn() },
-    nativeTheme: { on: vi.fn() },
+    nativeTheme: { on: vi.fn(), shouldUseHighContrastColors: false },
     Menu: { buildFromTemplate: vi.fn() },
     Tray: class { setToolTip = vi.fn(); setContextMenu = vi.fn(); on = vi.fn(); },
   };
@@ -70,16 +82,26 @@ vi.mock('../../src/main/claude-plugin', () => ({
   readClaudePluginState: vi.fn(async () => ({ state: 'not-installed', claude: 'external' })),
   installClaudeQuotaPlugin: vi.fn(async () => ({ ok: true, claude: 'external' })),
 }));
-vi.mock('../../src/main/settings-store', () => ({ SettingsStore: class { get() { return DEFAULT_SETTINGS; } } }));
+let mockSettings: Settings = DEFAULT_SETTINGS;
+vi.mock('../../src/main/settings-store', () => ({
+  SettingsStore: class {
+    get() { return mockSettings; }
+    update(patch: Partial<Settings>) { mockSettings = { ...mockSettings, ...patch }; return mockSettings; }
+    flush() {}
+  },
+}));
 vi.mock('../../src/main/tray-icon', () => ({ trayIcon: vi.fn() }));
-vi.mock('../../src/main/win32/registry', () => ({ deepSeekKeyInjectedAtStartup: () => false }));
-vi.mock('../../src/main/win32/ffi', () => ({ win32: vi.fn(), hwndOf: vi.fn() }));
+vi.mock('../../src/main/win32/registry', () => ({ deepSeekKeyInjectedAtStartup: () => false, isTransparencyEnabled: () => true }));
+vi.mock('../../src/main/win32/ffi', () => ({ win32: vi.fn(), hwndOf: vi.fn(() => 1) }));
+vi.mock('../../src/main/win32/glass', () => ({ disableFrosted: vi.fn(), enableFrosted: vi.fn(() => true), isEnergySaverOn: vi.fn(() => false), setCorners: vi.fn() }));
+vi.mock('../../src/main/win32/window-pos', () => ({ setWindowRectPx: vi.fn() }));
 
 const processEvents = ['exit', 'uncaughtException'] as const;
 const processEmitter: EventEmitter = process;
 const originalListeners = new Map<string, Set<Function>>();
 
 beforeEach(() => {
+  mockSettings = DEFAULT_SETTINGS;
   for (const event of processEvents) originalListeners.set(event, new Set(processEmitter.listeners(event)));
   vi.resetModules();
   vi.clearAllMocks();
@@ -121,6 +143,16 @@ function getInitial(win: TestWindow, senderFrame: { url: string } | null = win.w
 function openFrom(win: TestWindow, channel: typeof IPC.openSettings | typeof IPC.openDashboard): void {
   const listener = on.mock.calls.find(([name]) => name === channel)![1];
   listener({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
+}
+
+function setLayer(dock: TestWindow, layer: Settings['layer']): void {
+  const update = handle.mock.calls.find(([name]) => name === IPC.updateSettings)![1];
+  const report = on.mock.calls.find(([name]) => name === IPC.reportContentSize)![1];
+  dock.emit('ready-to-show');
+  update({ sender: dock.webContents, senderFrame: dock.webContents.mainFrame }, { layer });
+  report({ sender: dock.webContents, senderFrame: dock.webContents.mainFrame }, {
+    width: 88, height: 500, key: dockLayoutKey(mockSettings.orientation, layer),
+  });
 }
 
 function requestAllowed(url: string): boolean {
@@ -284,7 +316,7 @@ it('打包版拒绝来自其他页面、子帧或其他窗口的 IPC', async () 
     frame.url = url;
     expect(() => getInitial(dock)).toThrow('拒绝');
     openFrom(dock, IPC.openSettings);
-    expect(windows).toHaveLength(4);
+    expect(windows).toHaveLength(3);
   }
 });
 
@@ -301,6 +333,7 @@ it('开发版的 IPC 只接受开发服务的来源', async () => {
 it('Claude 插件状态和安装的 IPC 只接受设置窗口的主帧', async () => {
   await startMain(true);
   const dock = windowFor('dock');
+  setLayer(dock, 'autohide');
   openFrom(dock, IPC.openSettings);
   openFrom(dock, IPC.openDashboard);
   const settings = windowFor('settings');
@@ -331,6 +364,7 @@ it('开发版未配置开发地址时只接受包里的页面文件，不接受�
 it('getInitial 只给小条和悬停卡会话明细，其余三个窗口仍能拿到会话计数', async () => {
   await startMain(true);
   const dock = windowFor('dock');
+  setLayer(dock, 'autohide');
   openFrom(dock, IPC.openSettings);
   openFrom(dock, IPC.openDashboard);
   const now = Date.UTC(2026, 10, 27);
@@ -357,4 +391,17 @@ it('getInitial 只给小条和悬停卡会话明细，其余三个窗口仍能�
     expect(getInitial(win).snapshot).toEqual(snapshot);
     expect(win.webContents.send).toHaveBeenCalledWith(IPC.snapshot, snapshot);
   }
+});
+
+it('非自动隐藏模式不创建细线窗口，切到自动隐藏时按需创建并在切回后销毁', async () => {
+  await startMain(true);
+  const dock = windowFor('dock');
+  expect(() => windowFor('edge')).toThrow('找不到窗口 edge');
+
+  setLayer(dock, 'autohide');
+  const edge = windowFor('edge');
+  expect(edge.isDestroyed()).toBe(false);
+
+  setLayer(dock, 'topmost');
+  expect(edge.isDestroyed()).toBe(true);
 });
