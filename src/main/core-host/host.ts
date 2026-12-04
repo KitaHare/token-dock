@@ -47,6 +47,8 @@ export interface HostDeps {
   antigravity?: { poll(): Promise<unknown>; recentOutput?(now: number): number };
   antigravitySummaries?: { sync(): Promise<unknown> };
   codexTitles?: { sync(): Promise<number> };
+  /** Zed 自带 Agent 的对话库（threads.db）。 */
+  zed?: { poll(): Promise<{ activityChanged: boolean }> };
   resets?: Pick<ResetCreditService, 'tick' | 'latest'>;
   /** 价格表或手填单价变了（主进程转告仪表盘、设置重查）。 */
   pricingChanged?: () => void;
@@ -57,6 +59,7 @@ export interface HostDeps {
 
 export const ANTIGRAVITY_EVERY_MS = 5_000;
 export const CODEX_TITLES_EVERY_MS = 30_000;
+export const ZED_EVERY_MS = 15_000;
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -89,8 +92,10 @@ export class CoreHost {
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastAntigravity = 0;
   private lastCodexTitles = 0;
+  private lastZed = 0;
   private antigravityReading: Promise<void> | null = null;
   private codexTitlesReading: Promise<void> | null = null;
+  private zedReading: Promise<void> | null = null;
   private sessions: Partial<Record<Tool, { total: number; list: ActiveSession[] }>> = {};
 
   constructor(private readonly deps: HostDeps, private settings: Settings) {}
@@ -130,6 +135,7 @@ export class CoreHost {
       this.emit();
       void this.readAntigravity();
       void this.readCodexTitles();
+      void this.readZed();
       this.timer ??= setInterval(() => void this.tick(), TICK_MS);
       this.backfillDone = this.backfill();
     });
@@ -176,7 +182,7 @@ export class CoreHost {
   /** 立即刷新：读新日志 + 查所有显示的家（含 DeepSeek）。ok=false 表示有的这次没读到。 */
   async refreshNow(): Promise<boolean> {
     await Promise.all([
-      this.poll(), this.refreshQuota(this.shownProviders()), this.readAntigravity(), this.readCodexTitles(), this.deps.resets?.tick(true),
+      this.poll(), this.refreshQuota(this.shownProviders()), this.readAntigravity(), this.readCodexTitles(), this.readZed(), this.deps.resets?.tick(true),
     ]);
     this.computeMetrics();
     this.emit();
@@ -194,6 +200,7 @@ export class CoreHost {
     const coldDue = this.deps.ingest.nextColdCheckAt?.() ?? Infinity;
     if (now - this.lastAntigravity >= ANTIGRAVITY_EVERY_MS) void this.readAntigravity();
     if (now - this.lastCodexTitles >= CODEX_TITLES_EVERY_MS) void this.readCodexTitles();
+    if (now - this.lastZed >= ZED_EVERY_MS) void this.readZed();
     void this.syncPricing(false);
     if (this.deps.resets) void this.deps.resets.tick().then((changed) => { if (changed) this.emit(); });
     if (now >= this.nextPoll || now >= coldDue) await this.poll();
@@ -234,6 +241,21 @@ export class CoreHost {
     }, (err: unknown) => this.deps.log(`读 Codex 标题出错：${errorName(err)}`))
       .finally(() => { this.codexTitlesReading = null; });
     return this.codexTitlesReading;
+  }
+
+  private readZed(): Promise<void> {
+    const { zed } = this.deps;
+    if (!this.fastDone || !zed) return Promise.resolve();
+    if (this.zedReading) return this.zedReading;
+    this.lastZed = this.now();
+    this.zedReading = zed.poll().then(({ activityChanged }) => {
+      if (activityChanged) {
+        this.computeMetrics();
+        this.emit();
+      }
+    }, (err: unknown) => this.deps.log(`读 Zed 对话出错：${errorName(err)}`))
+      .finally(() => { this.zedReading = null; });
+    return this.zedReading;
   }
 
   /** 价格表到点就下载（R-011）；换了新表：重算费用、出数、通知仪表盘和设置。 */

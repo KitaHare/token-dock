@@ -17,6 +17,16 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 const home = app.getPath('home');
+
+/** Zed 的数据目录：Windows 在 %LOCALAPPDATA%\Zed，macOS 在 ~/Library/Application Support/Zed，Linux 在 $XDG_DATA_HOME/zed。 */
+function zedThreadsFile(): string {
+  const dataDir = process.platform === 'win32'
+    ? join(process.env['LOCALAPPDATA'] || join(home, 'AppData', 'Local'), 'Zed')
+    : process.platform === 'darwin'
+      ? join(home, 'Library', 'Application Support', 'Zed')
+      : join(process.env['XDG_DATA_HOME'] || join(home, '.local', 'share'), 'zed');
+  return join(dataDir, 'threads', 'threads.db');
+}
 // 核对脚本（scripts/verify-glass.mjs）用单独的数据目录，不碰用户自己的设置
 const dataDir = process.env['TOKENDOCK_DATA_DIR'] || join(home, '.token-dock');
 initLog(join(dataDir, 'app.log'));
@@ -33,6 +43,7 @@ const paths: CorePaths = {
   antigravityConversations: join(home, '.gemini', 'antigravity', 'conversations'),
   antigravityAcpConversations: join(home, '.gemini', 'antigravity-acp', 'conversations'),
   antigravitySummaries: join(home, '.gemini', 'antigravity', 'conversation_summaries.db'),
+  zedThreads: zedThreadsFile(),
   pricingCache: join(dataDir, 'pricing-cache.json'),
   codexSessionIndex: join(codexHome, 'session_index.jsonl'),
 };

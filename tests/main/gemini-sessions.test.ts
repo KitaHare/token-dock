@@ -156,3 +156,25 @@ it('Gemini 会话关闭时不读摘要，继续读对话和显示速率', async 
   expect(snapshot).toMatchObject({ geminiSessionsIncluded: false, runningSessions: 0, tokensPerSecond: 100 });
   expect(snapshot.providers.find((card) => card.id === 'gemini')).toMatchObject({ activeSessions: 0, sessions: [] });
 });
+
+it('Zed 对话库每 15 秒读一次，手动刷新也读', async () => {
+  const reads: number[] = [];
+  const zed = { poll: vi.fn(async () => { reads.push(Date.now() - start); return { activityChanged: false }; }) };
+  const { host } = createHost({ zed });
+  await host.start();
+  await vi.advanceTimersByTimeAsync(31_000);
+  expect(reads).toEqual([0, 15_000, 30_000]);
+
+  await host.refreshNow();
+  expect(reads).toEqual([0, 15_000, 30_000, 31_000]);
+});
+
+it('Zed 读出错只记日志，不影响别的来源', async () => {
+  const logs: string[] = [];
+  const zed = { poll: vi.fn(async () => { throw new TypeError('坏了'); }) };
+  const { host, sideReads } = createHost({ zed, log: (line) => logs.push(line) });
+  await host.start();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(logs.some((line) => line.startsWith('读 Zed 对话出错'))).toBe(true);
+  expect(sideReads.some(({ source }) => source === 'conversations')).toBe(true);
+});

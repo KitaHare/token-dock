@@ -11,15 +11,15 @@ const now = Date.parse('2026-11-25T10:00:00Z');
 const H = 3600_000;
 const metrics: DockMetrics = {
   todayTokens: 185_700_000,
-  todayByTool: { claude: 41_200_000, codex: 144_500_000, antigravity: 0 },
-  monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 0 },
-  activeSessions: { total: 3, byTool: { claude: 1, codex: 2, antigravity: 0 } },
+  todayByTool: { claude: 41_200_000, codex: 144_500_000, antigravity: 0, zed: 0 },
+  monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 0, zed: 0 },
+  activeSessions: { total: 3, byTool: { claude: 1, codex: 2, antigravity: 0, zed: 0 } },
   tokensPerSecond: 98,
   todayCost: { usd: null, unpricedModels: [] },
-  todayCostByTool: { claude: null, codex: null, antigravity: null },
-  monthCostByTool: { claude: null, codex: null, antigravity: null },
-  todayUnpricedByTool: { claude: [], codex: [], antigravity: [] },
-  monthUnpricedByTool: { claude: [], codex: [], antigravity: [] },
+  todayCostByTool: { claude: null, codex: null, antigravity: null, zed: null },
+  monthCostByTool: { claude: null, codex: null, antigravity: null, zed: null },
+  todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [] },
+  monthUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [] },
 };
 const quota = (provider: 'claude' | 'codex' | 'gemini', seenAt: number, five = 12, week = 39) => ({
   provider, plan: provider === 'codex' ? 'Plus' : null, seenAt,

@@ -1,8 +1,8 @@
 // 仪表盘共用的小东西：颜色、日期、悬停气泡的数据结构（设计稿 design/draft-8/dashboard.js）。
 import type { BreakdownItem, UsageToolId } from '@shared/contracts';
 
-export const TOOL_NAMES: Record<UsageToolId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini' };
-export const TOOL_COLORS: Record<UsageToolId, string> = { claude: '#d97757', codex: '#10a37f', gemini: '#9b72f2' };
+export const TOOL_NAMES: Record<UsageToolId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', zed: 'Zed' };
+export const TOOL_COLORS: Record<UsageToolId, string> = { claude: '#d97757', codex: '#10a37f', gemini: '#9b72f2', zed: '#4a90d9' };
 
 /**
  * 同一家的几个模型用这家颜色和白色混合，按模型数在 100%–55% 之间均匀取深浅（DESIGN.md 第 1 节「仪表盘图表配色」）。

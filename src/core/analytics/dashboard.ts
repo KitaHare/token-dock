@@ -12,7 +12,7 @@ export interface DashboardDeps {
   gemini: { included: boolean; reason: string | null };
 }
 
-const toolIds: Record<Tool, UsageToolId> = { claude: 'claude', codex: 'codex', antigravity: 'gemini' };
+const toolIds: Record<Tool, UsageToolId> = { claude: 'claude', codex: 'codex', antigravity: 'gemini', zed: 'zed' };
 const rangeDays = { '7d': 7, '30d': 30, '90d': 90, '1y': 365 } as const;
 const minute = 60_000;
 const hour = 60 * minute;

@@ -7,7 +7,7 @@ import { formatTokens } from '@shared/format';
 import { updatedText } from '@shared/time-text';
 import { api } from './state';
 
-const TOOL_LABEL = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini' } as const;
+const TOOL_LABEL = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', zed: 'Zed' } as const;
 type Per1M = NonNullable<ModelPriceRow['per1M']>;
 const FIELDS: Array<{ key: keyof Per1M; label: string; required: boolean }> = [
   { key: 'input', label: '输入', required: true },
