@@ -2,7 +2,7 @@
 // 不在 package.json 里直接写 electron-packager 的 --ignore：Windows 的命令行会把「^」当转义符吃掉，
 // 「^/src」变成「/src」，连 node_modules/koffi/src 也一起排除了，打包版一启动就找不到模块（2026-11-25 踩过）。
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { scrubHome } from './lib/script-privacy.mjs';
@@ -21,6 +21,9 @@ const NODE_MODULES_HIDDEN = /^\/node_modules\/\.[^/]+(\/|$)/;
 // koffi（和它按平台分的原生包 @koromix/koffi-*）只有 Windows 用：主进程只在第一次调 Windows 接口时才加载它（src/main/win32/ffi.ts），
 // macOS 包里不带（#5 第 3 项）
 const WINDOWS_ONLY = /^\/node_modules\/(koffi|@koromix)(\/|$)/;
+// 下载 Electron 时的校验值直接用 electron 包自带的 checksums.json（和装好的 Electron 同一版本），
+// 不再每次从 GitHub 下载 SHASUMS256.txt：网络不稳时那一步常常失败，失败后还会把 100 多 MB 的压缩包重新下一遍
+const ELECTRON_CHECKSUMS = JSON.parse(readFileSync(resolve(appDir, 'node_modules', 'electron', 'checksums.json'), 'utf8'));
 
 const paths = await packager({
   dir: appDir,
@@ -29,6 +32,7 @@ const paths = await packager({
   arch: targetArch,
   out: resolve(appDir, 'release'),
   overwrite: true,
+  download: { checksums: ELECTRON_CHECKSUMS },
   // koffi 的原生文件不能从 asar 里加载，放到 app.asar.unpacked
   asar: { unpack: '**/*.node' },
   ignore: (path) => {
