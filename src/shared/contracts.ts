@@ -43,7 +43,12 @@ export interface ActiveSession {
   totalTokens: number;
   /** 最近一次请求的输入侧 ÷ 上下文上限 × 100；不知道上限时是 null。 */
   contextPercent: number | null;
+  /** 最近 1 分钟平均每秒输出的 token（含子代理），算法和小条上的 tok/s 一样。 */
+  tokensPerSecond: number;
 }
+
+/** 小条「会话」悬停卡里的一行：带上是哪一家的会话。 */
+export type RunningSession = ActiveSession & { provider: ProviderId };
 
 /** 重置卡（R-021，第 05 轮）。expiresAt 是可用的卡的过期时间（ISO），早的在前。 */
 export interface ResetCredits {
@@ -89,6 +94,8 @@ export interface DockSnapshot {
   todayUnpricedModels: string[];
   runningSessions: number | null;
   tokensPerSecond: number | null;
+  /** 各家运行中的会话合在一起，输出快的在前（小条「会话」的悬停卡）；每家最多列 10 个，total 是全部的个数。 */
+  running: { total: number; list: RunningSession[] } | null;
   /** 今日 token 和费用里有没有算 Gemini（Q-001 退路时为 false）。第 06 轮起每秒 token 数也跟着它。 */
   geminiIncluded: boolean;
   /** 第 06 轮（R-022）：会话数和 Gemini 悬停卡的列表算没算 Gemini（开关关掉或 Q-001 退路时为 false）。 */
@@ -132,8 +139,12 @@ export const DEFAULT_SETTINGS: Settings = {
 export type GlassFallbackReason = 'transparency-off' | 'high-contrast' | 'unsupported' | 'api-failed' | 'forced';
 export type GlassStatus = { mode: 'frosted' } | { mode: 'fallback'; reason: GlassFallbackReason };
 
-/** 悬停卡现在显示哪一家；null = 没显示。 */
-export type HoverState = { id: ProviderId; pinned: boolean } | null;
+/** 悬停卡显示哪一家，或者 sessions = 小条「会话」的运行中会话列表。 */
+export type HoverId = ProviderId | 'sessions';
+export const HOVER_IDS: readonly HoverId[] = [...PROVIDER_IDS, 'sessions'];
+
+/** 悬停卡现在显示什么；null = 没显示。 */
+export type HoverState = { id: HoverId; pinned: boolean } | null;
 
 /** 小条上某一家按钮的位置（相对小条窗口左上角，逻辑像素）。 */
 export interface AnchorRect { x: number; y: number; width: number; height: number }
@@ -320,9 +331,9 @@ export interface TokenDockApi {
   getClaudePlugin(): Promise<ClaudePluginState>;
   /** 只给设置窗口用：用找到的 Claude Code 安装 tokendock-quota（由 Claude Code 自己去 GitHub 下载，可能要一两分钟）。 */
   installClaudePlugin(): Promise<ClaudePluginInstallResult>;
-  hoverEnter(id: ProviderId, rect: AnchorRect): void;
+  hoverEnter(id: HoverId, rect: AnchorRect): void;
   hoverLeave(): void;
-  togglePin(id: ProviderId, rect: AnchorRect): void;
+  togglePin(id: HoverId, rect: AnchorRect): void;
   unpin(): void;
   cardPointer(inside: boolean): void;
   /** 键盘焦点在不在小条里（自动隐藏时算「忙」，不收起；鼠标点出来的焦点不算）。 */

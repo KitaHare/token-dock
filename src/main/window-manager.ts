@@ -2,7 +2,7 @@
 // 第 01 轮 PLAN.md 2.2；第 02 轮 plan/02-frosted-glass/PLAN.md 2.2；第 04 轮 plan/04-dashboard/PLAN.md 2.2；设计稿 design/draft-5、draft-8。
 import { release } from 'node:os';
 import { BrowserWindow, Menu, nativeTheme, powerMonitor, screen, type MenuItemConstructorOptions, type WebContents } from 'electron';
-import type { AnchorRect, DashboardAction, DockSnapshot, GlassStatus, HoverState, ProviderId, ResizeEdge, Settings, SettingsTab, ViewName } from '../shared/contracts';
+import type { AnchorRect, DashboardAction, DockSnapshot, GlassStatus, HoverId, HoverState, ResizeEdge, Settings, SettingsTab, ViewName } from '../shared/contracts';
 import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, DOCK_HEIGHT, DOCK_WIDTH, HOVER_HIDE_DELAY, SETTINGS_WIDTH, dockLayoutKey } from '../shared/layout';
 import { cardRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, resizeDash, toPx, type Rect } from './geometry';
 import { afterApply, decideGlass, describeGlass, windowsBuildOf } from './glass-policy';
@@ -330,7 +330,7 @@ export class WindowManager {
   applySnapshot(s: DockSnapshot): void {
     this.snapshot = s;
     this.broadcast(IPC.snapshot, s, ['dock', 'card']);
-    if (this.hover && !s.providers.some((p) => p.id === this.hover?.id)) this.hideHover();
+    if (this.hover && this.hover.id !== 'sessions' && !s.providers.some((p) => p.id === this.hover?.id)) this.hideHover();
   }
 
   // ---------- 摆放 ----------
@@ -421,7 +421,7 @@ export class WindowManager {
 
   // ---------- 悬停卡 ----------
 
-  hoverEnter(id: ProviderId, rect: AnchorRect): void {
+  hoverEnter(id: HoverId, rect: AnchorRect): void {
     if (this.hover?.pinned) return;
     this.clearHideTimer();
     this.setHover({ id, pinned: false }, rect);
@@ -439,7 +439,7 @@ export class WindowManager {
   }
 
   /** 点一下固定住悬停卡；再点同一家、点空白处或按 Esc 收起（设计稿 draft-5）。 */
-  togglePin(id: ProviderId, rect: AnchorRect): void {
+  togglePin(id: HoverId, rect: AnchorRect): void {
     this.clearHideTimer();
     if (this.hover?.pinned && this.hover.id === id) this.unpin();
     else this.setHover({ id, pinned: true }, rect);

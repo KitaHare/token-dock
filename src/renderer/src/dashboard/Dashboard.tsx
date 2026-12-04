@@ -1,7 +1,7 @@
 // 仪表盘窗口（R-005、R-008、R-019；设计稿 design/draft-8）：磨砂玻璃、固定叠色，能拖边框改大小，没有最大化。
 // 数据从主进程向数据核心要；开着时每分钟自动重查，价格变了也重查。
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, CircleAlert, Minus, RefreshCw, X } from 'lucide-react';
+import { Check, CircleAlert, Info, Minus, RefreshCw, X } from 'lucide-react';
 import type { OverviewData, ResizeEdge, TrendsData, TrendsQuery } from '@shared/contracts';
 import { api } from '../state';
 import { Overview } from './Overview';
@@ -131,9 +131,17 @@ export function Dashboard() {
   const bare = load !== 'ready' || empty;
   const gemini = overview?.gemini ?? { included: true, reason: null };
   const feeNote = (unpriced: string[], extra = '') => (
+    // 费用说明平时收成一个小提示，鼠标移上去（或键盘聚焦）才展开全文和「去设置里填单价」
     <div className="dfoot">
-      {extra}费用按 LiteLLM 公开单价折算（美元），不是订阅的实际花费。
-      {unpriced.length > 0 && <>不含 {unpriced.length} 个没有单价的模型（{unpriced.join('、')}）。<button className="linkbtn" onClick={() => api.openSettings('pricing')}>去设置里填单价</button></>}
+      {extra && <span>{extra}</span>}
+      <span className="feehint" tabIndex={0} aria-describedby="fee-pop">
+        <Info className="icon" aria-hidden="true" />
+        <span>费用是估算{unpriced.length > 0 ? `，${unpriced.length} 个模型没单价` : ''}</span>
+        <span className="feepop" id="fee-pop" role="tooltip">
+          费用按 LiteLLM 公开单价折算（美元），不是订阅的实际花费。
+          {unpriced.length > 0 && <>不含 {unpriced.length} 个没有单价的模型（{unpriced.join('、')}）。<button className="linkbtn" onClick={() => api.openSettings('pricing')}>去设置里填单价</button></>}
+        </span>
+      </span>
     </div>
   );
   const updatedText = updatedAt === null ? '' : now - updatedAt < 60_000 ? '刚刚更新' : `${Math.floor((now - updatedAt) / 60_000)} 分钟前更新`;

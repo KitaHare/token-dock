@@ -49,7 +49,7 @@ it('导入子代理文件时单独记会话，根的上下文保留，用量仍�
       list: [{
         sessionId: 'parent', title: '修用量查询', startedAt: new Date(firstTs).toISOString(), modelsCount: 2,
         primaryModel: 'claude-agent', subagents: 2, lastActiveAt: new Date(now - 100).toISOString(),
-        isRunning: true, totalTokens: 260_023, contextPercent: 40,
+        isRunning: true, totalTokens: 260_023, contextPercent: 40, tokensPerSecond: 0,
       }],
     });
   } finally {

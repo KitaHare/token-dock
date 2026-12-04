@@ -549,6 +549,18 @@ export class UsageStore implements QuotaStore {
     return elapsed;
   }
 
+  /** 某段时间里各个根会话（子代理的算到父会话上）的输出 token 合计。 */
+  outputByRoot(tool: Tool, from: number, to: number): Map<string, number> {
+    const rows = this.db.prepare(`
+      SELECT COALESCE(s.parentSessionId, e.sessionId) AS rootId, SUM(e.output) AS output
+      FROM usage_events AS e
+      LEFT JOIN sessions AS s ON s.tool = e.tool AND s.sessionId = e.sessionId
+      WHERE e.tool = ? AND e.ts >= ? AND e.ts < ?
+      GROUP BY rootId
+    `).all(tool, from, to);
+    return new Map(rows.map(({ rootId, output }) => [rootId as string, output as number]));
+  }
+
   activeSessionRoots(tool: Tool, since: number, until?: number): { sessionId: string; lastActiveAt: number }[] {
     return this.db.prepare(`
       SELECT COALESCE(parentSessionId, sessionId) AS rootId, MAX(lastTs) AS lastActiveAt

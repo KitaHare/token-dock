@@ -120,13 +120,61 @@ function Body({ card, settings, now }: { card: ProviderCard; settings: Settings;
   );
 }
 
+/** 小条「会话」的悬停卡：各家运行中的会话合在一起，每个会话右边是最近 1 分钟的输出速率，头上是合计。 */
+function RunningCard({ snapshot, pinned, now }: { snapshot: DockSnapshot | null; pinned: boolean; now: number }) {
+  const running = snapshot?.running ?? null;
+  const tps = snapshot?.tokensPerSecond ?? null;
+  const only = snapshot && !snapshot.geminiSessionsIncluded ? '只算 Claude、GPT' : null;
+  return (
+    <>
+      <div className="head">
+        <span className="name">运行中的会话</span>
+        <span className="updated num">{running ? `${running.total} 个` : ''}{tps !== null ? ` · ${tps} tok/s` : ''}</span>
+        {pinned && (
+          <button className="icon-btn" aria-label="收起详情" title="收起" onClick={() => api.unpin()}>
+            <X className="icon" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      {running === null ? (
+        <div className="notice"><span>正在读取</span></div>
+      ) : running.list.length === 0 ? (
+        <div className="notice"><span>最近 2 分钟没有运行中的会话。</span></div>
+      ) : (
+        <div className="sess running">
+          {running.list.map((s) => {
+            const meta = sessionMeta(s, now);
+            return (
+              <div className="srow2" key={`${s.provider}:${s.sessionId}`}>
+                <div className="r1">
+                  <Logo id={s.provider} />
+                  <span className={`t${s.title ? '' : ' untitled'}`} title={s.title ?? undefined}>{sessionTitle(s)}</span>
+                  <span className={`tok num${s.tokensPerSecond ? '' : ' idle'}`}>{s.tokensPerSecond} tok/s</span>
+                </div>
+                <div className="r2">
+                  <span className="m" title={meta}>{meta}</span>
+                  <span className="ctx num" title="整个会话（含子代理）用的 token">{formatTokens(s.totalTokens)}</span>
+                </div>
+              </div>
+            );
+          })}
+          {running.total > running.list.length && <div className="more">另有 {running.total - running.list.length} 个运行中</div>}
+        </div>
+      )}
+      <div className="foot">tok/s 是最近 1 分钟平均每秒输出的 token{only ? `；${only}` : ''}</div>
+    </>
+  );
+}
+
 export function Card({ snapshot, settings, hover }: { snapshot: DockSnapshot | null; settings: Settings; hover: HoverState }) {
   const now = useNow();
-  const card = hover ? snapshot?.providers.find((p) => p.id === hover.id) ?? null : null;
-  const ref = useReportSize<HTMLDivElement>(hover?.id ?? '', [card, hover?.pinned, settings.deepseekIntervalMinutes, now]);
+  const card = hover && hover.id !== 'sessions' ? snapshot?.providers.find((p) => p.id === hover.id) ?? null : null;
+  const running = hover?.id === 'sessions' ? snapshot?.running ?? null : null;
+  const ref = useReportSize<HTMLDivElement>(hover?.id ?? '', [card, running, hover?.pinned, settings.deepseekIntervalMinutes, now]);
   return (
     <div className="card glass" onMouseEnter={() => api.cardPointer(true)} onMouseLeave={() => api.cardPointer(false)}>
       <div className="card-inner" ref={ref}>
+        {hover?.id === 'sessions' && <RunningCard snapshot={snapshot} pinned={hover.pinned} now={now} />}
         {card && (
           <>
             <div className="head">

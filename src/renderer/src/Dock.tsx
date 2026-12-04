@@ -1,7 +1,7 @@
 // 小条（R-001、R-002、R-009）：今日 token 和费用（R-010）、各家双圈、会话数、每秒 token、仪表盘（R-005）、刷新和设置。
 import { useEffect, useRef, useState } from 'react';
 import { ChartColumn, Check, RefreshCw, Settings as SettingsIcon } from 'lucide-react';
-import type { AnchorRect, DockSnapshot, ProviderCard, ProviderId, Settings } from '@shared/contracts';
+import type { AnchorRect, DockSnapshot, HoverId, ProviderCard, Settings } from '@shared/contracts';
 import { formatPercent, formatTokens, formatUsd } from '@shared/format';
 import { dockLayoutKey } from '@shared/layout';
 import { Logo, Rings } from './components';
@@ -63,7 +63,7 @@ function ProviderButton({ card, active, now, interval }: { card: ProviderCard; a
 
 type RefreshState = 'idle' | 'busy' | 'done';
 
-export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot | null; settings: Settings; hoverId: ProviderId | null }) {
+export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot | null; settings: Settings; hoverId: HoverId | null }) {
   const now = useNow();
   const innerRef = useRef<HTMLElement | null>(null);
   const [refresh, setRefresh] = useState<RefreshState>('idle');
@@ -153,16 +153,30 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
           ))}
         </div>
         <div className="spacer" />
-        <div className="stat" title={sTitle}>
-          <div className="label" aria-hidden="true">会话</div>
-          <div className="value small num" aria-hidden="true">{sessions ?? '—'}</div>
-          <span className="sr-only">{sTitle}</span>
-        </div>
-        <div className="stat" title={pTitle}>
-          <div className="label" aria-hidden="true">tok/s</div>
-          <div className="value small num" aria-hidden="true">{tps ?? '—'}</div>
-          <span className="sr-only">{pTitle}</span>
-        </div>
+        {/* 会话数和 tok/s 合成一个按钮：悬停或点一下，弹出各家运行中的会话和各自的速率 */}
+        <button
+          className={`stat-group${hoverId === 'sessions' ? ' active' : ''}`}
+          aria-label="运行中的会话"
+          aria-describedby="desc-sessions"
+          onMouseEnter={(e) => api.hoverEnter('sessions', anchorOf(e.currentTarget))}
+          onMouseLeave={() => api.hoverLeave()}
+          onFocus={(e) => api.hoverEnter('sessions', anchorOf(e.currentTarget))}
+          onBlur={() => api.hoverLeave()}
+          onClick={(e) => {
+            e.stopPropagation();
+            api.togglePin('sessions', anchorOf(e.currentTarget));
+          }}
+        >
+          <div className="stat">
+            <div className="label" aria-hidden="true">会话</div>
+            <div className="value small num" aria-hidden="true">{sessions ?? '—'}</div>
+          </div>
+          <div className="stat">
+            <div className="label" aria-hidden="true">tok/s</div>
+            <div className="value small num" aria-hidden="true">{tps ?? '—'}</div>
+          </div>
+          <span className="sr-only" id="desc-sessions">{sTitle}；{pTitle}</span>
+        </button>
         <div className="tools">
           <button className="icon-btn" aria-label="打开仪表盘" title="打开仪表盘" onClick={(e) => { e.stopPropagation(); api.openDashboard(); }}>
             <ChartColumn className="icon" aria-hidden="true" />

@@ -15,7 +15,7 @@ function session(sessionId: string, lastTs: number, rest: Partial<SessionInfo> =
   };
 }
 
-it('按最近的根或子会话活动排序，列表限 5 个且保留全部运行数', () => {
+it('按最近的根或子会话活动排序，列出全部运行中的会话（最多 10 个）', () => {
   const store = UsageStore.open(':memory:');
   try {
     for (const row of [
@@ -43,16 +43,42 @@ it('按最近的根或子会话活动排序，列表限 5 个且保留全部运�
       tool === 'claude' && model === 'root-model' ? 1_000_000 : null });
     const result = getActiveSessions(store, pricing, 'claude', now);
     expect(result.total).toBe(6);
-    expect(result.list.map(({ sessionId }) => sessionId)).toEqual(['newest', 'with-child', 'explicit', 'fallback', 'missing']);
+    expect(result.list.map(({ sessionId }) => sessionId)).toEqual(['newest', 'with-child', 'explicit', 'fallback', 'missing', 'boundary']);
     expect(result.list[1]).toEqual({
       sessionId: 'with-child', title: '根会话标题', startedAt: new Date(firstTs).toISOString(),
       lastActiveAt: new Date(now - 20).toISOString(), modelsCount: 2, primaryModel: 'child-model',
-      subagents: 2, isRunning: true, totalTokens: 150, contextPercent: 12,
+      subagents: 2, isRunning: true, totalTokens: 150, contextPercent: 12, tokensPerSecond: 0,
     });
     expect(result.list[2]).toMatchObject({ sessionId: 'explicit', title: null, contextPercent: 46 });
     expect(result.list[3]).toMatchObject({ sessionId: 'fallback', contextPercent: 52 });
     expect(result.list[4]).toMatchObject({ sessionId: 'missing', title: null, contextPercent: null });
     expect(getActiveSessions(store, null, 'claude', now).list[1]?.contextPercent).toBe(62);
+  } finally {
+    store.close();
+  }
+});
+
+it('每个会话的速率：最近 1 分钟的输出（子代理算到根会话上）÷ 60，列表最多 10 个', () => {
+  const store = UsageStore.open(':memory:');
+  try {
+    store.upsertSession(session('root', now - 1_000));
+    store.upsertSession(session('child', now - 2_000, { parentSessionId: 'root' }));
+    for (let i = 0; i < 12; i += 1) store.upsertSession(session(`other-${i}`, now - 10_000 - i));
+    store.upsertEvents([
+      event('root-new', now - 30_000, 'm', 1, { sessionId: 'root', output: 1_200 }),
+      event('child-new', now - 59_000, 'm', 1, { sessionId: 'child', output: 600 }),
+      event('root-old', now - 61_000, 'm', 1, { sessionId: 'root', output: 9_000 }),
+      event('codex-same-id', now - 1_000, 'm', 1, { tool: 'codex', sessionId: 'root', output: 9_000 }),
+      event('other-new', now - 5_000, 'm', 1, { sessionId: 'other-3', output: 59 }),
+    ]);
+    const result = getActiveSessions(store, null, 'claude', now);
+    expect(result.total).toBe(13);
+    expect(result.list).toHaveLength(10);
+    expect(result.list[0]).toMatchObject({ sessionId: 'root', tokensPerSecond: 30 });
+    expect(result.list.find((s) => s.sessionId === 'other-3')?.tokensPerSecond).toBe(1);
+    expect(result.list.find((s) => s.sessionId === 'other-0')?.tokensPerSecond).toBe(0);
+    // 给了现成的输出（Gemini 按导入时看到的输出摊算）就用给的
+    expect(getActiveSessions(store, null, 'claude', now, new Map([['root', 120]])).list[0]?.tokensPerSecond).toBe(2);
   } finally {
     store.close();
   }
@@ -68,7 +94,7 @@ it('只有子会话先入库时仍能汇总根会话的用量和活动', () => {
       list: [{
         sessionId: 'root', title: null, startedAt: new Date(firstTs).toISOString(), modelsCount: 1,
         primaryModel: 'gpt-fixture', subagents: 1, lastActiveAt: new Date(now - 10).toISOString(),
-        isRunning: true, totalTokens: 40, contextPercent: null,
+        isRunning: true, totalTokens: 40, contextPercent: null, tokensPerSecond: 0,
       }],
     });
   } finally {
@@ -153,7 +179,7 @@ it('Gemini 孙会话的活动和用量算到根会话，上下文只看根会话
       list: [{
         sessionId: 'root', title: 'Gemini 根会话', startedAt: new Date(firstTs).toISOString(),
         lastActiveAt: new Date(now - 1).toISOString(), modelsCount: 2, primaryModel: 'child-model',
-        subagents: 2, isRunning: true, totalTokens: 200, contextPercent: 25,
+        subagents: 2, isRunning: true, totalTokens: 200, contextPercent: 25, tokensPerSecond: 0,
       }],
     });
     expect(getActiveSessions(store, null, 'antigravity', now).list[0]?.contextPercent).toBeNull();

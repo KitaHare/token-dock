@@ -3,7 +3,7 @@
 import type { DockMetrics } from '../../core/analytics/dock-metrics';
 import type { ProviderState } from '../../core/providers/quota-service';
 import type { BalanceReading, QuotaProvider, QuotaReading, QuotaWindowReading, ResetCreditsReading, Tool } from '../../core/types';
-import type { ActiveSession, CardStatus, DockSnapshot, ProviderCard, ProviderId, ProviderIssue, QuotaWindow, ResetCredits, Settings } from '../../shared/contracts';
+import type { ActiveSession, CardStatus, DockSnapshot, ProviderCard, ProviderId, ProviderIssue, QuotaWindow, ResetCredits, RunningSession, Settings } from '../../shared/contracts';
 
 /** 超过 30 分钟没更新就算旧数据（Claude Code / Codex 最近没在用）。 */
 export const STALE_MS = 30 * 60_000;
@@ -13,6 +13,23 @@ export const LOW_PERCENT = 10;
 export const LOW_BALANCE = 5;
 export function isLowBalance(amount: number, currency: string): boolean {
   return currency === 'CNY' && amount < LOW_BALANCE;
+}
+
+/** 各家悬停卡里最多列几个运行中的会话（R-012）。 */
+const CARD_SESSIONS = 5;
+/** 会话来自哪个工具，就算在哪一家的头上。 */
+const SESSION_PROVIDER: Record<Tool, ProviderId | null> = { claude: 'claude', codex: 'codex', antigravity: 'gemini', zed: null };
+
+/** 小条「会话」悬停卡：各家运行中的会话合起来，输出快的在前，一样快的最近活动的在前。 */
+function runningSessions(input: SnapshotInput): DockSnapshot['running'] {
+  if (!input.metrics) return null;
+  const list: RunningSession[] = [];
+  for (const [tool, sess] of Object.entries(input.sessions ?? {}) as [Tool, { list: ActiveSession[] } | undefined][]) {
+    const provider = SESSION_PROVIDER[tool];
+    if (provider && sess) for (const session of sess.list) list.push({ ...session, provider });
+  }
+  list.sort((a, b) => b.tokensPerSecond - a.tokensPerSecond || b.lastActiveAt.localeCompare(a.lastActiveAt));
+  return { total: input.metrics.activeSessions.total, list };
 }
 
 export const DISPLAY_NAMES: Record<ProviderId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek' };
@@ -167,7 +184,7 @@ export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {
       unpricedModels: tool && metrics ? metrics.monthUnpricedByTool[tool] : [],
     },
     activeSessions: sess?.total ?? logSessionCount ?? 0,
-    sessions: sess?.list ?? [],
+    sessions: (sess?.list ?? []).slice(0, CARD_SESSIONS),
     resets: id === 'deepseek' ? null : resetCredits(input.resets?.[id]),
   };
 
@@ -208,6 +225,7 @@ export function buildSnapshot(input: SnapshotInput): DockSnapshot {
     geminiSessionsIncluded: input.geminiIncluded !== false && input.geminiSessionsIncluded === true,
     runningSessions: metrics ? metrics.activeSessions.total : null,
     tokensPerSecond: metrics ? metrics.tokensPerSecond : null,
+    running: runningSessions(input),
     backfill: input.backfillPercent === null ? null : { percent: Math.max(0, Math.min(100, Math.round(input.backfillPercent))) },
     providers: ids.map((id) => buildCard(id, input)),
   };

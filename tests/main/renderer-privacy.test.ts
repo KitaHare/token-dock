@@ -175,7 +175,7 @@ function snapshotWithSessions(plan: string | null, remainingPercent: number): Do
   const timestamp = new Date(now).toISOString();
   const session: ActiveSession = {
     sessionId: 'synthetic-id', title: '合成会话标题', startedAt: timestamp, modelsCount: 1, primaryModel: 'synthetic-model',
-    subagents: 0, lastActiveAt: timestamp, isRunning: true, totalTokens: 10, contextPercent: null,
+    subagents: 0, lastActiveAt: timestamp, isRunning: true, totalTokens: 10, contextPercent: null, tokensPerSecond: 0,
   };
   const snapshot = buildSnapshot({
     now, settings: DEFAULT_SETTINGS, states: [], metrics: null, backfillPercent: null, geminiSessionsIncluded: true,
@@ -371,7 +371,7 @@ it('getInitial 只给小条和悬停卡会话明细，其余三个窗口仍能�
   const timestamp = new Date(now).toISOString();
   const session: ActiveSession = {
     sessionId: 'synthetic-id', title: '合成标题', startedAt: timestamp, modelsCount: 1, primaryModel: 'synthetic-model',
-    subagents: 0, lastActiveAt: timestamp, isRunning: true, totalTokens: 10, contextPercent: null,
+    subagents: 0, lastActiveAt: timestamp, isRunning: true, totalTokens: 10, contextPercent: null, tokensPerSecond: 0,
   };
   const snapshot = buildSnapshot({
     now, settings: DEFAULT_SETTINGS, states: [], metrics: null, backfillPercent: null,
