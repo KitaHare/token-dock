@@ -53,7 +53,7 @@ function isWindowSender(win: BrowserWindow | null | undefined, sender: WebConten
 export class WindowManager {
   private dock!: BrowserWindow;
   private card!: BrowserWindow;
-  private edge!: BrowserWindow;
+  private edge: BrowserWindow | null = null;
   private settingsWin: BrowserWindow | null = null;
   private settingsShown = false;
   private dashWin: BrowserWindow | null = null;
@@ -92,8 +92,6 @@ export class WindowManager {
   create(): void {
     this.dock = this.makeGlassWindow('dock', true);
     this.card = this.makeGlassWindow('card', false);
-    this.edge = this.makeGlassWindow('edge', false);
-    this.edge.setIgnoreMouseEvents(true);
 
     this.dock.once('ready-to-show', () => {
       this.ready.dock = true;
@@ -103,9 +101,6 @@ export class WindowManager {
     this.card.once('ready-to-show', () => {
       this.ready.card = true;
       this.refreshGlass('创建窗口');
-    });
-    this.edge.once('ready-to-show', () => {
-      if (IS_WIN) setCorners(hwndOf(this.edge), false);
     });
 
     // 点到别处（小条失去焦点）就收起固定住的悬停卡
@@ -134,8 +129,6 @@ export class WindowManager {
       // modal-panel 只比 floating 高一级，仍在菜单栏和弹出菜单下面。
       this.configureMacOverlay(this.dock, 'modal-panel');
       this.configureMacOverlay(this.card, 'modal-panel');
-      // 细线窗口需要能贴到物理顶边 bounds.y（不被 macOS 菜单栏强制下推），且已开启鼠标穿透
-      this.configureMacOverlay(this.edge, 'screen-saver');
     }
 
     screen.on('display-metrics-changed', () => {
@@ -149,6 +142,30 @@ export class WindowManager {
       this.layout();
     });
     nativeTheme.on('updated', () => this.scheduleGlass('系统主题变化'));
+  }
+
+  private ensureEdge(): BrowserWindow {
+    if (this.edge && !this.edge.isDestroyed()) return this.edge;
+    const win = this.makeGlassWindow('edge', false);
+    win.setIgnoreMouseEvents(true);
+    win.once('ready-to-show', () => {
+      if (IS_WIN && !win.isDestroyed()) setCorners(hwndOf(win), false);
+    });
+    if (IS_MAC) {
+      // 细线窗口需要能贴到物理顶边 bounds.y（不被 macOS 菜单栏强制下推），且已开启鼠标穿透
+      this.configureMacOverlay(win, 'screen-saver');
+    }
+    win.on('closed', () => {
+      if (this.edge === win) this.edge = null;
+    });
+    this.edge = win;
+    return win;
+  }
+
+  private destroyEdge(): void {
+    const win = this.edge;
+    this.edge = null;
+    if (win && !win.isDestroyed()) win.destroy?.();
   }
 
   private configureMacOverlay(win: BrowserWindow, level: 'modal-panel' | 'screen-saver'): void {
@@ -315,7 +332,7 @@ export class WindowManager {
     if (IS_WIN && s.layer === 'appbar') {
       const hwnd = hwndOf(this.dock);
       this.stopAutohide();
-      this.edge.hide();
+      this.destroyEdge();
       this.appbar ??= new AppBar(hwnd);
       if (!this.appbar.register()) {
         this.deps.log('停靠栏注册失败，改成浮在最上面');
@@ -345,20 +362,22 @@ export class WindowManager {
     if (IS_WIN) setCorners(hwndOf(this.dock), true);
 
     if (s.layer === 'autohide') {
+      const edge = this.ensureEdge();
       this.startAutohide();
       if (this.collapsed) {
         this.hideHover();
         this.dock.hide();
         const line = edgeWindowRect(s.orientation, d.bounds, d.workArea);
-        this.setWindowBounds(this.edge, line, sf);
-        this.edge.webContents.send(IPC.settingsChanged, this.effectiveSettings());
-        this.edge.showInactive();
+        this.setWindowBounds(edge, line, sf);
+        edge.webContents.send(IPC.settingsChanged, this.effectiveSettings());
+        edge.showInactive();
         return;
       }
+      edge.hide();
     } else {
       this.stopAutohide();
+      this.destroyEdge();
     }
-    this.edge.hide();
     this.showDock();
     this.positionCard();
   }
