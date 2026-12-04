@@ -110,6 +110,7 @@ port.on('message', (e: { data: ToCore }) => {
     return;
   }
   if (msg.type === 'settings') settingsSink?.(msg.settings);
+  if (msg.type === 'power') host?.setActive(msg.active);
   if (msg.type === 'query' && host) {
     const id = msg.id;
     host.query(msg.query).then(

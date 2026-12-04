@@ -148,6 +148,37 @@ describe('数据核心调度', () => {
     expect(keys.size).toBe(emitted.length);
   });
 
+  it('锁屏、睡眠时停掉定时器；恢复后马上刷新一次再接着按节拍走；启动没完成时锁屏，完成后也不开定时器', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { host, ingest, quotaSvc } = makeHost();
+      await host.start();
+      expect(vi.getTimerCount()).toBe(1);
+      host.setActive(false);
+      expect(vi.getTimerCount()).toBe(0);
+      host.setActive(false);
+      const polls = ingest.pollActive.mock.calls.length;
+      const refreshes = quotaSvc.refresh.mock.calls.length;
+      host.setActive(true);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.waitFor(() => expect(ingest.pollActive.mock.calls.length).toBe(polls + 1));
+      expect(quotaSvc.refresh.mock.calls.length).toBeGreaterThan(refreshes);
+      host.setActive(true);
+      expect(vi.getTimerCount()).toBe(1);
+      host.stop();
+
+      const early = makeHost();
+      early.host.setActive(false);
+      await early.host.start();
+      expect(vi.getTimerCount()).toBe(0);
+      early.host.setActive(true);
+      expect(vi.getTimerCount()).toBe(1);
+      early.host.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('立即刷新：显示的家有一家没读到就返回 false；不显示的家不算', async () => {
     const { host, st } = makeHost();
     await host.start();

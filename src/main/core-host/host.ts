@@ -111,6 +111,7 @@ export class CoreHost {
   private zedReading: Promise<void> | null = null;
   private sessions: Partial<Record<Tool, { total: number; list: ActiveSession[] }>> = {};
   private lastMetricsAt = -Infinity;
+  private paused = false;
 
   constructor(private readonly deps: HostDeps, private settings: Settings) {}
 
@@ -150,7 +151,7 @@ export class CoreHost {
       void this.readAntigravity();
       void this.readCodexTitles();
       void this.readZed();
-      this.timer ??= setInterval(() => void this.tick(), TICK_MS);
+      if (!this.paused) this.timer ??= setInterval(() => void this.tick(), TICK_MS);
       this.backfillDone = this.backfill();
     });
     await Promise.all([quota, fast]);
@@ -162,6 +163,23 @@ export class CoreHost {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+  }
+
+  /**
+   * 锁屏、睡眠时停掉定时器（这时没人看小条，日志也不会变）；解锁、唤醒后马上刷新一次，再接着按节拍走。
+   * 启动时的导入、补历史不停。
+   */
+  setActive(active: boolean): void {
+    if (!active) {
+      this.paused = true;
+      this.stop();
+      return;
+    }
+    if (!this.paused) return;
+    this.paused = false;
+    if (!this.fastDone) return;
+    this.timer ??= setInterval(() => void this.tick(), TICK_MS);
+    void this.refreshNow();
   }
 
   private async backfill(): Promise<void> {

@@ -1,7 +1,7 @@
 // Electron 主进程入口：只允许开一个；建窗口、托盘、数据核心进程；转发界面和数据核心之间的消息。
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Menu, Tray, app, ipcMain, session, utilityProcess, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type UtilityProcess } from 'electron';
+import { Menu, Tray, app, ipcMain, powerMonitor, session, utilityProcess, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type UtilityProcess } from 'electron';
 import { IPC, PROVIDER_IDS, type AnchorRect, type ModelPriceRow, type ProviderId, type ResizeEdge, type Settings, type TrendsQuery, type ViewName } from '../shared/contracts';
 import { installClaudeQuotaPlugin, readClaudePluginState } from './claude-plugin';
 import type { CorePaths, CoreQuery, CoreQueryResult, FromCore, ToCore } from './core-host/protocol';
@@ -101,6 +101,23 @@ function startCore(): void {
     }
   });
   child.postMessage({ type: 'init', settings: store.get(), paths, deepseekKeyInjected } satisfies ToCore);
+  if (systemSuspended || screenLocked) child.postMessage({ type: 'power', active: false } satisfies ToCore);
+}
+
+// 锁屏、睡眠时让数据核心停下定时器；唤醒时屏幕往往还锁着，两样都恢复了才接着走
+let systemSuspended = false;
+let screenLocked = false;
+function watchPower(): void {
+  const update = (change: () => void) => {
+    const before = !systemSuspended && !screenLocked;
+    change();
+    const active = !systemSuspended && !screenLocked;
+    if (active !== before) toCore({ type: 'power', active });
+  };
+  powerMonitor.on('suspend', () => update(() => { systemSuspended = true; }));
+  powerMonitor.on('resume', () => update(() => { systemSuspended = false; }));
+  powerMonitor.on('lock-screen', () => update(() => { screenLocked = true; }));
+  powerMonitor.on('unlock-screen', () => update(() => { screenLocked = false; }));
 }
 
 function refreshNow(): Promise<{ ok: boolean }> {
@@ -360,6 +377,7 @@ app.whenReady().then(() => {
     callback({ cancel: !isRendererRequestAllowed(details.url, devRendererUrl) });
   });
   wm.create();
+  watchPower();
   startCore();
   tray = new Tray(trayIcon());
   tray.setToolTip('TokenDock');
