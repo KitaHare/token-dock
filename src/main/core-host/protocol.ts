@@ -12,7 +12,11 @@ export interface CorePaths {
   antigravityHubDir: string;
   /** 第二期：Antigravity 的对话库目录（~/.gemini/antigravity/conversations）。 */
   antigravityConversations: string;
+  /** Zed 等编辑器经 ACP 调 Antigravity 时的对话库目录（~/.gemini/antigravity-acp/conversations），格式同上。 */
+  antigravityAcpConversations: string;
   antigravitySummaries: string;
+  /** Zed 自带 Agent 的对话库（Windows：%LOCALAPPDATA%\Zed\threads\threads.db）。 */
+  zedThreads: string;
   /** 第二期：价格表缓存（~/.token-dock/pricing-cache.json）。 */
   pricingCache: string;
   /** 第二期：Codex 的会话标题（~/.codex/session_index.jsonl）。 */
@@ -34,6 +38,8 @@ export type ToCore =
   | { type: 'settings'; settings: Settings }
   | { type: 'refresh'; id: number }
   | { type: 'query'; id: number; query: CoreQuery }
+  /** 锁屏、睡眠时 false：定时器全停；解锁、唤醒后 true：马上刷新一次再接着走。 */
+  | { type: 'power'; active: boolean }
   | { type: 'shutdown' };
 
 export type FromCore =

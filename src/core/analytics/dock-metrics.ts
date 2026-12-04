@@ -26,18 +26,21 @@ function byTool(rows: ReturnType<typeof priceUsageBuckets>, pricingAvailable: bo
   const claude = summarizeUsage(rows.filter((row) => row.tool === 'claude'));
   const codex = summarizeUsage(rows.filter((row) => row.tool === 'codex'));
   const antigravity = summarizeUsage(rows.filter((row) => row.tool === 'antigravity'));
+  const zed = summarizeUsage(rows.filter((row) => row.tool === 'zed'));
   return {
-    tokens: { claude: claude.tokens, codex: codex.tokens, antigravity: antigravity.tokens },
+    tokens: { claude: claude.tokens, codex: codex.tokens, antigravity: antigravity.tokens, zed: zed.tokens },
     costs: {
       claude: pricingAvailable ? claude.cost.usd : null,
       codex: pricingAvailable ? codex.cost.usd : null,
       antigravity: pricingAvailable ? antigravity.cost.usd : null,
+      zed: pricingAvailable ? zed.cost.usd : null,
     },
     unpricedModels: pricingAvailable ? {
       claude: claude.cost.unpricedModels,
       codex: codex.cost.unpricedModels,
       antigravity: antigravity.cost.unpricedModels,
-    } : { claude: [], codex: [], antigravity: [] },
+      zed: zed.cost.unpricedModels,
+    } : { claude: [], codex: [], antigravity: [], zed: [] },
   };
 }
 
@@ -60,6 +63,8 @@ export function getDockMetrics(
     claude: runningRoots(store, 'claude', now).length,
     codex: runningRoots(store, 'codex', now).length,
     antigravity: geminiIncluded && opts?.geminiSessions ? runningRoots(store, 'antigravity', now).length : 0,
+    // Zed 自带 Agent 的对话没有每次回复的时间，判断不了是否在跑，不计入
+    zed: 0,
   };
   const recent = store.sumByTool(now - 60_000, now);
   const geminiOutput = geminiIncluded ? (opts?.geminiRecentOutput ?? 0) : 0;

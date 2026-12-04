@@ -1,17 +1,21 @@
 interface WireSelection {
   varints?: readonly number[];
   bytes?: readonly number[];
+  /** 重复出现的长度型字段，按出现顺序全部保留（bytes 里同号字段只留最后一个）。 */
+  repeatedBytes?: readonly number[];
 }
 
 interface WireFields {
   varints: ReadonlyMap<number, number>;
   bytes: ReadonlyMap<number, Uint8Array>;
+  repeatedBytes: ReadonlyMap<number, readonly Uint8Array[]>;
 }
 
 /** Select fields by number from one message. Length-delimited values stay as bytes. */
 export function readWireFields(data: Uint8Array, selection: WireSelection): WireFields {
   const varints = new Map<number, number>();
   const bytes = new Map<number, Uint8Array>();
+  const repeatedBytes = new Map<number, Uint8Array[]>();
   const groups: number[] = [];
   let offset = 0;
 
@@ -57,6 +61,11 @@ export function readWireFields(data: Uint8Array, selection: WireSelection): Wire
         const start = offset;
         skipBytes(length);
         if (groups.length === 0 && selection.bytes?.includes(field)) bytes.set(field, data.subarray(start, offset));
+        if (groups.length === 0 && selection.repeatedBytes?.includes(field)) {
+          const list = repeatedBytes.get(field);
+          if (list) list.push(data.subarray(start, offset));
+          else repeatedBytes.set(field, [data.subarray(start, offset)]);
+        }
         break;
       }
       case 3:
@@ -73,5 +82,5 @@ export function readWireFields(data: Uint8Array, selection: WireSelection): Wire
     }
   }
   if (groups.length > 0) throw new RangeError('Unclosed protobuf group');
-  return { varints, bytes };
+  return { varints, bytes, repeatedBytes };
 }
