@@ -4,6 +4,7 @@ import { getOverview, getTrends, usedModels } from '../../core/analytics/dashboa
 import { getActiveSessions } from '../../core/analytics/sessions';
 import { AntigravityIngest } from '../../core/ingest/antigravity';
 import { AntigravitySummaries } from '../../core/ingest/antigravity-summaries';
+import { ZedThreadsIngest } from '../../core/ingest/zed-threads';
 import { CodexTitles } from '../../core/ingest/codex-titles';
 import { IngestEngine } from '../../core/ingest/engine';
 import { createGuardedHttp } from '../../core/net/guarded-fetch';
@@ -45,6 +46,7 @@ port.on('message', (e: { data: ToCore }) => {
       claudeDir: paths.claudeQuotaDir,
       claudeConfigFile: paths.claudeConfigFile,
       codexRoots: paths.codexRoots,
+      codexRollouts: () => engine.codexRollouts(),
       gemini: { hubDir: paths.antigravityHubDir, http, listServers: listAntigravityServers },
       deepseek: { http, getApiKey: readDeepSeekKey },
       isEnabled: (id) => current.shown[id],
@@ -57,7 +59,7 @@ port.on('message', (e: { data: ToCore }) => {
     const gemini = { included: true, reason: null };
     const summaries = GEMINI_SESSIONS ? new AntigravitySummaries({ store: s, file: paths.antigravitySummaries, log }) : undefined;
     const antigravity = new AntigravityIngest({
-      store: s, dir: paths.antigravityConversations, log,
+      store: s, dir: [paths.antigravityConversations, paths.antigravityAcpConversations], log,
       ...(summaries ? { conversationIdle: (id: string) => summaries.isIdle(id) } : {}),
     });
     host = new CoreHost(
@@ -77,6 +79,7 @@ port.on('message', (e: { data: ToCore }) => {
         antigravity,
         antigravitySummaries: summaries,
         codexTitles: new CodexTitles({ store: s, file: paths.codexSessionIndex, log }),
+        zed: new ZedThreadsIngest({ store: s, file: paths.zedThreads, log }),
         // 重置卡（R-021）：这次只接 GPT（本机 Codex 的 app-server）；Claude、Gemini 先留入口
         resets: new ResetCreditService({
           store: s,
@@ -107,6 +110,7 @@ port.on('message', (e: { data: ToCore }) => {
     return;
   }
   if (msg.type === 'settings') settingsSink?.(msg.settings);
+  if (msg.type === 'power') host?.setActive(msg.active);
   if (msg.type === 'query' && host) {
     const id = msg.id;
     host.query(msg.query).then(

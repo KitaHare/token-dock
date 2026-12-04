@@ -25,11 +25,27 @@ async function readDirectory(path: string): Promise<Dirent[]> {
   }
 }
 
+function rolloutOf(entry: Dirent, folder: string, dateFolder: string | null): CodexRollout | null {
+  const match = entry.isFile() ? ROLLOUT.exec(entry.name) : null;
+  return match ? { path: join(folder, entry.name), dateFolder, compressed: match[1] !== undefined } : null;
+}
+
+/** 只列某一天的日期文件夹（<根>/YYYY/MM/DD），平时轮询用：新会话只会出现在当天的文件夹里。 */
+export async function findCodexRolloutsOn(root: string, dateFolder: string): Promise<CodexRollout[]> {
+  const folder = join(root, ...dateFolder.split('/'));
+  const files: CodexRollout[] = [];
+  for (const entry of await readDirectory(folder)) {
+    const rollout = rolloutOf(entry, folder, dateFolder);
+    if (rollout) files.push(rollout);
+  }
+  return files;
+}
+
 export async function findCodexRollouts(root: string): Promise<CodexRollout[]> {
   const files: CodexRollout[] = [];
   function add(entry: Dirent, folder: string, dateFolder: string | null): void {
-    const match = entry.isFile() ? ROLLOUT.exec(entry.name) : null;
-    if (match) files.push({ path: join(folder, entry.name), dateFolder, compressed: match[1] !== undefined });
+    const rollout = rolloutOf(entry, folder, dateFolder);
+    if (rollout) files.push(rollout);
   }
 
   for (const year of await readDirectory(root)) {

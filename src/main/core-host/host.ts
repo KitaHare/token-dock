@@ -47,6 +47,8 @@ export interface HostDeps {
   antigravity?: { poll(): Promise<unknown>; recentOutput?(now: number): number };
   antigravitySummaries?: { sync(): Promise<unknown> };
   codexTitles?: { sync(): Promise<number> };
+  /** Zed 自带 Agent 的对话库（threads.db）。 */
+  zed?: { poll(): Promise<{ activityChanged: boolean }> };
   resets?: Pick<ResetCreditService, 'tick' | 'latest'>;
   /** 价格表或手填单价变了（主进程转告仪表盘、设置重查）。 */
   pricingChanged?: () => void;
@@ -57,6 +59,7 @@ export interface HostDeps {
 
 export const ANTIGRAVITY_EVERY_MS = 5_000;
 export const CODEX_TITLES_EVERY_MS = 30_000;
+export const ZED_EVERY_MS = 15_000;
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -67,6 +70,19 @@ export const POLL_IDLE_MS = 15 * SECOND;
 // 需求第 8 节：额度每 15–30 秒自动重读（审查第 1 轮第 14 条：Gemini 原来是 60 秒）
 export const QUOTA_EVERY_MS: Record<Exclude<ProviderId, 'deepseek'>, number> = { claude: 15 * SECOND, codex: 15 * SECOND, gemini: 20 * SECOND };
 export const TICK_MS = 3 * SECOND;
+/**
+ * 没有新数据时多久重算一次小条统计：会话从运行中变空闲这类随时间变的数靠它更新。
+ * 每秒 token 数按最近 60 秒算，还不是 0 时每个节拍都重算；跨天立刻重算。
+ */
+export const METRICS_IDLE_EVERY_MS = 30 * SECOND;
+
+/** 导入器这次有没有读到新内容；不认识的结果按读到了算。 */
+function readSomething(stats: unknown): boolean {
+  if (typeof stats !== 'object' || stats === null) return true;
+  const { filesRead, eventsInserted } = stats as { filesRead?: unknown; eventsInserted?: unknown };
+  if (typeof filesRead !== 'number' || typeof eventsInserted !== 'number') return true;
+  return filesRead > 0 || eventsInserted > 0;
+}
 
 function dayStart(now: number): number {
   const d = new Date(now);
@@ -89,9 +105,13 @@ export class CoreHost {
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastAntigravity = 0;
   private lastCodexTitles = 0;
+  private lastZed = 0;
   private antigravityReading: Promise<void> | null = null;
   private codexTitlesReading: Promise<void> | null = null;
+  private zedReading: Promise<void> | null = null;
   private sessions: Partial<Record<Tool, { total: number; list: ActiveSession[] }>> = {};
+  private lastMetricsAt = -Infinity;
+  private paused = false;
 
   constructor(private readonly deps: HostDeps, private settings: Settings) {}
 
@@ -130,7 +150,8 @@ export class CoreHost {
       this.emit();
       void this.readAntigravity();
       void this.readCodexTitles();
-      this.timer ??= setInterval(() => void this.tick(), TICK_MS);
+      void this.readZed();
+      if (!this.paused) this.timer ??= setInterval(() => void this.tick(), TICK_MS);
       this.backfillDone = this.backfill();
     });
     await Promise.all([quota, fast]);
@@ -142,6 +163,23 @@ export class CoreHost {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+  }
+
+  /**
+   * 锁屏、睡眠时停掉定时器（这时没人看小条，日志也不会变）；解锁、唤醒后马上刷新一次，再接着按节拍走。
+   * 启动时的导入、补历史不停。
+   */
+  setActive(active: boolean): void {
+    if (!active) {
+      this.paused = true;
+      this.stop();
+      return;
+    }
+    if (!this.paused) return;
+    this.paused = false;
+    if (!this.fastDone) return;
+    this.timer ??= setInterval(() => void this.tick(), TICK_MS);
+    void this.refreshNow();
   }
 
   private async backfill(): Promise<void> {
@@ -176,7 +214,7 @@ export class CoreHost {
   /** 立即刷新：读新日志 + 查所有显示的家（含 DeepSeek）。ok=false 表示有的这次没读到。 */
   async refreshNow(): Promise<boolean> {
     await Promise.all([
-      this.poll(), this.refreshQuota(this.shownProviders()), this.readAntigravity(), this.readCodexTitles(), this.deps.resets?.tick(true),
+      this.poll(), this.refreshQuota(this.shownProviders()), this.readAntigravity(), this.readCodexTitles(), this.readZed(), this.deps.resets?.tick(true),
     ]);
     this.computeMetrics();
     this.emit();
@@ -187,6 +225,7 @@ export class CoreHost {
   /** 定时：到点的才做。 */
   async tick(): Promise<void> {
     const now = this.now();
+    const computedBefore = this.lastMetricsAt;
     const due = this.shownProviders().filter((id) => now - (this.lastQuota.get(id) ?? 0) >= this.intervalOf(id));
     // 额度各自查完各自出数，这里不等它们
     if (due.length > 0) void this.refreshQuota(due);
@@ -194,11 +233,19 @@ export class CoreHost {
     const coldDue = this.deps.ingest.nextColdCheckAt?.() ?? Infinity;
     if (now - this.lastAntigravity >= ANTIGRAVITY_EVERY_MS) void this.readAntigravity();
     if (now - this.lastCodexTitles >= CODEX_TITLES_EVERY_MS) void this.readCodexTitles();
+    if (now - this.lastZed >= ZED_EVERY_MS) void this.readZed();
     void this.syncPricing(false);
     if (this.deps.resets) void this.deps.resets.tick().then((changed) => { if (changed) this.emit(); });
     if (now >= this.nextPoll || now >= coldDue) await this.poll();
-    this.computeMetrics();
+    // 这个节拍里读到新数据已经重算过的就不再算
+    if (this.lastMetricsAt === computedBefore && this.metricsDue(now)) this.computeMetrics();
     this.emit();
+  }
+
+  private metricsDue(now: number): boolean {
+    return (this.metrics?.tokensPerSecond ?? 0) > 0
+      || now - this.lastMetricsAt >= METRICS_IDLE_EVERY_MS
+      || dayStart(now) !== dayStart(this.lastMetricsAt);
   }
 
   /** 先归并摘要库的上级和标题，再导入活动及用量；定时和手动刷新共用一次读取。 */
@@ -234,6 +281,21 @@ export class CoreHost {
     }, (err: unknown) => this.deps.log(`读 Codex 标题出错：${errorName(err)}`))
       .finally(() => { this.codexTitlesReading = null; });
     return this.codexTitlesReading;
+  }
+
+  private readZed(): Promise<void> {
+    const { zed } = this.deps;
+    if (!this.fastDone || !zed) return Promise.resolve();
+    if (this.zedReading) return this.zedReading;
+    this.lastZed = this.now();
+    this.zedReading = zed.poll().then(({ activityChanged }) => {
+      if (activityChanged) {
+        this.computeMetrics();
+        this.emit();
+      }
+    }, (err: unknown) => this.deps.log(`读 Zed 对话出错：${errorName(err)}`))
+      .finally(() => { this.zedReading = null; });
+    return this.zedReading;
   }
 
   /** 价格表到点就下载（R-011）；换了新表：重算费用、出数、通知仪表盘和设置。 */
@@ -287,12 +349,14 @@ export class CoreHost {
 
   private poll(): Promise<void> {
     if (!this.fastDone) return Promise.resolve();
+    let changed = true;
     this.polling ??= this.deps.ingest.pollActive().then(
-      () => undefined,
+      (stats) => { changed = readSomething(stats); },
       (err: unknown) => this.deps.log(`读新日志出错：${errorName(err)}`),
     ).finally(() => {
       this.polling = null;
-      this.computeMetrics();
+      // 没读到新内容就不重算（每次 15 毫秒左右），随时间变的数交给 tick 里的 metricsDue
+      if (changed) this.computeMetrics();
       const byTool = this.metrics?.activeSessions.byTool;
       const busy = (byTool?.claude ?? 0) + (byTool?.codex ?? 0) > 0;
       this.nextPoll = this.now() + (busy ? POLL_BUSY_MS : POLL_IDLE_MS);
@@ -331,6 +395,7 @@ export class CoreHost {
   private computeMetrics(): void {
     if (!this.fastDone) return;
     const now = this.now();
+    this.lastMetricsAt = now;
     const geminiIncluded = this.deps.geminiIncluded !== false;
     const geminiSessions = this.deps.geminiSessions === true;
     try {

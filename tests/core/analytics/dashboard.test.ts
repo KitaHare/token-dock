@@ -283,3 +283,22 @@ it('按本地整点和午夜分桶（支持半小时时区）', () => {
     start: '2026-11-25', totalTokens: 12, costUsd: 12, activeSlots: 2, open: 5, low: 5, high: 7, close: 7,
   });
 });
+
+it('按工具按模型厂商分：Zed 的用量按模型名归到 DeepSeek、Claude、GPT、Gemini 或其他，趋势图同样分', () => {
+  store.upsertEvents([
+    event('cc', november(24), 'claude-opus-5-5', 100),
+    event('z-ds', november(24), 'deepseek/deepseek-v4-flash', 50, { tool: 'zed' }),
+    event('z-claude', november(24), 'claude-sonnet-4-6', 30, { tool: 'zed' }),
+    event('z-gpt', november(24), 'gpt-5.5', 20, { tool: 'zed' }),
+    event('z-gemini', november(24), 'gemini-3.1-pro-preview', 10, { tool: 'zed' }),
+    event('z-other', november(24), 'qwen/qwen3-coder', 5, { tool: 'zed' }),
+  ]);
+  const overview = getOverview(deps());
+  expect(overview.byTool.map(({ id, tool, tokens }) => [id, tool, tokens])).toEqual([
+    ['claude', 'claude', 130], ['deepseek', 'deepseek', 50], ['codex', 'codex', 20], ['gemini', 'gemini', 10], ['other', 'other', 5],
+  ]);
+  expect(overview.byModel.find(({ id }) => id === 'deepseek/deepseek-v4-flash')?.tool).toBe('deepseek');
+  const trends = getTrends(deps(), { groupBy: 'tool', chart: 'bars', range: '7d', include: null });
+  expect(trends.series.map(({ id }) => id)).toEqual(['claude', 'deepseek', 'codex', 'gemini', 'other']);
+  expect(usedModels(store)).toContainEqual({ tool: 'zed', model: 'deepseek/deepseek-v4-flash', tokens: 50 });
+});

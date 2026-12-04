@@ -3,6 +3,7 @@ import type {
 } from '../../shared/contracts';
 import type { UsageStore } from '../storage/usage-store';
 import type { PricingLookup, Tool } from '../types';
+import { usageToolId } from './vendor';
 
 export interface DashboardDeps {
   store: UsageStore;
@@ -12,7 +13,6 @@ export interface DashboardDeps {
   gemini: { included: boolean; reason: string | null };
 }
 
-const toolIds: Record<Tool, UsageToolId> = { claude: 'claude', codex: 'codex', antigravity: 'gemini' };
 const rangeDays = { '7d': 7, '30d': 30, '90d': 90, '1y': 365 } as const;
 const minute = 60_000;
 const hour = 60 * minute;
@@ -33,7 +33,7 @@ interface UsageTotals {
 }
 
 interface BreakdownTotals extends UsageTotals {
-  toolTokens: Map<Tool, number>;
+  toolTokens: Map<UsageToolId, number>;
 }
 
 /** @internal 把每个时间桶、工具、模型和长上下文档位的用量按当前价格折算。 */
@@ -86,7 +86,7 @@ export function summarizeUsage(rows: readonly PricedUsage[]): { tokens: number; 
 }
 
 function seriesId(groupBy: TrendGroupBy, usage: PricedUsage): string {
-  return groupBy === 'tool' ? toolIds[usage.tool] : usage.model;
+  return groupBy === 'tool' ? usageToolId(usage.tool, usage.model) : usage.model;
 }
 
 function addBreakdown(groups: Map<string, BreakdownTotals>, id: string, usage: PricedUsage): void {
@@ -96,7 +96,8 @@ function addBreakdown(groups: Map<string, BreakdownTotals>, id: string, usage: P
     groups.set(id, group);
   }
   addUsage(group, usage);
-  group.toolTokens.set(usage.tool, (group.toolTokens.get(usage.tool) ?? 0) + usage.tokens);
+  const tool = usageToolId(usage.tool, usage.model);
+  group.toolTokens.set(tool, (group.toolTokens.get(tool) ?? 0) + usage.tokens);
 }
 
 function breakdownItems(groups: Map<string, BreakdownTotals>, totalTokens: number): BreakdownItem[] {
@@ -105,7 +106,7 @@ function breakdownItems(groups: Map<string, BreakdownTotals>, totalTokens: numbe
     const [tool] = [...group.toolTokens].sort(([a, aTokens], [b, bTokens]) =>
       bTokens - aTokens || a.localeCompare(b))[0]!;
     return {
-      id, tool: toolIds[tool], tokens: group.tokens,
+      id, tool, tokens: group.tokens,
       sharePercent: totalTokens === 0 ? 0 : 100 * group.tokens / totalTokens,
       costUsd: costUsd(group), unpricedModels: [...group.unpricedModels].sort(),
     };
@@ -184,7 +185,7 @@ export function getOverview({ store, pricing, now, gemini }: DashboardDeps): Ove
     addUsage(totals, usage);
     addUsage(day, usage);
     addBreakdown(models, usage.model, usage);
-    addBreakdown(tools, toolIds[usage.tool], usage);
+    addBreakdown(tools, usageToolId(usage.tool, usage.model), usage);
     messages += usage.events;
   }
 

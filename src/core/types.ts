@@ -2,8 +2,8 @@
 // 规则：src/core/ 里任何文件都不许 import 'electron'；网络、时间、文件位置都靠注入，方便测试。
 // 第 01 轮方案：projects/token-dock/PLAN.md 2.2、2.3。
 
-/** 会产生 token 用量记录的工具（第一期只导入 claude、codex；antigravity 第二期）。 */
-export type Tool = 'claude' | 'codex' | 'antigravity';
+/** 会产生 token 用量记录的工具（第一期只导入 claude、codex；antigravity 第二期；zed = Zed 编辑器自带 Agent 的对话）。 */
+export type Tool = 'claude' | 'codex' | 'antigravity' | 'zed';
 
 /** 有额度的三家（小条上画双圈的）。 */
 export type QuotaProvider = 'claude' | 'codex' | 'gemini';
