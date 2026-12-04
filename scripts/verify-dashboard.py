@@ -7,9 +7,10 @@
   Claude：未缓存输入 = input_tokens，缓存写 = cache_creation 的 5 分钟 / 1 小时（没有细分时全算 5 分钟），缓存读，输出。
   Codex：未缓存输入 = input_tokens − cached_input_tokens，缓存读 = cached_input_tokens，缓存写 = cache_write_input_tokens，输出；
   模型取这一行之前最近的 turn_context.model，没有就是 unknown。
-- Gemini（Antigravity）：~/.gemini/antigravity/conversations/*.db 只读打开，steps 里 step_type = 15 的行：
-  metadata 的 1.1 是秒级时间，9 是用量（9.2 未缓存输入、9.5 缓存读、9.3 输出、9.1 模型编号）；
-  模型名从 gen_metadata.data 的 1.4.1（编号）→ 1.19（名字，要过白名单正则）配，配不上记 gemini-model-<编号>。只解这几个字段号。
+- Gemini（Antigravity）：~/.gemini/antigravity/conversations/*.db 和 ~/.gemini/antigravity-acp/conversations/*.db（编辑器经 ACP 调用）只读打开，
+  steps 里 step_type = 15 的行：metadata 的 1.1 是秒级时间，9 是用量（9.2 未缓存输入、9.5 缓存读、9.3 输出、9.1 模型编号）；
+  模型名从 gen_metadata.data 的 1.4.1（编号）→ 1.19（名字，要过白名单正则）配，配不上记 gemini-model-<编号>。
+  用量没有编号（ACP）时按步骤序号配：1.20 里 last_step_index 为 L 的那条的 1.19 → 序号 L + 1 的用量行，配不上记 gemini-model-0。只解这几个字段号。
 - 总 token = 未缓存输入 + 缓存写 + 缓存读 + 输出（推理已含在输出里，不另加）。
 - 单价：手填（没有长上下文阶梯）→ 原名 → 按工具加 anthropic/、openai/、gemini/ → 依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试；配不上就没单价。
   缺的单价：缓存读 → 输入；缓存写 → 输入；1 小时缓存写 → 缓存写。输入侧超过 *_above_<N>k_tokens 门槛的那次请求整次用阶梯价。
@@ -191,13 +192,50 @@ def wire(b, varints=(), blobs=()):
     return vs, bs
 
 
-def antigravity_events(folder, cutoff):
+def repeated_blobs(b, field):
+    """取某个长度型字段的全部出现（wire() 同号只留最后一个）。"""
+    out, i = [], 0
+    b = bytes(b)
+    while i < len(b):
+        key, i = varint(b, i)
+        f, wt = key >> 3, key & 7
+        if wt == 0:
+            _, i = varint(b, i)
+        elif wt == 1:
+            i += 8
+        elif wt == 2:
+            n, i = varint(b, i)
+            if f == field:
+                out.append(b[i:i + n])
+            i += n
+        elif wt == 5:
+            i += 4
+        else:
+            raise ValueError('不认识的 wire type')
+        if i > len(b):
+            raise ValueError('越界')
+    return out
+
+
+def last_step_index(gen):
+    """gen_metadata 的 1.20 是一串「键 = 值」字符串对，取 last_step_index。"""
+    for entry in repeated_blobs(gen, 20):
+        kv = wire(entry, blobs=(1, 2))[1]
+        if kv.get(1) == b'last_step_index':
+            text = kv.get(2, b'').decode('ascii')
+            return int(text) if text.isdigit() and len(text) <= 15 else None
+    return None
+
+
+def antigravity_events(folders, cutoff):
+    """folders：桌面版和编辑器经 ACP 调用时的对话库目录（~/.gemini/antigravity-acp/conversations），格式一样。
+    ACP 的用量行没有模型编号（9.1），名字按步骤序号配：gen_metadata 里 1.20 的 last_step_index 为 L 的那条对应序号 L + 1 的用量行。"""
     events = []
-    for path in sorted(glob.glob(os.path.join(folder, '*.db'))):
+    for path in sorted(p for folder in folders for p in glob.glob(os.path.join(folder, '*.db'))):
         con = sqlite3.connect('file:' + urllib.request.pathname2url(path) + '?mode=ro', uri=True)
         try:
             con.execute('PRAGMA busy_timeout = 2000')
-            names = {}
+            names, by_step = {}, {}
             for (data,) in con.execute('SELECT data FROM gen_metadata'):
                 if data is None:
                     continue
@@ -208,11 +246,17 @@ def antigravity_events(folder, cutoff):
                     g = wire(gen, blobs=(4, 19))[1]
                     mid = wire(g[4], varints=(1,))[0].get(1) if 4 in g else None
                     name = g[19].decode('ascii') if 19 in g else None
+                    if 4 not in g or not name or len(g[19]) > 80 or not MODEL_NAME.fullmatch(name):
+                        continue
+                    if mid is not None:
+                        names[mid] = name
+                    else:
+                        step = last_step_index(gen)
+                        if step is not None:
+                            by_step[step + 1] = name
                 except (ValueError, UnicodeDecodeError):
                     continue
-                if mid is not None and name and MODEL_NAME.fullmatch(name):
-                    names[mid] = name
-            for (meta,) in con.execute('SELECT metadata FROM steps WHERE step_type = 15'):
+            for (idx, meta) in con.execute('SELECT idx, metadata FROM steps WHERE step_type = 15'):
                 if meta is None:
                     continue
                 try:
@@ -225,8 +269,9 @@ def antigravity_events(folder, cutoff):
                     continue
                 if sec is None or 2 not in u or sec * 1000 >= cutoff:
                     continue
-                mid = u.get(1, 0)
-                events.append(Ev('antigravity', names.get(mid, f'gemini-model-{mid}'), sec * 1000, u[2], 0, 0, u.get(5, 0), u.get(3, 0)))
+                mid = u.get(1)
+                model = by_step.get(idx, 'gemini-model-0') if mid is None else names.get(mid, f'gemini-model-{mid}')
+                events.append(Ev('antigravity', model, sec * 1000, u[2], 0, 0, u.get(5, 0), u.get(3, 0)))
         finally:
             con.close()
     return events
@@ -505,7 +550,7 @@ def main():
 
     claude_root = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(HOME, '.claude')
     codex_root = os.environ.get('CODEX_HOME') or os.path.join(HOME, '.codex')
-    events = claude_events(claude_root, hi_cut) + codex_events(codex_root, hi_cut) + antigravity_events(os.path.join(HOME, '.gemini', 'antigravity', 'conversations'), hi_cut)
+    events = claude_events(claude_root, hi_cut) + codex_events(codex_root, hi_cut) + antigravity_events([os.path.join(HOME, '.gemini', d, 'conversations') for d in ('antigravity', 'antigravity-acp')], hi_cut)
     costs = [prices.cost(e) for e in events]
     lo_sel = [(e, c) for e, c in zip(events, costs) if e.ts < lo_cut]
     lo_ev, lo_cs = [e for e, _ in lo_sel], [c for _, c in lo_sel]
@@ -647,11 +692,30 @@ def self_test():
         con.execute('INSERT INTO gen_metadata (data, size) VALUES (?, 0)', (gen,))
         con.commit()
         con.close()
-        evs = antigravity_events(tmp, 10 ** 15)
+        evs = antigravity_events([tmp], 10 ** 15)
     expect('Antigravity：只算带用量的 step 15', len(evs), 1)
     e = evs[0]
     expect('Antigravity：字段（时间、模型、未缓存、缓存读、输出）', (e.ts, e.model, e.unc, e.rd, e.out), (1795600000000, 'gemini-3.8-flash-n', 1000, 4000, 300))
     expect('Antigravity：总 token = 2 + 5 + 3', e.tokens, 5300)
+
+    # ACP：用量没有模型编号，按 last_step_index + 1 配名字；两个目录都读
+    kv = lambda k, v: blob(20, blob(1, k) + blob(2, v))
+    acp_usage = field(2, 10) + field(3, 1)
+    acp_gen = lambda step, name: blob(1, blob(4, field(2, 1)) + blob(19, name) + kv(b'model_enum', b'MODEL_X') + kv(b'last_step_index', step))
+    with tempfile.TemporaryDirectory() as tmp:
+        for sub in ('a', 'b'):
+            os.mkdir(os.path.join(tmp, sub))
+        con = sqlite3.connect(os.path.join(tmp, 'b', 'acp.db'))
+        con.execute('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)')
+        con.execute('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER)')
+        con.executemany('INSERT INTO steps (idx, step_type, metadata) VALUES (?, 15, ?)',
+                        [(i, blob(1, field(1, 1795600000 + i)) + blob(9, acp_usage)) for i in (1, 3, 5)])
+        con.executemany('INSERT INTO gen_metadata (data, size) VALUES (?, 0)', [(acp_gen(b'0', b'gemini-4-neon'),), (acp_gen(b'2', b'gemini-4-carbon'),)])
+        con.commit()
+        con.close()
+        evs = antigravity_events([os.path.join(tmp, 'a'), os.path.join(tmp, 'b'), os.path.join(tmp, 'missing')], 10 ** 15)
+    expect('Antigravity ACP：按步骤序号配模型名', sorted((e.ts, e.model) for e in evs),
+           [(1795600001000, 'gemini-4-neon'), (1795600003000, 'gemini-4-carbon'), (1795600005000, 'gemini-model-0')])
 
     raw = {
         'claude-x': {'input_cost_per_token': 4e-6, 'output_cost_per_token': 2e-5, 'cache_read_input_token_cost': 2e-7, 'cache_creation_input_token_cost': 5e-6, 'cache_creation_input_token_cost_above_1hr': 8e-6},

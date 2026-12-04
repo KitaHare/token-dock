@@ -31,6 +31,7 @@ const paths: CorePaths = {
   claudeConfigFile: process.env['CLAUDE_CONFIG_DIR'] ? join(process.env['CLAUDE_CONFIG_DIR'], '.claude.json') : join(home, '.claude.json'),
   antigravityHubDir: join(home, '.gemini', 'antigravity', 'daemon'),
   antigravityConversations: join(home, '.gemini', 'antigravity', 'conversations'),
+  antigravityAcpConversations: join(home, '.gemini', 'antigravity-acp', 'conversations'),
   antigravitySummaries: join(home, '.gemini', 'antigravity', 'conversation_summaries.db'),
   pricingCache: join(dataDir, 'pricing-cache.json'),
   codexSessionIndex: join(codexHome, 'session_index.jsonl'),

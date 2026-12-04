@@ -57,7 +57,7 @@ port.on('message', (e: { data: ToCore }) => {
     const gemini = { included: true, reason: null };
     const summaries = GEMINI_SESSIONS ? new AntigravitySummaries({ store: s, file: paths.antigravitySummaries, log }) : undefined;
     const antigravity = new AntigravityIngest({
-      store: s, dir: paths.antigravityConversations, log,
+      store: s, dir: [paths.antigravityConversations, paths.antigravityAcpConversations], log,
       ...(summaries ? { conversationIdle: (id: string) => summaries.isIdle(id) } : {}),
     });
     host = new CoreHost(

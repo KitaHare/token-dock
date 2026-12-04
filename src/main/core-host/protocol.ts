@@ -12,6 +12,8 @@ export interface CorePaths {
   antigravityHubDir: string;
   /** 第二期：Antigravity 的对话库目录（~/.gemini/antigravity/conversations）。 */
   antigravityConversations: string;
+  /** Zed 等编辑器经 ACP 调 Antigravity 时的对话库目录（~/.gemini/antigravity-acp/conversations），格式同上。 */
+  antigravityAcpConversations: string;
   antigravitySummaries: string;
   /** 第二期：价格表缓存（~/.token-dock/pricing-cache.json）。 */
   pricingCache: string;

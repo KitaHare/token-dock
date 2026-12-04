@@ -35,6 +35,7 @@ it('主进程同一拍先读摘要状态，IDLE 会话只有指纹变化时不�
     claudeConfigFile: join(dir, 'claude.json'),
     antigravityHubDir: join(dir, 'hub'),
     antigravityConversations: join(dir, 'conversations'),
+    antigravityAcpConversations: join(dir, 'acp-conversations'),
     antigravitySummaries: join(dir, 'conversation_summaries.db'),
     pricingCache: join(dir, 'pricing-cache.json'),
     codexSessionIndex: join(dir, 'session_index.jsonl'),

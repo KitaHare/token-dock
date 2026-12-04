@@ -176,6 +176,94 @@ describe('AntigravityIngest', () => {
     expect(JSON.parse(cursor?.state ?? '{}')).toEqual({ ...fingerprint, maxIdx: '5' });
   });
 
+  describe('用量里没有模型编号（编辑器经 ACP 调用）', () => {
+    // gen_metadata 不带编号，名字靠第 20 号字段里的 last_step_index 对到下一步的用量行上
+    function insertByomModel(db: DatabaseSync, lastStepIndex: string, name: string): void {
+      const entry = (key: string, value: string) => bytesField(20, [bytesField(1, key), bytesField(2, value)]);
+      const generation = [bytesField(4, [uintField(2, 1)]), bytesField(19, name), entry('model_enum', 'MODEL_X'), entry('last_step_index', lastStepIndex)];
+      db.prepare('INSERT INTO gen_metadata (data) VALUES (?)').run(bytesField(1, generation));
+    }
+
+    function models() {
+      return readUsage((usage) => usage.prepare('SELECT key, model FROM usage_events ORDER BY key').all());
+    }
+
+    it('按步骤序号配上模型名，同一个库里换过模型也分得开', async () => {
+      const db = createConversation('acp');
+      insertByomModel(db, '0', 'gemini-4-neon');
+      insertByomModel(db, '2', 'gemini-3.8-flash');
+      insertByomModel(db, 'abc', 'gemini-4-carbon');
+      insertStep(db, 1, stepMetadata(1, { 2: 10, 3: 1 }));
+      insertStep(db, 3, stepMetadata(2, { 2: 20, 3: 2 }));
+
+      expect(await ingest.poll()).toMatchObject({ inserted: 2, skipped: 0 });
+      expect(models()).toEqual([
+        { key: 'antigravity:acp:1', model: 'gemini-4-neon' },
+        { key: 'antigravity:acp:3', model: 'gemini-3.8-flash' },
+      ]);
+    });
+
+    it('名字还没写进来的新用量先等着，配上后再导入；早就配不上的按占位名导入', async () => {
+      const db = createConversation('acp');
+      insertByomModel(db, '9', 'gemini-4-carbon');
+      insertStep(db, 0, stepMetadata(-PENDING_WAIT_MS / 1000, { 2: 5, 3: 1 }));
+      insertStep(db, 2, stepMetadata(5, { 2: 10, 3: 1 }));
+
+      expect(await ingest.poll()).toMatchObject({ inserted: 1 });
+      expect(models()).toEqual([{ key: 'antigravity:acp:0', model: 'gemini-model-0' }]);
+
+      clock += 6_000;
+      insertByomModel(db, '1', 'gemini-4-neon');
+      expect(await ingest.poll()).toMatchObject({ inserted: 1 });
+      expect(models()).toEqual([
+        { key: 'antigravity:acp:0', model: 'gemini-model-0' },
+        { key: 'antigravity:acp:2', model: 'gemini-4-neon' },
+      ]);
+    });
+
+    it('带编号的用量照旧按编号配名字，不看步骤序号', async () => {
+      const db = createConversation('desktop');
+      insertModel(db, modelId, model);
+      insertByomModel(db, '0', 'gemini-4-carbon');
+      insertStep(db, 1, stepMetadata(1, { 1: modelId, 2: 10, 3: 1 }));
+
+      await ingest.poll();
+      expect(models()).toEqual([{ key: 'antigravity:desktop:1', model }]);
+    });
+
+    it('库里没有按步骤记名字的行时，没有编号的用量照旧立即按占位名导入', async () => {
+      const db = createConversation('plain');
+      insertStep(db, 0, stepMetadata(5, { 2: 10, 3: 1 }));
+
+      expect(await ingest.poll()).toMatchObject({ inserted: 1 });
+      expect(models()).toEqual([{ key: 'antigravity:plain:0', model: 'gemini-model-0' }]);
+    });
+  });
+
+  it('给多个对话库目录时都读，不存在的目录跳过', async () => {
+    const acp = join(directory, 'acp-conversations');
+    mkdirSync(acp);
+    const desktop = createConversation('desktop');
+    insertModel(desktop, modelId, model);
+    insertStep(desktop, 0, stepMetadata(1, { 1: modelId, 2: 10, 3: 1 }));
+    const other = new DatabaseSync(join(acp, 'acp.db'));
+    writers.push(other);
+    other.exec(`
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER NOT NULL DEFAULT 0);
+    `);
+    insertModel(other, modelId, model);
+    insertStep(other, 0, stepMetadata(2, { 1: modelId, 2: 20, 3: 2 }));
+
+    const both = new AntigravityIngest({ store, dir: [conversations, join(directory, 'missing'), acp], now: () => clock });
+    expect(await both.poll()).toEqual({ inserted: 2, opened: 2, skipped: 0, activityChanged: true });
+    expect(store.sessionsActiveSince(start).map(({ sessionId }) => sessionId).sort()).toEqual(['acp', 'desktop']);
+
+    // 一个目录都列不出来时不推进轮询时间（和只给一个目录时一样）
+    const none = new AntigravityIngest({ store, dir: [join(directory, 'missing')], now: () => clock });
+    expect(await none.poll()).toEqual({ inserted: 0, opened: 0, skipped: 0, activityChanged: false });
+  });
+
   it('steps 没有 status 列时仍导入用量，并用最后一步的记录时间', async () => {
     const db = createConversation('without-status');
     db.exec('ALTER TABLE steps DROP COLUMN status');
