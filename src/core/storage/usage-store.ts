@@ -48,7 +48,7 @@ function usageRange(geminiIncluded: boolean, fullHistory = false): string {
   return `FROM usage_events${scan} WHERE ts >= :from AND ts < :to${filter}`;
 }
 
-const tools: Tool[] = ['claude', 'codex', 'antigravity'];
+const tools: Tool[] = ['claude', 'codex', 'antigravity', 'zed'];
 const tokenColumns = ['uncachedInput', 'cacheWrite5m', 'cacheWrite1h', 'cacheRead', 'output', 'reasoning'] as const;
 const billableTokenSums = tokenColumns.filter((column) => column !== 'reasoning')
   .map((column) => `SUM(${column}) AS ${column}`).join(', ');
@@ -227,6 +227,10 @@ export class UsageStore implements QuotaStore {
       sumByTool: db.prepare(`
         SELECT tool, ${tokenColumns.map((column) => `SUM(${column}) AS ${column}`).join(', ')}, COUNT(*) AS events
         FROM usage_events WHERE ts >= ? AND ts < ? GROUP BY tool
+      `),
+      sumByKeyPrefix: db.prepare(`
+        SELECT ${tokenColumns.map((column) => `COALESCE(SUM(${column}), 0) AS ${column}`).join(', ')}
+        FROM usage_events WHERE tool = ? AND key LIKE ? ESCAPE '\\'
       `),
       outputBetween: db.prepare(`
         SELECT COALESCE(SUM(output), 0) AS output FROM usage_events WHERE ts >= ? AND ts < ?
@@ -443,6 +447,14 @@ export class UsageStore implements QuotaStore {
       sums[tool] = { ...counts, total: uncachedInput + cacheWrite5m + cacheWrite1h + cacheRead + output };
     }
     return sums;
+  }
+
+  /** 某个工具里去重键以 prefix 开头的用量各项合计（Zed 按对话累计用量记增量时，用来算已经记了多少）。 */
+  sumByKeyPrefix(tool: Tool, prefix: string): Omit<TokenSums, 'events'> {
+    const pattern = prefix.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
+    const row = this.statements.sumByKeyPrefix.get(tool, pattern) as unknown as Omit<TokenSums, 'total' | 'events'>;
+    const { uncachedInput, cacheWrite5m, cacheWrite1h, cacheRead, output } = row;
+    return { ...row, total: uncachedInput + cacheWrite5m + cacheWrite1h + cacheRead + output };
   }
 
   outputBetween(from: number, to: number): number {
