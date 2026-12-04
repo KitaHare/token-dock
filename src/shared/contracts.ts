@@ -150,8 +150,11 @@ export interface InitialState {
 // ---------------- 第二期：仪表盘（R-008）和价格（R-010、R-011） ----------------
 // 方案 plan/04-dashboard/PLAN.md 2.2、2.3。日期一律是本机时区的「YYYY-MM-DD」。
 
-/** 仪表盘里「按工具」的名字：claude = Claude，codex = GPT，gemini = Gemini（Antigravity），zed = Zed（Zed 自带 Agent，各家模型都有）。 */
-export type UsageToolId = 'claude' | 'codex' | 'gemini' | 'zed';
+/**
+ * 仪表盘里「按工具」按模型厂商分：claude = Claude，codex = GPT，gemini = Gemini（Antigravity），deepseek = DeepSeek，other = 其他。
+ * Zed 自带 Agent 的用量按模型名归到对应厂商（core/analytics/vendor.ts）。
+ */
+export type UsageToolId = 'claude' | 'codex' | 'gemini' | 'deepseek' | 'other';
 export type TrendGroupBy = 'tool' | 'model';
 export type TrendChartType = 'bars' | 'kline';
 export type TrendRange = '7d' | '30d' | '90d' | '1y' | 'all';

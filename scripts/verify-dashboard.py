@@ -40,7 +40,23 @@ _spec.loader.exec_module(vt)
 num, parse_ts, read_rows, open_log, codex_files, rollout_name = vt.num, vt.parse_ts, vt.read_rows, vt.open_log, vt.codex_files, vt.rollout_name
 
 HOME = os.path.expanduser('~')
-TOOL_ID = {'claude': 'claude', 'codex': 'codex', 'antigravity': 'gemini', 'zed': 'zed'}
+TOOL_ID = {'claude': 'claude', 'codex': 'codex', 'antigravity': 'gemini'}
+
+
+def tool_id(e):
+    """「按工具」按模型厂商分：Claude Code、Codex、Antigravity 按工具本身；Zed 各家模型都有，按模型名归厂商，认不出的算 other。"""
+    if e.tool in TOOL_ID:
+        return TOOL_ID[e.tool]
+    name = e.model.lower()
+    if 'deepseek' in name:
+        return 'deepseek'
+    if re.search(r'claude|anthropic', name):
+        return 'claude'
+    if re.search(r'gemini|gemma|google', name):
+        return 'gemini'
+    if re.search(r'(?:^|[/_.-])(?:gpt|o\d|codex|openai)', name):
+        return 'codex'
+    return 'other'
 PREFIX = {'claude': 'anthropic/', 'codex': 'openai/', 'antigravity': 'gemini/', 'zed': ''}
 SUFFIXES = [r'-tiered-(?:low|medium|high)$', r'-(?:n|low|medium|high|minimal|thinking|preview|latest)$', r'-(?:\d{8}|\d{4}-\d{2}-\d{2})$']
 MODEL_NAME = re.compile(r'[A-Za-z0-9._:/-]{1,80}')
@@ -520,7 +536,7 @@ def overview(events, costs, today):
         'activeDays': len(active), 'peakDay': (peak.isoformat(), days[peak].tokens) if peak else None, 'currentStreakDays': streak,
         'activeMinutes': active_ms // 60_000, 'topModel': top,
         'heatmap': {d.isoformat(): (days.get(d, Tot()).tokens, days.get(d, Tot()).cost) for d in heat},
-        'byTool': group(events, costs, lambda e: TOOL_ID[e.tool]), 'byModel': models,
+        'byTool': group(events, costs, tool_id), 'byModel': models,
     }
 
 
@@ -534,7 +550,7 @@ def trend(events, costs, group_by, chart, rng, today, first_day):
     bucket_of = (lambda d: monday(d)) if weekly else (lambda d: d)
     # 小时槽带上时区偏移：秋季重复的那个小时按实际先后算两个槽（审查第 1 轮第 14 条）
     slot_of = (lambda t: t.date()) if weekly else (lambda t: (t.date(), t.hour, t.utcoffset()))
-    series_of = (lambda e: TOOL_ID[e.tool]) if group_by == 'tool' else (lambda e: e.model)
+    series_of = (tool_id) if group_by == 'tool' else (lambda e: e.model)
     sel = [(e, c) for e, c in zip(events, costs) if start <= local(e.ts).date() <= today]
     evs, cs = [e for e, _ in sel], [c for _, c in sel]
     buckets = group(evs, cs, lambda e: bucket_of(local(e.ts).date()))

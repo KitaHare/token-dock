@@ -5,6 +5,7 @@ import { LITELLM_URL, NetError, type GuardedHttp } from '../net/guarded-fetch';
 import type { UsageStore } from '../storage/usage-store';
 import type { PriceRates, PricingLookup, ResolvedPrice, TokenCounts, Tool } from '../types';
 import bundledPrices from './bundled-prices.json';
+import { usageToolId } from '../analytics/vendor';
 import { makeCatalog, makePriceFile, readCachedCatalog, validateDownload } from './catalog';
 
 export { LITELLM_URL };
@@ -106,7 +107,7 @@ export class PricingService implements PricingLookup {
       const base = resolved?.price.base;
       const tier = resolved?.price.longContext;
       return {
-        tool: tool === 'antigravity' ? 'gemini' : tool,
+        tool: usageToolId(tool, model),
         model,
         tokens,
         source: resolved?.source ?? 'missing',
