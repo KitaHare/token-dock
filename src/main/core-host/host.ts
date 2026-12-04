@@ -70,6 +70,19 @@ export const POLL_IDLE_MS = 15 * SECOND;
 // 需求第 8 节：额度每 15–30 秒自动重读（审查第 1 轮第 14 条：Gemini 原来是 60 秒）
 export const QUOTA_EVERY_MS: Record<Exclude<ProviderId, 'deepseek'>, number> = { claude: 15 * SECOND, codex: 15 * SECOND, gemini: 20 * SECOND };
 export const TICK_MS = 3 * SECOND;
+/**
+ * 没有新数据时多久重算一次小条统计：会话从运行中变空闲这类随时间变的数靠它更新。
+ * 每秒 token 数按最近 60 秒算，还不是 0 时每个节拍都重算；跨天立刻重算。
+ */
+export const METRICS_IDLE_EVERY_MS = 30 * SECOND;
+
+/** 导入器这次有没有读到新内容；不认识的结果按读到了算。 */
+function readSomething(stats: unknown): boolean {
+  if (typeof stats !== 'object' || stats === null) return true;
+  const { filesRead, eventsInserted } = stats as { filesRead?: unknown; eventsInserted?: unknown };
+  if (typeof filesRead !== 'number' || typeof eventsInserted !== 'number') return true;
+  return filesRead > 0 || eventsInserted > 0;
+}
 
 function dayStart(now: number): number {
   const d = new Date(now);
@@ -97,6 +110,7 @@ export class CoreHost {
   private codexTitlesReading: Promise<void> | null = null;
   private zedReading: Promise<void> | null = null;
   private sessions: Partial<Record<Tool, { total: number; list: ActiveSession[] }>> = {};
+  private lastMetricsAt = -Infinity;
 
   constructor(private readonly deps: HostDeps, private settings: Settings) {}
 
@@ -193,6 +207,7 @@ export class CoreHost {
   /** 定时：到点的才做。 */
   async tick(): Promise<void> {
     const now = this.now();
+    const computedBefore = this.lastMetricsAt;
     const due = this.shownProviders().filter((id) => now - (this.lastQuota.get(id) ?? 0) >= this.intervalOf(id));
     // 额度各自查完各自出数，这里不等它们
     if (due.length > 0) void this.refreshQuota(due);
@@ -204,8 +219,15 @@ export class CoreHost {
     void this.syncPricing(false);
     if (this.deps.resets) void this.deps.resets.tick().then((changed) => { if (changed) this.emit(); });
     if (now >= this.nextPoll || now >= coldDue) await this.poll();
-    this.computeMetrics();
+    // 这个节拍里读到新数据已经重算过的就不再算
+    if (this.lastMetricsAt === computedBefore && this.metricsDue(now)) this.computeMetrics();
     this.emit();
+  }
+
+  private metricsDue(now: number): boolean {
+    return (this.metrics?.tokensPerSecond ?? 0) > 0
+      || now - this.lastMetricsAt >= METRICS_IDLE_EVERY_MS
+      || dayStart(now) !== dayStart(this.lastMetricsAt);
   }
 
   /** 先归并摘要库的上级和标题，再导入活动及用量；定时和手动刷新共用一次读取。 */
@@ -309,12 +331,14 @@ export class CoreHost {
 
   private poll(): Promise<void> {
     if (!this.fastDone) return Promise.resolve();
+    let changed = true;
     this.polling ??= this.deps.ingest.pollActive().then(
-      () => undefined,
+      (stats) => { changed = readSomething(stats); },
       (err: unknown) => this.deps.log(`读新日志出错：${errorName(err)}`),
     ).finally(() => {
       this.polling = null;
-      this.computeMetrics();
+      // 没读到新内容就不重算（每次 15 毫秒左右），随时间变的数交给 tick 里的 metricsDue
+      if (changed) this.computeMetrics();
       const byTool = this.metrics?.activeSessions.byTool;
       const busy = (byTool?.claude ?? 0) + (byTool?.codex ?? 0) > 0;
       this.nextPoll = this.now() + (busy ? POLL_BUSY_MS : POLL_IDLE_MS);
@@ -353,6 +377,7 @@ export class CoreHost {
   private computeMetrics(): void {
     if (!this.fastDone) return;
     const now = this.now();
+    this.lastMetricsAt = now;
     const geminiIncluded = this.deps.geminiIncluded !== false;
     const geminiSessions = this.deps.geminiSessions === true;
     try {

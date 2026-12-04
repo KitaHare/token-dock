@@ -225,6 +225,53 @@ describe('审查第 2 轮跟进', () => {
 });
 
 describe('修 bug 分支审查第 1 轮跟进', () => {
+  it('小条统计：读到新内容马上重算；没有时 30 秒一次；每秒 token 数还不是 0 时每个节拍都算；跨天立刻算', async () => {
+    let clock = now;
+    let read = { filesRead: 0, eventsInserted: 0 };
+    const ingest = { runFastPass: vi.fn(async () => ({})), runBackfill: vi.fn(async () => ({})), pollActive: vi.fn(async () => read) };
+    const store = UsageStore.open(':memory:');
+    const sumByTool = vi.spyOn(store, 'sumByTool');
+    const quotaSvc = { refresh: vi.fn(async () => {}), states: vi.fn(() => states()) };
+    const host = new CoreHost({ store: store as never, ingest, quota: quotaSvc as never, emit: () => {}, log: () => {}, now: () => clock }, DEFAULT_SETTINGS);
+    await host.start();
+    host.stop();
+    const computes = async (at: number) => {
+      clock = at;
+      const before = sumByTool.mock.calls.length;
+      await host.tick();
+      return sumByTool.mock.calls.length - before;
+    };
+
+    // 每次重算调几次 sumByTool：先拿 30 秒到点的那次量出来
+    expect(await computes(now + 3_000)).toBe(0);
+    const once = await computes(now + 30_000);
+    expect(once).toBeGreaterThan(0);
+    expect(await computes(now + 33_000)).toBe(0);
+
+    // 读到新内容：这个节拍重算一次（不重复算）
+    read = { filesRead: 1, eventsInserted: 1 };
+    expect(await computes(now + 48_000)).toBe(once);
+    read = { filesRead: 0, eventsInserted: 0 };
+
+    // 最近 60 秒有输出：每个节拍都算，直到降回 0（这笔用量读进来的那个节拍算过一次）
+    store.upsertEvents([{ tool: 'claude', key: 'live', sessionId: 'root', ts: now + 50_000, model: 'm', uncachedInput: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 600, reasoning: 0 }]);
+    read = { filesRead: 1, eventsInserted: 1 };
+    expect(await computes(now + 63_000)).toBe(once);
+    read = { filesRead: 0, eventsInserted: 0 };
+    expect(await computes(now + 66_000)).toBe(once);
+    expect(await computes(now + 110_000)).toBe(once);
+    // 60 秒窗口含起点：110 秒时还算得到这笔，113 秒那次重算后降到 0，之后不再每拍都算
+    expect(await computes(now + 113_000)).toBe(once);
+    expect(await computes(now + 116_000)).toBe(0);
+
+    // 跨天：不等 30 秒
+    const midnight = new Date(now + 116_000);
+    midnight.setHours(24, 0, 0, 0);
+    expect(await computes(+midnight - 1_000)).toBe(once);
+    expect(await computes(+midnight + 1_000)).toBe(once);
+    store.close();
+  });
+
   it('冷文件检查到期就轮询：手动刷新刚把常规轮询推后，也不会拖过 60 秒（第 4 条）', async () => {
     let clock = now;
     const COLD = 45_000;
