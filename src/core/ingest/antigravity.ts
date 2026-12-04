@@ -12,8 +12,11 @@ export const IN_PROGRESS_STATUS: ReadonlySet<number> = new Set([1, 2, 8]);
 
 export interface AntigravityIngestOptions {
   store: UsageStore;
-  /** ~/.gemini/antigravity/conversations */
-  dir: string;
+  /**
+   * 对话库目录：~/.gemini/antigravity/conversations；编辑器经 ACP 调 Antigravity 时另存在 ~/.gemini/antigravity-acp/conversations。
+   * 给多个时都读，不存在的跳过。
+   */
+  dir: string | readonly string[];
   now?: () => number;
   log?: (line: string) => void;
   conversationIdle?: (sessionId: string) => boolean | undefined;
@@ -63,8 +66,12 @@ export async function antigravityFingerprint(path: string) {
   return db ? { db, wal } : null;
 }
 
-/** 每个库的「模型编号 → 名字」表。只读上次之后新增的 gen_metadata 行（大的对话库几十 MB，不每次全读；主控审派活单 05 时加）。 */
-interface ModelNameCache { lastIdx: number; names: Map<number, string> }
+/**
+ * 每个库的「模型编号 → 名字」表。只读上次之后新增的 gen_metadata 行（大的对话库几十 MB，不每次全读；主控审派活单 05 时加）。
+ * byStep：用量里没有模型编号的库（Zed 等编辑器经 ACP 调 Antigravity 时，所有模型都走同一个 BYOM 编号）按步骤序号记名字：
+ * gen_metadata 里 last_step_index 为 L 的那条对应序号 L + 1 的用量行（本机实测桌面版 1886/1886、ACP 版 3315/3317 条的 token 数逐一对得上）。
+ */
+interface ModelNameCache { lastIdx: number; names: Map<number, string>; byStep: Map<number, string> }
 interface CommittedConversation { fingerprint: string; maxIdx?: bigint; modelNames?: ModelNameCache }
 interface ConversationState {
   observedFingerprint: string;
@@ -95,8 +102,9 @@ function readModelNames(db: DatabaseSync, cache: ModelNameCache | undefined): Mo
   const maxRow = db.prepare('SELECT MAX(idx) AS m FROM gen_metadata').get() as { m: number | bigint | null } | undefined;
   const maxIdx = maxRow?.m === null || maxRow?.m === undefined ? -1 : Number(maxRow.m);
   // 库被删了又建（行号变小）就从头建表
-  const base = cache && maxIdx >= cache.lastIdx ? cache : { lastIdx: -1, names: new Map<number, string>() };
+  const base = cache && maxIdx >= cache.lastIdx ? cache : { lastIdx: -1, names: new Map<number, string>(), byStep: new Map<number, string>() };
   const names = new Map(base.names);
+  const byStep = new Map(base.byStep);
   let lastIdx = base.lastIdx;
   for (const { idx, data } of db.prepare('SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx').iterate(base.lastIdx)) {
     const rowIdx = Number(idx);
@@ -105,19 +113,38 @@ function readModelNames(db: DatabaseSync, cache: ModelNameCache | undefined): Mo
     try {
       const generation = readWireFields(data, { bytes: [1] }).bytes.get(1);
       if (!generation) continue;
-      const { bytes } = readWireFields(generation, { bytes: [4, 19] });
+      const { bytes, repeatedBytes } = readWireFields(generation, { bytes: [4, 19], repeatedBytes: [20] });
       const usage = bytes.get(4);
       const modelName = bytes.get(19);
       if (!usage || !modelName || modelName.length > 80) continue;
-      const id = readWireFields(usage, { varints: [1] }).varints.get(1);
-      if (id === undefined) continue;
       const name = utf8.decode(modelName);
-      if (modelNamePattern.test(name)) names.set(id, name);
+      if (!modelNamePattern.test(name)) continue;
+      const id = readWireFields(usage, { varints: [1] }).varints.get(1);
+      if (id !== undefined) {
+        names.set(id, name);
+        continue;
+      }
+      const step = lastStepIndex(repeatedBytes.get(20));
+      if (step !== undefined) byStep.set(step + 1, name);
     } catch {
       // A malformed model row has no mapping. Other rows may still supply one.
     }
   }
-  return { lastIdx, names };
+  return { lastIdx, names, byStep };
+}
+
+/** gen_metadata 第 20 号字段是一串「键 = 值」（都是字符串），取 last_step_index。 */
+function lastStepIndex(entries: readonly Uint8Array[] | undefined): number | undefined {
+  for (const entry of entries ?? []) {
+    const { bytes } = readWireFields(entry, { bytes: [1, 2] });
+    const key = bytes.get(1);
+    const value = bytes.get(2);
+    if (!key || !value || utf8.decode(key) !== 'last_step_index') continue;
+    const text = utf8.decode(value);
+    if (!/^\d{1,15}$/.test(text)) return undefined;
+    return Number(text);
+  }
+  return undefined;
 }
 
 const minStepTs = Date.UTC(2000, 0, 1);
@@ -148,12 +175,12 @@ function readStep(
   metadata: Uint8Array,
   sessionId: string,
   idx: number,
-  modelNames: ReadonlyMap<number, string>,
-  maxTs: number,
+  modelNames: Pick<ModelNameCache, 'names' | 'byStep'>,
+  now: number,
 ): UsageEvent | number | undefined {
   try {
     const { bytes } = readWireFields(metadata, { bytes: [1, 9] });
-    const ts = timestampMs(bytes.get(1), maxTs);
+    const ts = timestampMs(bytes.get(1), now + maxFutureStepMs);
     if (ts === undefined) return;
 
     const usage = bytes.get(9);
@@ -162,13 +189,19 @@ function readStep(
     const uncachedInput = tokens.get(2);
     if (uncachedInput === undefined) return ts;
 
-    const modelId = tokens.get(1) ?? 0;
+    const modelId = tokens.get(1);
+    let model = modelId === undefined ? modelNames.byStep.get(idx) : modelNames.names.get(modelId);
+    if (model === undefined) {
+      // 按步骤序号记名字的库，名字在同一次生成的 gen_metadata 里；那一行可能还没写完，最近的先等一等再读
+      if (modelId === undefined && modelNames.byStep.size > 0 && now - ts < PENDING_WAIT_MS) return ts;
+      model = `gemini-model-${modelId ?? 0}`;
+    }
     return {
       tool: 'antigravity',
       key: `antigravity:${sessionId}:${idx}`,
       sessionId,
       ts,
-      model: modelNames.get(modelId) ?? `gemini-model-${modelId}`,
+      model,
       uncachedInput,
       cacheRead: tokens.get(5) ?? 0,
       output: tokens.get(3) ?? 0,
@@ -208,7 +241,9 @@ function readRecentSteps(db: DatabaseSync) {
   }
 }
 
-function readConversation(db: DatabaseSync, sessionId: string, offset: number, modelNames: ReadonlyMap<number, string>, now: number): ConversationBatch {
+function readConversation(
+  db: DatabaseSync, sessionId: string, offset: number, modelNames: Pick<ModelNameCache, 'names' | 'byStep'>, now: number,
+): ConversationBatch {
   const { recent, hasStepType } = readRecentSteps(db);
   const lastStep = recent[0];
   const maxTs = now + maxFutureStepMs;
@@ -226,7 +261,7 @@ function readConversation(db: DatabaseSync, sessionId: string, offset: number, m
   for (const { idx, metadata } of steps?.iterate(offset - 3) ?? []) {
     const index = typeof idx === 'bigint' ? Number(idx) : NaN;
     if (!Number.isSafeInteger(index) || !(metadata instanceof Uint8Array)) continue;
-    const step = readStep(metadata, sessionId, index, modelNames, maxTs);
+    const step = readStep(metadata, sessionId, index, modelNames, now);
     if (step === undefined) continue;
     if (typeof step === 'number') {
       if (index > offset && latest && latest.ts - step < PENDING_WAIT_MS) nextOffset = index - 1;
@@ -293,19 +328,24 @@ export class AntigravityIngest {
     else if (this.lastPollAt === undefined) catchUp = 'startup';
     else if (now - this.lastPollAt > WAKE_GAP_MS) catchUp = 'wake';
     this.seenOutput = this.seenOutput.filter(({ seenAt }) => seenAt >= now - WAKE_GAP_MS);
-    let directory: string;
-    let entries: Dirent[];
-    try {
-      directory = resolve(this.options.dir);
-      entries = await fs.readdir(directory, { withFileTypes: true });
-    } catch {
-      // 只有成功列目录才推进 lastPollAt。
-      return result;
+    const files: { path: string; sessionId: string }[] = [];
+    let listed = false;
+    for (const dir of typeof this.options.dir === 'string' ? [this.options.dir] : this.options.dir) {
+      let entries: Dirent[];
+      const directory = resolve(dir);
+      try {
+        entries = await fs.readdir(directory, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      listed = true;
+      for (const { name } of entries.filter((entry) => entry.isFile() && entry.name.endsWith('.db'))) {
+        files.push({ path: join(directory, name), sessionId: name.slice(0, -3) });
+      }
     }
+    // 至少列出一个目录才推进 lastPollAt。
+    if (!listed) return result;
     this.lastPollAt = now;
-
-    const files = entries.filter((entry) => entry.isFile() && entry.name.endsWith('.db'))
-      .map(({ name }) => ({ path: join(directory, name), sessionId: name.slice(0, -3) }));
     if (catchUp) {
       this.pendingCatchUp.clear();
       for (const { path } of files) this.pendingCatchUp.set(path, catchUp);
@@ -352,6 +392,11 @@ export class AntigravityIngest {
     };
     this.conversations.set(path, conversation);
     if (previous?.fingerprint === fingerprintJson) return true;
+    // 空文件（刚建还没建表，或编辑器留下的空库）没有可读的，不算出错，也不每次重开；写进东西后指纹会变，再读
+    if (fingerprint.db.size === 0 && !fingerprint.wal?.size) {
+      conversation.committed = { fingerprint: fingerprintJson };
+      return true;
+    }
 
     const db = new DatabaseSync(path, { readOnly: true });
     result.opened++;
@@ -365,7 +410,7 @@ export class AntigravityIngest {
       // 这次新配上的编号（启动后第一次读时是全部）：之前按占位名记的用量要改成真名
       for (const [id, name] of names.names) if (before?.names.get(id) !== name) named.push([id, name]);
       // 还没有游标时从 -1 起：第 0 行也可能是还在生成的行
-      batch = readConversation(db, sessionId, cursor?.offset ?? -1, names.names, now);
+      batch = readConversation(db, sessionId, cursor?.offset ?? -1, names, now);
       db.exec('COMMIT');
     } finally {
       db.close();

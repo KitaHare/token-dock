@@ -7,9 +7,11 @@
   Claude：未缓存输入 = input_tokens，缓存写 = cache_creation 的 5 分钟 / 1 小时（没有细分时全算 5 分钟），缓存读，输出。
   Codex：未缓存输入 = input_tokens − cached_input_tokens，缓存读 = cached_input_tokens，缓存写 = cache_write_input_tokens，输出；
   模型取这一行之前最近的 turn_context.model，没有就是 unknown。
-- Gemini（Antigravity）：~/.gemini/antigravity/conversations/*.db 只读打开，steps 里 step_type = 15 的行：
-  metadata 的 1.1 是秒级时间，9 是用量（9.2 未缓存输入、9.5 缓存读、9.3 输出、9.1 模型编号）；
-  模型名从 gen_metadata.data 的 1.4.1（编号）→ 1.19（名字，要过白名单正则）配，配不上记 gemini-model-<编号>。只解这几个字段号。
+- Gemini（Antigravity）：~/.gemini/antigravity/conversations/*.db 和 ~/.gemini/antigravity-acp/conversations/*.db（编辑器经 ACP 调用）只读打开，
+  steps 里 step_type = 15 的行：metadata 的 1.1 是秒级时间，9 是用量（9.2 未缓存输入、9.5 缓存读、9.3 输出、9.1 模型编号）；
+  模型名从 gen_metadata.data 的 1.4.1（编号）→ 1.19（名字，要过白名单正则）配，配不上记 gemini-model-<编号>。
+  用量没有编号（ACP）时按步骤序号配：1.20 里 last_step_index 为 L 的那条的 1.19 → 序号 L + 1 的用量行，配不上记 gemini-model-0。只解这几个字段号。
+- Zed 自带 Agent：Zed 数据目录下 threads/threads.db 只读打开，每个对话一笔（见 zed_events），读 zstd 压缩的行要 Python 3.14+。
 - 总 token = 未缓存输入 + 缓存写 + 缓存读 + 输出（推理已含在输出里，不另加）。
 - 单价：手填（没有长上下文阶梯）→ 原名 → 按工具加 anthropic/、openai/、gemini/ → 依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试；配不上就没单价。
   缺的单价：缓存读 → 输入；缓存写 → 输入；1 小时缓存写 → 缓存写。输入侧超过 *_above_<N>k_tokens 门槛的那次请求整次用阶梯价。
@@ -39,7 +41,23 @@ num, parse_ts, read_rows, open_log, codex_files, rollout_name = vt.num, vt.parse
 
 HOME = os.path.expanduser('~')
 TOOL_ID = {'claude': 'claude', 'codex': 'codex', 'antigravity': 'gemini'}
-PREFIX = {'claude': 'anthropic/', 'codex': 'openai/', 'antigravity': 'gemini/'}
+
+
+def tool_id(e):
+    """「按工具」按模型厂商分：Claude Code、Codex、Antigravity 按工具本身；Zed 各家模型都有，按模型名归厂商，认不出的算 other。"""
+    if e.tool in TOOL_ID:
+        return TOOL_ID[e.tool]
+    name = e.model.lower()
+    if 'deepseek' in name:
+        return 'deepseek'
+    if re.search(r'claude|anthropic', name):
+        return 'claude'
+    if re.search(r'gemini|gemma|google', name):
+        return 'gemini'
+    if re.search(r'(?:^|[/_.-])(?:gpt|o\d|codex|openai)', name):
+        return 'codex'
+    return 'other'
+PREFIX = {'claude': 'anthropic/', 'codex': 'openai/', 'antigravity': 'gemini/', 'zed': ''}
 SUFFIXES = [r'-tiered-(?:low|medium|high)$', r'-(?:n|low|medium|high|minimal|thinking|preview|latest)$', r'-(?:\d{8}|\d{4}-\d{2}-\d{2})$']
 MODEL_NAME = re.compile(r'[A-Za-z0-9._:/-]{1,80}')
 LAG_MS = 180_000
@@ -191,13 +209,50 @@ def wire(b, varints=(), blobs=()):
     return vs, bs
 
 
-def antigravity_events(folder, cutoff):
+def repeated_blobs(b, field):
+    """取某个长度型字段的全部出现（wire() 同号只留最后一个）。"""
+    out, i = [], 0
+    b = bytes(b)
+    while i < len(b):
+        key, i = varint(b, i)
+        f, wt = key >> 3, key & 7
+        if wt == 0:
+            _, i = varint(b, i)
+        elif wt == 1:
+            i += 8
+        elif wt == 2:
+            n, i = varint(b, i)
+            if f == field:
+                out.append(b[i:i + n])
+            i += n
+        elif wt == 5:
+            i += 4
+        else:
+            raise ValueError('不认识的 wire type')
+        if i > len(b):
+            raise ValueError('越界')
+    return out
+
+
+def last_step_index(gen):
+    """gen_metadata 的 1.20 是一串「键 = 值」字符串对，取 last_step_index。"""
+    for entry in repeated_blobs(gen, 20):
+        kv = wire(entry, blobs=(1, 2))[1]
+        if kv.get(1) == b'last_step_index':
+            text = kv.get(2, b'').decode('ascii')
+            return int(text) if text.isdigit() and len(text) <= 15 else None
+    return None
+
+
+def antigravity_events(folders, cutoff):
+    """folders：桌面版和编辑器经 ACP 调用时的对话库目录（~/.gemini/antigravity-acp/conversations），格式一样。
+    ACP 的用量行没有模型编号（9.1），名字按步骤序号配：gen_metadata 里 1.20 的 last_step_index 为 L 的那条对应序号 L + 1 的用量行。"""
     events = []
-    for path in sorted(glob.glob(os.path.join(folder, '*.db'))):
+    for path in sorted(p for folder in folders for p in glob.glob(os.path.join(folder, '*.db'))):
         con = sqlite3.connect('file:' + urllib.request.pathname2url(path) + '?mode=ro', uri=True)
         try:
             con.execute('PRAGMA busy_timeout = 2000')
-            names = {}
+            names, by_step = {}, {}
             for (data,) in con.execute('SELECT data FROM gen_metadata'):
                 if data is None:
                     continue
@@ -208,11 +263,17 @@ def antigravity_events(folder, cutoff):
                     g = wire(gen, blobs=(4, 19))[1]
                     mid = wire(g[4], varints=(1,))[0].get(1) if 4 in g else None
                     name = g[19].decode('ascii') if 19 in g else None
+                    if 4 not in g or not name or len(g[19]) > 80 or not MODEL_NAME.fullmatch(name):
+                        continue
+                    if mid is not None:
+                        names[mid] = name
+                    else:
+                        step = last_step_index(gen)
+                        if step is not None:
+                            by_step[step + 1] = name
                 except (ValueError, UnicodeDecodeError):
                     continue
-                if mid is not None and name and MODEL_NAME.fullmatch(name):
-                    names[mid] = name
-            for (meta,) in con.execute('SELECT metadata FROM steps WHERE step_type = 15'):
+            for (idx, meta) in con.execute('SELECT idx, metadata FROM steps WHERE step_type = 15'):
                 if meta is None:
                     continue
                 try:
@@ -225,10 +286,84 @@ def antigravity_events(folder, cutoff):
                     continue
                 if sec is None or 2 not in u or sec * 1000 >= cutoff:
                     continue
-                mid = u.get(1, 0)
-                events.append(Ev('antigravity', names.get(mid, f'gemini-model-{mid}'), sec * 1000, u[2], 0, 0, u.get(5, 0), u.get(3, 0)))
+                mid = u.get(1)
+                model = by_step.get(idx, 'gemini-model-0') if mid is None else names.get(mid, f'gemini-model-{mid}')
+                events.append(Ev('antigravity', model, sec * 1000, u[2], 0, 0, u.get(5, 0), u.get(3, 0)))
         finally:
             con.close()
+    return events
+
+
+def zed_threads_file():
+    if sys.platform == 'win32':
+        base = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.join(HOME, 'AppData', 'Local'), 'Zed')
+    elif sys.platform == 'darwin':
+        base = os.path.join(HOME, 'Library', 'Application Support', 'Zed')
+    else:
+        base = os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.join(HOME, '.local', 'share'), 'zed')
+    return os.path.join(base, 'threads', 'threads.db')
+
+
+def zed_ms(text):
+    """Zed 的时间是 RFC 3339，小数秒最多 9 位；按毫秒截断（不四舍五入）。"""
+    m = re.fullmatch(r'(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})', text or '')
+    if not m:
+        return None
+    base = dt.datetime.fromisoformat(m[1] + ('+00:00' if m[3] == 'Z' else m[3]))
+    return int(base.timestamp()) * 1000 + int((m[2] or '0')[:3].ljust(3, '0'))
+
+
+def zed_events(path, cutoff):
+    """Zed 自带 Agent 的对话（threads.db 一行一个对话，data 是 zstd 压缩或不压缩的 JSON）：
+    每个对话一笔，时间 = updated_at；用量 = cumulative_token_usage，没有（旧版本）时取 request_token_usage 各项之和。
+    input_tokens 记未缓存输入、cache_creation_input_tokens 记缓存写、cache_read_input_tokens 记缓存读、output_tokens 记输出。
+    模型 = model.model（提供方是 zed.dev 时）或 提供方/模型。从头导入的 TokenDock 也是每个对话一笔，可以直接比。"""
+    if not os.path.exists(path):
+        return []
+    con = sqlite3.connect('file:' + urllib.request.pathname2url(path) + '?mode=ro', uri=True)
+    events = []
+    try:
+        con.execute('PRAGMA busy_timeout = 2000')
+        for (updated, dtype, data) in con.execute('SELECT updated_at, data_type, data FROM threads'):
+            ts = zed_ms(updated)
+            if ts is None or ts >= cutoff or data is None:
+                continue
+            try:
+                if dtype == 'zstd':
+                    try:
+                        from compression import zstd
+                    except ImportError:
+                        sys.exit(f'读 Zed 的对话库要 Python 3.14 或更新的版本，当前是 {sys.version.split()[0]}')
+                    raw = zstd.decompress(bytes(data))
+                elif dtype == 'json':
+                    raw = bytes(data)
+                else:
+                    continue
+                thread = json.loads(raw.decode('utf-8'))
+            except Exception:  # noqa: BLE001 解不开的行跳过，和 TokenDock 一样
+                continue
+            if not isinstance(thread, dict):
+                continue
+
+            def usage(u):
+                u = u if isinstance(u, dict) else {}
+                pick = lambda k: u[k] if isinstance(u.get(k), int) and not isinstance(u.get(k), bool) and u[k] > 0 else 0
+                return [pick('input_tokens'), pick('cache_creation_input_tokens'), pick('cache_read_input_tokens'), pick('output_tokens')]
+
+            unc, w5, rd, out = usage(thread.get('cumulative_token_usage'))
+            if unc + w5 + rd + out == 0:
+                per = thread.get('request_token_usage')
+                for one in (per.values() if isinstance(per, dict) else []):
+                    a, b, c, d = usage(one)
+                    unc, w5, rd, out = unc + a, w5 + b, rd + c, out + d
+            if unc + w5 + rd + out == 0:
+                continue
+            m = thread.get('model') if isinstance(thread.get('model'), dict) else {}
+            provider, name = str(m.get('provider') or ''), str(m.get('model') or '')
+            model = name if provider in ('', 'zed.dev') else f'{provider}/{name}'
+            events.append(Ev('zed', model if MODEL_NAME.fullmatch(model) else 'zed-unknown', ts, unc, w5, 0, rd, out))
+    finally:
+        con.close()
     return events
 
 
@@ -401,7 +536,7 @@ def overview(events, costs, today):
         'activeDays': len(active), 'peakDay': (peak.isoformat(), days[peak].tokens) if peak else None, 'currentStreakDays': streak,
         'activeMinutes': active_ms // 60_000, 'topModel': top,
         'heatmap': {d.isoformat(): (days.get(d, Tot()).tokens, days.get(d, Tot()).cost) for d in heat},
-        'byTool': group(events, costs, lambda e: TOOL_ID[e.tool]), 'byModel': models,
+        'byTool': group(events, costs, tool_id), 'byModel': models,
     }
 
 
@@ -415,7 +550,7 @@ def trend(events, costs, group_by, chart, rng, today, first_day):
     bucket_of = (lambda d: monday(d)) if weekly else (lambda d: d)
     # 小时槽带上时区偏移：秋季重复的那个小时按实际先后算两个槽（审查第 1 轮第 14 条）
     slot_of = (lambda t: t.date()) if weekly else (lambda t: (t.date(), t.hour, t.utcoffset()))
-    series_of = (lambda e: TOOL_ID[e.tool]) if group_by == 'tool' else (lambda e: e.model)
+    series_of = (tool_id) if group_by == 'tool' else (lambda e: e.model)
     sel = [(e, c) for e, c in zip(events, costs) if start <= local(e.ts).date() <= today]
     evs, cs = [e for e, _ in sel], [c for _, c in sel]
     buckets = group(evs, cs, lambda e: bucket_of(local(e.ts).date()))
@@ -505,11 +640,12 @@ def main():
 
     claude_root = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(HOME, '.claude')
     codex_root = os.environ.get('CODEX_HOME') or os.path.join(HOME, '.codex')
-    events = claude_events(claude_root, hi_cut) + codex_events(codex_root, hi_cut) + antigravity_events(os.path.join(HOME, '.gemini', 'antigravity', 'conversations'), hi_cut)
+    events = claude_events(claude_root, hi_cut) + codex_events(codex_root, hi_cut) + antigravity_events([os.path.join(HOME, '.gemini', d, 'conversations') for d in ('antigravity', 'antigravity-acp')], hi_cut) \
+        + zed_events(zed_threads_file(), hi_cut)
     costs = [prices.cost(e) for e in events]
     lo_sel = [(e, c) for e, c in zip(events, costs) if e.ts < lo_cut]
     lo_ev, lo_cs = [e for e, _ in lo_sel], [c for _, c in lo_sel]
-    print(f'读到 {len(events)} 次用量（Claude {sum(e.tool == "claude" for e in events)}、GPT {sum(e.tool == "codex" for e in events)}、Gemini {sum(e.tool == "antigravity" for e in events)}）')
+    print(f'读到 {len(events)} 次用量（Claude {sum(e.tool == "claude" for e in events)}、GPT {sum(e.tool == "codex" for e in events)}、Gemini {sum(e.tool == "antigravity" for e in events)}、Zed {sum(e.tool == "zed" for e in events)}）')
 
     # 1) 价格页：每个用过的模型的来源、配到的条目、单价、长上下文门槛
     bad = []
@@ -647,11 +783,53 @@ def self_test():
         con.execute('INSERT INTO gen_metadata (data, size) VALUES (?, 0)', (gen,))
         con.commit()
         con.close()
-        evs = antigravity_events(tmp, 10 ** 15)
+        evs = antigravity_events([tmp], 10 ** 15)
     expect('Antigravity：只算带用量的 step 15', len(evs), 1)
     e = evs[0]
     expect('Antigravity：字段（时间、模型、未缓存、缓存读、输出）', (e.ts, e.model, e.unc, e.rd, e.out), (1795600000000, 'gemini-3.8-flash-n', 1000, 4000, 300))
     expect('Antigravity：总 token = 2 + 5 + 3', e.tokens, 5300)
+
+    # ACP：用量没有模型编号，按 last_step_index + 1 配名字；两个目录都读
+    kv = lambda k, v: blob(20, blob(1, k) + blob(2, v))
+    acp_usage = field(2, 10) + field(3, 1)
+    acp_gen = lambda step, name: blob(1, blob(4, field(2, 1)) + blob(19, name) + kv(b'model_enum', b'MODEL_X') + kv(b'last_step_index', step))
+    with tempfile.TemporaryDirectory() as tmp:
+        for sub in ('a', 'b'):
+            os.mkdir(os.path.join(tmp, sub))
+        con = sqlite3.connect(os.path.join(tmp, 'b', 'acp.db'))
+        con.execute('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)')
+        con.execute('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER)')
+        con.executemany('INSERT INTO steps (idx, step_type, metadata) VALUES (?, 15, ?)',
+                        [(i, blob(1, field(1, 1795600000 + i)) + blob(9, acp_usage)) for i in (1, 3, 5)])
+        con.executemany('INSERT INTO gen_metadata (data, size) VALUES (?, 0)', [(acp_gen(b'0', b'gemini-4-neon'),), (acp_gen(b'2', b'gemini-4-carbon'),)])
+        con.commit()
+        con.close()
+        evs = antigravity_events([os.path.join(tmp, 'a'), os.path.join(tmp, 'b'), os.path.join(tmp, 'missing')], 10 ** 15)
+    expect('Antigravity ACP：按步骤序号配模型名', sorted((e.ts, e.model) for e in evs),
+           [(1795600001000, 'gemini-4-neon'), (1795600003000, 'gemini-4-carbon'), (1795600005000, 'gemini-model-0')])
+
+    # Zed：累计用量优先，没有时取各轮之和；时间截到毫秒；模型名带提供方（zed.dev 除外）
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'threads.db')
+        con = sqlite3.connect(path)
+        con.execute('CREATE TABLE threads (id TEXT PRIMARY KEY, summary TEXT, updated_at TEXT, data_type TEXT, data BLOB)')
+        rows = [
+            ('a', '2026-08-16T11:25:39.361290900+00:00', {'model': {'provider': 'deepseek', 'model': 'deepseek-v4-flash'},
+                                                         'cumulative_token_usage': {'input_tokens': 400, 'output_tokens': 20, 'cache_read_input_tokens': 5}}),
+            ('b', '2026-03-18T13:28:26Z', {'model': {'provider': 'zed.dev', 'model': 'claude-sonnet-4-6'}, 'cumulative_token_usage': {},
+                                           'request_token_usage': {'x': {'input_tokens': 100, 'output_tokens': 5, 'cache_creation_input_tokens': 7}, 'y': {'input_tokens': 200}}}),
+            ('c', '2026-03-18T13:28:26Z', {'model': {'provider': 'zed.dev', 'model': 'gpt-5.5'}}),
+        ]
+        con.executemany("INSERT INTO threads VALUES (?, '', ?, 'json', ?)", [(i, t, json.dumps(j).encode()) for i, t, j in rows])
+        con.execute("INSERT INTO threads VALUES ('bad', '', '2026-03-18T13:28:26Z', 'json', X'00')")
+        con.commit()
+        con.close()
+        evs = zed_events(path, 10 ** 15)
+    expect('Zed：每个对话一笔（没用量和解不开的跳过）', sorted((e.ts, e.model, e.unc, e.w5, e.rd, e.out) for e in evs), [
+        (1773840506000, 'claude-sonnet-4-6', 300, 7, 0, 5),
+        (1786879539361, 'deepseek/deepseek-v4-flash', 400, 0, 5, 20),
+    ])
+    expect('Zed：没有对话库', zed_events(os.path.join(tempfile.gettempdir(), 'no-such-zed', 'threads.db'), 10 ** 15), [])
 
     raw = {
         'claude-x': {'input_cost_per_token': 4e-6, 'output_cost_per_token': 2e-5, 'cache_read_input_token_cost': 2e-7, 'cache_creation_input_token_cost': 5e-6, 'cache_creation_input_token_cost_above_1hr': 8e-6},

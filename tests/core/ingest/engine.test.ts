@@ -581,4 +581,77 @@ describe('IngestEngine', () => {
       expect(store.sumByTool(0, now).codex).toMatchObject({ total: 6, events: 1 });
     });
   });
+
+  describe('平时轮询只看可能有新文件的地方', () => {
+    it('新会话、新项目、正在写的会话的新子代理日志、Codex 当天的新会话，下一次轮询就读到', async () => {
+      let clock = now;
+      engine = createEngine(store, () => clock);
+      const agents = join(roots.claudeProjects, 'fake-project', 'first', 'subagents');
+      writeLog(claudeFile('first'), jsonl(claudeReply(ts, 'first', 'msg-first')));
+      writeLog(join(agents, 'agent-a.jsonl'), jsonl(claudeReply(ts + 1, 'first', 'msg-agent-a')));
+      expect((await engine.pollActive()).eventsInserted).toBe(2);
+
+      clock += 3_000;
+      writeLog(join(agents, 'agent-b.jsonl'), jsonl(claudeReply(ts + 2, 'first', 'msg-agent-b')));
+      writeLog(claudeFile('second'), jsonl(claudeReply(ts + 3, 'second', 'msg-second')));
+      writeLog(join(roots.claudeProjects, 'other-project', 'third.jsonl'), jsonl(claudeReply(ts + 4, 'third', 'msg-third')));
+      writeLog(codexFile('new-codex'), jsonl(
+        codexMeta(ts - 500, 'new-codex'),
+        codexRecord(ts + 5, 'new-codex', 'resp-new', { input_tokens: 1, output_tokens: 1 }),
+      ));
+      expect(await engine.pollActive()).toMatchObject({ eventsInserted: 4, badLines: 0 });
+    });
+
+    it('旧日期文件夹里新出现的文件，等冷检查完整列一遍时读到', async () => {
+      let clock = now;
+      engine = createEngine(store, () => clock);
+      await engine.pollActive();
+      writeLog(codexFile('late', oldDate), jsonl(
+        codexMeta(oldTime - 500, 'late'),
+        codexRecord(oldTime, 'late', 'resp-late', { input_tokens: 1, output_tokens: 1 }),
+      ), staleMtime);
+
+      clock += 3_000;
+      expect((await engine.pollActive()).eventsInserted).toBe(0);
+      clock = now + COLD_CHECK_INTERVAL_MS;
+      expect((await engine.pollActive()).eventsInserted).toBe(1);
+    });
+
+    it('一直没有用量的旧文件不再每次都读，接着写了以后冷检查时读到', async () => {
+      let clock = now;
+      engine = createEngine(store, () => clock);
+      const path = claudeFile('no-usage');
+      writeLog(path, jsonl({ type: 'ignored' }), staleMtime);
+      await engine.pollActive();
+      expect(store.getCursor(path)).toMatchObject({ lastEventTs: null });
+
+      appendFileSync(path, jsonl(claudeReply(ts, 'no-usage', 'msg-late')));
+      clock += 3_000;
+      expect((await engine.pollActive()).eventsInserted).toBe(0);
+      clock = now + COLD_CHECK_INTERVAL_MS;
+      expect((await engine.pollActive()).eventsInserted).toBe(1);
+    });
+
+    it('列表里的文件已经被删了，不算读坏', async () => {
+      let clock = now;
+      engine = createEngine(store, () => clock);
+      const path = codexFile('gone', oldDate);
+      writeLog(path, jsonl(
+        codexMeta(ts - 500, 'gone'),
+        codexRecord(ts, 'gone', 'resp-gone', { input_tokens: 1, output_tokens: 1 }),
+      ));
+      await engine.pollActive();
+      rmSync(path);
+      clock += 3_000;
+      expect(await engine.pollActive()).toMatchObject({ badLines: 0 });
+    });
+
+    it('读额度用的 Codex 文件列表带上导入时记下的修改时间，还没列过时是 null', async () => {
+      expect(engine.codexRollouts()).toBeNull();
+      const path = codexFile('quota', oldDate);
+      writeLog(path, jsonl(codexMeta(oldTime - 500, 'quota')), staleMtime);
+      await engine.pollActive();
+      expect(engine.codexRollouts()).toEqual([{ path, dateFolder: oldDate.join('/'), compressed: false, knownMtimeMs: +staleMtime }]);
+    });
+  });
 });

@@ -51,6 +51,10 @@ describe('UsageStore', () => {
         uncachedInput: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0,
         output: 0, reasoning: 0, total: 0, events: 0,
       },
+      zed: {
+        uncachedInput: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0,
+        output: 0, reasoning: 0, total: 0, events: 0,
+      },
     });
     expect(store.outputBetween(100, 101)).toBe(13);
     expect(store.outputBetween(101, 200)).toBe(0);

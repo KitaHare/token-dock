@@ -5,6 +5,7 @@ import { LITELLM_URL, NetError, type GuardedHttp } from '../net/guarded-fetch';
 import type { UsageStore } from '../storage/usage-store';
 import type { PriceRates, PricingLookup, ResolvedPrice, TokenCounts, Tool } from '../types';
 import bundledPrices from './bundled-prices.json';
+import { usageToolId } from '../analytics/vendor';
 import { makeCatalog, makePriceFile, readCachedCatalog, validateDownload } from './catalog';
 
 export { LITELLM_URL };
@@ -20,7 +21,8 @@ export interface PricingServiceDeps {
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const BUNDLED_CATALOG = makeCatalog(Object.entries(bundledPrices.models), null);
-const PREFIXES: Record<Tool, string> = { antigravity: 'gemini/', claude: 'anthropic/', codex: 'openai/' };
+// Zed 的模型名要么是厂商原名（Zed 托管），要么已经带了提供方（deepseek/…），不再加前缀
+const PREFIXES: Record<Tool, string> = { antigravity: 'gemini/', claude: 'anthropic/', codex: 'openai/', zed: '' };
 const SUFFIXES = [
   /-tiered-(?:low|medium|high)$/,
   /-(?:n|low|medium|high|minimal|thinking|preview|latest)$/,
@@ -105,7 +107,7 @@ export class PricingService implements PricingLookup {
       const base = resolved?.price.base;
       const tier = resolved?.price.longContext;
       return {
-        tool: tool === 'antigravity' ? 'gemini' : tool,
+        tool: usageToolId(tool, model),
         model,
         tokens,
         source: resolved?.source ?? 'missing',

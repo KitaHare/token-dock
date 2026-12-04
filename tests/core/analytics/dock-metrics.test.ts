@@ -47,34 +47,34 @@ it('按传入的日月边界汇总 token 和费用，Gemini 只计用量', () =>
       tool === 'codex' ? null : billableTokens(counts) * (tool === 'claude' ? 2 : 3) });
     expect(getDockMetrics(store, time, { pricing, geminiIncluded: true })).toEqual({
       todayTokens: 840,
-      todayByTool: { claude: 60, codex: 180, antigravity: 600 },
-      monthByTool: { claude: 80, codex: 187, antigravity: 630 },
+      todayByTool: { claude: 60, codex: 180, antigravity: 600, zed: 0 },
+      monthByTool: { claude: 80, codex: 187, antigravity: 630, zed: 0 },
       todayCost: { usd: 1920, unpricedModels: ['codex-fixture'] },
-      todayCostByTool: { claude: 120, codex: null, antigravity: 1800 },
-      monthCostByTool: { claude: 160, codex: null, antigravity: 1890 },
-      todayUnpricedByTool: { claude: [], codex: ['codex-fixture'], antigravity: [] },
-      monthUnpricedByTool: { claude: [], codex: ['codex-fixture'], antigravity: [] },
-      activeSessions: { total: 3, byTool: { claude: 1, codex: 2, antigravity: 0 } },
+      todayCostByTool: { claude: 120, codex: null, antigravity: 1800, zed: 0 },
+      monthCostByTool: { claude: 160, codex: null, antigravity: 1890, zed: 0 },
+      todayUnpricedByTool: { claude: [], codex: ['codex-fixture'], antigravity: [], zed: [] },
+      monthUnpricedByTool: { claude: [], codex: ['codex-fixture'], antigravity: [], zed: [] },
+      activeSessions: { total: 3, byTool: { claude: 1, codex: 2, antigravity: 0, zed: 0 } },
       tokensPerSecond: 3, // 150 ÷ 60 = 2.5，四舍五入
     });
     expect(getDockMetrics(store, time, { pricing, geminiIncluded: false })).toEqual({
       todayTokens: 240,
-      todayByTool: { claude: 60, codex: 180, antigravity: 0 },
-      monthByTool: { claude: 80, codex: 187, antigravity: 0 },
+      todayByTool: { claude: 60, codex: 180, antigravity: 0, zed: 0 },
+      monthByTool: { claude: 80, codex: 187, antigravity: 0, zed: 0 },
       todayCost: { usd: 120, unpricedModels: ['codex-fixture'] },
-      todayCostByTool: { claude: 120, codex: null, antigravity: 0 },
-      monthCostByTool: { claude: 160, codex: null, antigravity: 0 },
-      todayUnpricedByTool: { claude: [], codex: ['codex-fixture'], antigravity: [] },
-      monthUnpricedByTool: { claude: [], codex: ['codex-fixture'], antigravity: [] },
-      activeSessions: { total: 3, byTool: { claude: 1, codex: 2, antigravity: 0 } },
+      todayCostByTool: { claude: 120, codex: null, antigravity: 0, zed: 0 },
+      monthCostByTool: { claude: 160, codex: null, antigravity: 0, zed: 0 },
+      todayUnpricedByTool: { claude: [], codex: ['codex-fixture'], antigravity: [], zed: [] },
+      monthUnpricedByTool: { claude: [], codex: ['codex-fixture'], antigravity: [], zed: [] },
+      activeSessions: { total: 3, byTool: { claude: 1, codex: 2, antigravity: 0, zed: 0 } },
       tokensPerSecond: 3, // 150 ÷ 60 = 2.5，四舍五入
     });
     expect(getDockMetrics(store, time, { pricing: null, geminiIncluded: true })).toMatchObject({
       todayTokens: 840, todayCost: { usd: null, unpricedModels: [] },
-      todayCostByTool: { claude: null, codex: null, antigravity: null },
-      monthCostByTool: { claude: null, codex: null, antigravity: null },
-      todayUnpricedByTool: { claude: [], codex: [], antigravity: [] },
-      monthUnpricedByTool: { claude: [], codex: [], antigravity: [] },
+      todayCostByTool: { claude: null, codex: null, antigravity: null, zed: null },
+      monthCostByTool: { claude: null, codex: null, antigravity: null, zed: null },
+      todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [] },
+      monthUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [] },
     });
   } finally {
     store.close();
@@ -102,8 +102,8 @@ it('按工具列出今日和本月有用量的缺价模型，排序并去重', (
       tool === 'claude' || model === 'priced' ? billableTokens(counts) : null });
 
     expect(getDockMetrics(store, time, { pricing, geminiIncluded: true })).toMatchObject({
-      todayUnpricedByTool: { claude: [], codex: ['missing-z'], antigravity: ['missing-gemini'] },
-      monthUnpricedByTool: { claude: [], codex: ['missing-a', 'missing-z'], antigravity: ['missing-gemini'] },
+      todayUnpricedByTool: { claude: [], codex: ['missing-z'], antigravity: ['missing-gemini'], zed: [] },
+      monthUnpricedByTool: { claude: [], codex: ['missing-a', 'missing-z'], antigravity: ['missing-gemini'], zed: [] },
     });
   } finally {
     store.close();
@@ -130,8 +130,8 @@ it('Gemini 会话需要两个开关，速率只受用量开关影响', () => {
     const metrics = (geminiIncluded: boolean, geminiSessions: boolean) => getDockMetrics(store, time, {
       pricing: null, geminiIncluded, geminiSessions, geminiRecentOutput: 6000,
     });
-    const all = { total: 3, byTool: { claude: 1, codex: 1, antigravity: 1 } };
-    const withoutGemini = { total: 2, byTool: { claude: 1, codex: 1, antigravity: 0 } };
+    const all = { total: 3, byTool: { claude: 1, codex: 1, antigravity: 1, zed: 0 } };
+    const withoutGemini = { total: 2, byTool: { claude: 1, codex: 1, antigravity: 0, zed: 0 } };
     expect(metrics(true, true)).toMatchObject({ activeSessions: all, tokensPerSecond: 103 });
     expect(metrics(true, false)).toMatchObject({ activeSessions: withoutGemini, tokensPerSecond: 103 });
     expect(metrics(false, true)).toMatchObject({ activeSessions: withoutGemini, tokensPerSecond: 3 });
@@ -148,8 +148,8 @@ it('今天也是本月第一天时，今日和本月的空费用都是零', () =
     const time = { now: todayStart, todayStart, monthStart: todayStart };
     expect(getDockMetrics(store, time, { pricing: fakePricing(), geminiIncluded: true })).toMatchObject({
       todayTokens: 0, todayCost: { usd: 0, unpricedModels: [] },
-      todayCostByTool: { claude: 0, codex: 0, antigravity: 0 },
-      monthCostByTool: { claude: 0, codex: 0, antigravity: 0 },
+      todayCostByTool: { claude: 0, codex: 0, antigravity: 0, zed: 0 },
+      monthCostByTool: { claude: 0, codex: 0, antigravity: 0, zed: 0 },
     });
   } finally {
     store.close();

@@ -1,7 +1,7 @@
 // Electron 主进程入口：只允许开一个；建窗口、托盘、数据核心进程；转发界面和数据核心之间的消息。
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Menu, Tray, app, ipcMain, session, utilityProcess, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type UtilityProcess } from 'electron';
+import { Menu, Tray, app, ipcMain, powerMonitor, session, utilityProcess, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type UtilityProcess } from 'electron';
 import { IPC, PROVIDER_IDS, type AnchorRect, type ModelPriceRow, type ProviderId, type ResizeEdge, type Settings, type TrendsQuery, type ViewName } from '../shared/contracts';
 import { installClaudeQuotaPlugin, readClaudePluginState } from './claude-plugin';
 import type { CorePaths, CoreQuery, CoreQueryResult, FromCore, ToCore } from './core-host/protocol';
@@ -17,6 +17,16 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 const home = app.getPath('home');
+
+/** Zed 的数据目录：Windows 在 %LOCALAPPDATA%\Zed，macOS 在 ~/Library/Application Support/Zed，Linux 在 $XDG_DATA_HOME/zed。 */
+function zedThreadsFile(): string {
+  const dataDir = process.platform === 'win32'
+    ? join(process.env['LOCALAPPDATA'] || join(home, 'AppData', 'Local'), 'Zed')
+    : process.platform === 'darwin'
+      ? join(home, 'Library', 'Application Support', 'Zed')
+      : join(process.env['XDG_DATA_HOME'] || join(home, '.local', 'share'), 'zed');
+  return join(dataDir, 'threads', 'threads.db');
+}
 // 核对脚本（scripts/verify-glass.mjs）用单独的数据目录，不碰用户自己的设置
 const dataDir = process.env['TOKENDOCK_DATA_DIR'] || join(home, '.token-dock');
 initLog(join(dataDir, 'app.log'));
@@ -31,7 +41,9 @@ const paths: CorePaths = {
   claudeConfigFile: process.env['CLAUDE_CONFIG_DIR'] ? join(process.env['CLAUDE_CONFIG_DIR'], '.claude.json') : join(home, '.claude.json'),
   antigravityHubDir: join(home, '.gemini', 'antigravity', 'daemon'),
   antigravityConversations: join(home, '.gemini', 'antigravity', 'conversations'),
+  antigravityAcpConversations: join(home, '.gemini', 'antigravity-acp', 'conversations'),
   antigravitySummaries: join(home, '.gemini', 'antigravity', 'conversation_summaries.db'),
+  zedThreads: zedThreadsFile(),
   pricingCache: join(dataDir, 'pricing-cache.json'),
   codexSessionIndex: join(codexHome, 'session_index.jsonl'),
 };
@@ -89,6 +101,23 @@ function startCore(): void {
     }
   });
   child.postMessage({ type: 'init', settings: store.get(), paths, deepseekKeyInjected } satisfies ToCore);
+  if (systemSuspended || screenLocked) child.postMessage({ type: 'power', active: false } satisfies ToCore);
+}
+
+// 锁屏、睡眠时让数据核心停下定时器；唤醒时屏幕往往还锁着，两样都恢复了才接着走
+let systemSuspended = false;
+let screenLocked = false;
+function watchPower(): void {
+  const update = (change: () => void) => {
+    const before = !systemSuspended && !screenLocked;
+    change();
+    const active = !systemSuspended && !screenLocked;
+    if (active !== before) toCore({ type: 'power', active });
+  };
+  powerMonitor.on('suspend', () => update(() => { systemSuspended = true; }));
+  powerMonitor.on('resume', () => update(() => { systemSuspended = false; }));
+  powerMonitor.on('lock-screen', () => update(() => { screenLocked = true; }));
+  powerMonitor.on('unlock-screen', () => update(() => { screenLocked = false; }));
 }
 
 function refreshNow(): Promise<{ ok: boolean }> {
@@ -348,6 +377,7 @@ app.whenReady().then(() => {
     callback({ cancel: !isRendererRequestAllowed(details.url, devRendererUrl) });
   });
   wm.create();
+  watchPower();
   startCore();
   tray = new Tray(trayIcon());
   tray.setToolTip('TokenDock');
