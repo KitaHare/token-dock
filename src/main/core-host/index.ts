@@ -74,7 +74,8 @@ port.on('message', (e: { data: ToCore }) => {
           overview: () => getOverview({ store: s, pricing, now: Date.now, gemini }),
           trends: (query) => getTrends({ store: s, pricing, now: Date.now, gemini }, query),
           usedModels: () => usedModels(s),
-          sessions: (tool, now) => getActiveSessions(s, pricing, tool, now),
+          // Gemini 每个会话的速率和小条的 tok/s 一样，按导入时看到的输出摊算
+          sessions: (tool, now) => getActiveSessions(s, pricing, tool, now, tool === 'antigravity' ? antigravity.recentOutputBySession(now) : undefined),
         },
         antigravity,
         antigravitySummaries: summaries,

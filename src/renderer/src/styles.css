@@ -55,8 +55,8 @@ button { font: inherit; color: inherit; }
 .glass .ring-box svg, .glass .logo, .glass .icon { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.7)); }
 .glass .low { font-weight: 600; }
 /* 玻璃上的悬停、选中用深色 + 淡白边（白底上也看得见）；键盘焦点用白 + 黑双色环 */
-.glass .provider:hover, .glass .provider.active, .glass .icon-btn:hover { background: rgba(0, 0, 0, 0.24); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22); }
-.glass .provider:focus-visible, .glass .icon-btn:focus-visible { outline: 2px solid #fff; outline-offset: -2px; box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.65); background: rgba(0, 0, 0, 0.24); }
+.glass .provider:hover, .glass .provider.active, .glass .stat-group:hover, .glass .stat-group.active, .glass .icon-btn:hover { background: rgba(0, 0, 0, 0.24); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22); }
+.glass .provider:focus-visible, .glass .stat-group:focus-visible, .glass .icon-btn:focus-visible { outline: 2px solid #fff; outline-offset: -2px; box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.65); background: rgba(0, 0, 0, 0.24); }
 
 /* ---------- 小条 ---------- */
 /* 停靠栏：直角，只在朝屏幕里的一侧画 1 像素线 */
@@ -82,6 +82,13 @@ button { font: inherit; color: inherit; }
 .stat .progress i { display: block; height: 100%; background: var(--text-2); }
 .orient-top .stat { display: flex; align-items: baseline; gap: 6px; }
 .orient-top .stat .progress { align-self: center; margin: 0 0 0 4px; width: 36px; }
+/* 会话数和 tok/s 合成的按钮：悬停弹出运行中的会话 */
+.stat-group {
+  background: none; border: 0; margin: 0; padding: 4px; color: inherit; font: inherit; cursor: default;
+  display: flex; align-items: center; border-radius: 4px;
+}
+.orient-right .stat-group { flex-direction: column; gap: 10px; width: 80px; padding: 6px 4px; }
+.orient-top .stat-group { flex-direction: row; gap: 14px; padding: 4px 8px; }
 .dock-inner .tools { display: flex; gap: 2px; }
 .orient-right .dock-inner .tools { flex-direction: column; }
 
@@ -238,6 +245,13 @@ select option { background: var(--surface); }
 .card .srow2 .r2 { font-size: var(--fs-s); color: var(--text-2); margin-top: 1px; }
 .card .srow2 .r2 .m { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card .srow2 .r2 .ctx { flex: none; }
+.card .sess.running { margin-top: 10px; }
+.card .sess.running .r1 { justify-content: flex-start; align-items: center; gap: 6px; }
+.card .sess.running .r1 .logo { width: 14px; height: 14px; }
+.card .sess.running .r1 .t { flex: 1; min-width: 0; }
+.card .sess.running .r2 { padding-left: 20px; }
+.card .srow2 .tok.idle { color: var(--text-3); }
+.card-inner .foot { margin-top: 8px; font-size: var(--fs-s); color: var(--text-3); }
 .card .sess .more { font-size: var(--fs-s); color: var(--text-3); padding-top: 4px; }
 
 /* 设置：常规 / 模型价格 两页（R-010、R-011；设计稿 draft-8） */

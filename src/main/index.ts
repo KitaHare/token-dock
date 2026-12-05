@@ -2,7 +2,7 @@
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Menu, Tray, app, ipcMain, powerMonitor, session, utilityProcess, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type UtilityProcess } from 'electron';
-import { IPC, PROVIDER_IDS, type AnchorRect, type ModelPriceRow, type ProviderId, type ResizeEdge, type Settings, type TrendsQuery, type ViewName } from '../shared/contracts';
+import { HOVER_IDS, IPC, type AnchorRect, type HoverId, type ModelPriceRow, type ResizeEdge, type Settings, type TrendsQuery, type ViewName } from '../shared/contracts';
 import { installClaudeQuotaPlugin, readClaudePluginState } from './claude-plugin';
 import type { CorePaths, CoreQuery, CoreQueryResult, FromCore, ToCore } from './core-host/protocol';
 import { initLog, log } from './log';
@@ -254,7 +254,7 @@ if (process.env['TOKENDOCK_TEST_HOOK'] === '1') {
 
 // ---------- 界面消息（先核对来源和参数） ----------
 
-const isProvider = (v: unknown): v is ProviderId => typeof v === 'string' && (PROVIDER_IDS as readonly string[]).includes(v);
+const isHoverId = (v: unknown): v is HoverId => typeof v === 'string' && (HOVER_IDS as readonly string[]).includes(v);
 const oneOf = <T extends string>(v: unknown, list: readonly T[]): v is T => typeof v === 'string' && (list as readonly string[]).includes(v);
 const EDGES: readonly ResizeEdge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 /** 趋势查询：分组、图表、范围只认列出来的值；include 最多 50 项、每项不超过 80 个字。 */
@@ -353,9 +353,9 @@ handle(IPC.setPriceOverride, (_e, model, per1M) => {
   return queryCore({ kind: 'setOverride', model, per1M: clean });
 });
 on(IPC.closeSettings, () => wm.closeSettings());
-on(IPC.hoverEnter, (_e, id, rect) => isProvider(id) && isRect(rect) && wm.hoverEnter(id, rect));
+on(IPC.hoverEnter, (_e, id, rect) => isHoverId(id) && isRect(rect) && wm.hoverEnter(id, rect));
 on(IPC.hoverLeave, () => wm.hoverLeave());
-on(IPC.togglePin, (_e, id, rect) => isProvider(id) && isRect(rect) && wm.togglePin(id, rect));
+on(IPC.togglePin, (_e, id, rect) => isHoverId(id) && isRect(rect) && wm.togglePin(id, rect));
 on(IPC.unpin, () => wm.unpin());
 on(IPC.cardPointer, (_e, inside) => wm.cardPointer(inside === true));
 on(IPC.keyboardFocus, (_e, focused) => wm.reportKeyboardFocus(focused === true));

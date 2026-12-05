@@ -43,7 +43,7 @@ interface ConversationBatch {
   latest: UsageEvent | undefined;
 }
 
-interface SeenOutput { ts: number; seenAt: number; output: number }
+interface SeenOutput { sessionId: string; ts: number; seenAt: number; output: number }
 
 const modelNamePattern = /^[a-zA-Z0-9._:/-]{1,80}$/;
 const utf8 = new TextDecoder('utf-8', { ignoreBOM: true });
@@ -308,15 +308,22 @@ export class AntigravityIngest {
   }
 
   recentOutput(now: number, windowMs = 60_000): number {
-    const since = now - windowMs;
     let total = 0;
-    for (const { ts, seenAt, output } of this.seenOutput) {
+    for (const output of this.recentOutputBySession(now, windowMs).values()) total += output;
+    return total;
+  }
+
+  /** 和 recentOutput 一样算，按对话分开（小条「会话」悬停卡上每个会话的速率）。 */
+  recentOutputBySession(now: number, windowMs = 60_000): Map<string, number> {
+    const since = now - windowMs;
+    const bySession = new Map<string, number>();
+    for (const { sessionId, ts, seenAt, output } of this.seenOutput) {
       if (seenAt > now || seenAt <= since) continue;
       const duration = seenAt - ts;
       const overlap = seenAt - Math.max(since, ts);
-      total += duration <= 0 ? output : output * overlap / duration;
+      bySession.set(sessionId, (bySession.get(sessionId) ?? 0) + (duration <= 0 ? output : output * overlap / duration));
     }
-    return total;
+    return bySession;
   }
 
   private async scan(wokeSinceAttempt: boolean): Promise<AntigravityPollResult> {
@@ -426,7 +433,7 @@ export class AntigravityIngest {
     const { inserted, movedToNow } = store.transaction(() => {
       for (const [id, name] of named) store.renameSessionModel('antigravity', sessionId, `gemini-model-${id}`, name);
       const inserted = store.upsertEvents(batch.events, live ? ({ ts, output }) => {
-        if (ts >= now - SEEN_MAX_AGE_MS && ts <= now + 60_000) seen.push({ ts, seenAt: now, output });
+        if (ts >= now - SEEN_MAX_AGE_MS && ts <= now + 60_000) seen.push({ sessionId, ts, seenAt: now, output });
       } : undefined);
 
       let movedToNow = false;

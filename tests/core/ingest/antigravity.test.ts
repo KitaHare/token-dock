@@ -525,6 +525,7 @@ describe('AntigravityIngest', () => {
     insertStep(db, 2, stepMetadata(606, { 2: 1, 3: 200 }));
     expect(await ingest.poll()).toMatchObject({ inserted: 1, skipped: 0 });
     expect(ingest.recentOutput(clock)).toBe(800);
+    expect(Object.fromEntries(ingest.recentOutputBySession(clock))).toEqual({ 'new-after-wake': 600, 'wake-retry': 200 });
     expect(store.sessionLastTs('antigravity', 'wake-retry')).toBe(clock);
   });
 

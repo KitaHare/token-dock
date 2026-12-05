@@ -36,7 +36,7 @@ const metrics: DockMetrics = {
 };
 const session = (over: Partial<ActiveSession> = {}): ActiveSession => ({
   sessionId: 's1', title: 'TokenDock 第二期方案', startedAt: new Date(now - H).toISOString(), modelsCount: 2, primaryModel: 'claude-opus-5-5',
-  subagents: 3, lastActiveAt: new Date(now - 10_000).toISOString(), isRunning: true, totalTokens: 48_200_000, contextPercent: 38, ...over,
+  subagents: 3, lastActiveAt: new Date(now - 10_000).toISOString(), isRunning: true, totalTokens: 48_200_000, contextPercent: 38, tokensPerSecond: 0, ...over,
 });
 const card = (snap: ReturnType<typeof buildSnapshot>, id: string) => snap.providers.find((p) => p.id === id) as ProviderCard;
 
@@ -59,6 +59,27 @@ describe('快照（第二期）', () => {
     const text = srText(card(snap, 'codex'), now, 60);
     expect(text).toContain('今日 144.5M token（约 $67.38）');
     expect(text).toContain('reset 2（分别还有 5天0小时、16天0小时 过期）');
+  });
+
+  it('小条「会话」悬停卡：各家会话合在一起、输出快的在前；各家自己的卡只列前 5 个', () => {
+    const at = (ms: number) => new Date(now - ms).toISOString();
+    const claude = Array.from({ length: 7 }, (_, i) => session({ sessionId: `c${i}`, lastActiveAt: at(1_000 * (i + 1)), tokensPerSecond: i === 3 ? 40 : 0 }));
+    const snap = buildSnapshot({
+      now, settings: DEFAULT_SETTINGS, states, metrics: { ...metrics, activeSessions: { total: 9, byTool: { claude: 7, codex: 1, antigravity: 1, zed: 0 } } },
+      backfillPercent: null, geminiIncluded: true, geminiSessionsIncluded: true,
+      sessions: {
+        claude: { total: 7, list: claude },
+        codex: { total: 1, list: [session({ sessionId: 'x', lastActiveAt: at(500), tokensPerSecond: 12 })] },
+        antigravity: { total: 1, list: [session({ sessionId: 'g', lastActiveAt: at(100), tokensPerSecond: 0 })] },
+      },
+    });
+    expect(snap.running?.total).toBe(9);
+    expect(snap.running?.list.map((s) => `${s.provider}:${s.sessionId}`)).toEqual([
+      'claude:c3', 'codex:x', 'gemini:g', 'claude:c0', 'claude:c1', 'claude:c2', 'claude:c4', 'claude:c5', 'claude:c6',
+    ]);
+    expect(card(snap, 'claude').sessions.map((s) => s.sessionId)).toEqual(['c0', 'c1', 'c2', 'c3', 'c4']);
+    expect(card(snap, 'claude').activeSessions).toBe(7);
+    expect(buildSnapshot({ now, settings: DEFAULT_SETTINGS, states, metrics: null, backfillPercent: null }).running).toBeNull();
   });
 
   it('Gemini 退路（Q-001）：Gemini 卡不显示 token，小条标明没算 Gemini', () => {
