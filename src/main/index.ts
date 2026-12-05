@@ -228,7 +228,11 @@ if (process.env['TOKENDOCK_TEST_HOOK'] === '1') {
   function applyLatestSnapshot(): void {
     if (fixedSnapshot || !latestSnapshot) return;
     wm.applySnapshot(sessionFilter
-      ? { ...latestSnapshot, providers: latestSnapshot.providers.map((provider) => ({ ...provider, sessions: [] })) }
+      ? {
+        ...latestSnapshot,
+        providers: latestSnapshot.providers.map((provider) => ({ ...provider, sessions: [] })),
+        running: latestSnapshot.running ? { ...latestSnapshot.running, list: [] } : null,
+      }
       : latestSnapshot);
   }
 

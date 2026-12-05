@@ -4,7 +4,7 @@ import type { ProviderState } from '../../src/core/providers/quota-service';
 import { CoreHost, type HostDeps } from '../../src/main/core-host/host';
 import { UsageStore } from '../../src/core/storage/usage-store';
 import { buildSnapshot, quotaWindow, STALE_MS } from '../../src/main/core-host/snapshot';
-import { DEFAULT_SETTINGS, type ProviderCard } from '../../src/shared/contracts';
+import { DEFAULT_SETTINGS, type ActiveSession, type ProviderCard } from '../../src/shared/contracts';
 import { deepseekDockLabel, resetLine, srText } from '../../src/renderer/src/text';
 
 const now = Date.parse('2026-11-25T10:00:00Z');
@@ -52,6 +52,59 @@ describe('小条数据拼装', () => {
     expect(card(snap, 'deepseek').balance).toEqual({ amount: 42.5, currency: 'CNY', isLow: false, granted: 0, toppedUp: 42.5 });
     expect(snap.todayTokens).toBe(185_700_000);
     expect(snap.runningSessions).toBe(3);
+  });
+
+  it('会话悬停卡按速率和最后活动保留前 8 条，并保留运行总数', () => {
+    function session(sessionId: string, tokensPerSecond: number, secondsAgo: number): ActiveSession {
+      return {
+        sessionId, title: null, startedAt: new Date(now - 60_000).toISOString(), modelsCount: 1,
+        primaryModel: 'synthetic-model', subagents: 0, lastActiveAt: new Date(now - secondsAgo * 1_000).toISOString(),
+        isRunning: true, totalTokens: 2_000, contextPercent: null, tokensPerSecond,
+      };
+    }
+
+    const sessions = {
+      claude: { total: 6, list: [
+        session('claude-1', 0, 1), session('claude-2', 20, 4), session('claude-3', 10, 5),
+        session('claude-4', 5, 6), session('claude-5', 5, 20), session('claude-6', 15, 30),
+      ] },
+      codex: { total: 3, list: [session('codex-1', 25, 2), session('codex-2', 5, 7), session('codex-3', 0, 21)] },
+      antigravity: { total: 3, list: [session('gemini-1', 30, 3), session('gemini-2', 10, 8), session('gemini-3', 5, 10)] },
+    };
+    const snap = buildSnapshot({
+      now, settings: DEFAULT_SETTINGS, states: states(), backfillPercent: null, geminiSessionsIncluded: true, sessions,
+      metrics: {
+        ...metrics,
+        activeSessions: { total: 12, byTool: { claude: 6, codex: 3, antigravity: 3, zed: 0 } },
+      },
+    });
+
+    expect(card(snap, 'claude').sessions).toEqual(sessions.claude.list.slice(0, 5));
+    expect(card(snap, 'codex').sessions).toEqual(sessions.codex.list);
+    expect(card(snap, 'gemini').sessions).toEqual(sessions.antigravity.list);
+    expect(snap.running?.total).toBe(12);
+    expect(snap.running?.list.map(({ sessionId }) => sessionId)).toEqual([
+      'gemini-1', 'codex-1', 'claude-2', 'claude-6', 'claude-3', 'gemini-2', 'claude-4', 'codex-2',
+    ]);
+  });
+
+  it('E-1 正好 8 个会话全列出；9 个只列前 8 个、总数 9', () => {
+    function running(count: number) {
+      const list = Array.from({ length: count }, (_, i): ActiveSession => ({
+        sessionId: `s${i}`, title: null, startedAt: new Date(now - 60_000).toISOString(), modelsCount: 1,
+        primaryModel: 'synthetic-model', subagents: 0, lastActiveAt: new Date(now - (i + 1) * 1_000).toISOString(),
+        isRunning: true, totalTokens: 1, contextPercent: null, tokensPerSecond: 0,
+      }));
+      return buildSnapshot({
+        now, settings: DEFAULT_SETTINGS, states: states(), backfillPercent: null, geminiSessionsIncluded: true,
+        sessions: { claude: { total: count, list } },
+        metrics: { ...metrics, activeSessions: { total: count, byTool: { claude: count, codex: 0, antigravity: 0, zed: 0 } } },
+      }).running;
+    }
+    expect(running(8)).toMatchObject({ total: 8 });
+    expect(running(8)?.list.map(({ sessionId }) => sessionId)).toEqual(['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7']);
+    expect(running(9)).toMatchObject({ total: 9 });
+    expect(running(9)?.list.map(({ sessionId }) => sessionId)).toEqual(['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7']);
   });
 
   it('刚启动：没读过、也没存过的是 loading；近两天日志没读完时今日为 null', () => {

@@ -65,10 +65,12 @@ export function useReportSize<T extends HTMLElement>(key: string, deps: unknown[
     const el = ref.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
-    const sig = `${key}:${r.width}x${r.height}`;
+    // 窗口比内容矮时（主进程按工作区限高），元素被 max-height 截住、里面滚动；报的是内容本来要多高，不是截住后的高度。
+    const height = el.scrollHeight > el.clientHeight ? r.height + (el.scrollHeight - el.clientHeight) : r.height;
+    const sig = `${key}:${r.width}x${height}`;
     if (!force && sig === last.current) return;
     last.current = sig;
-    api.reportContentSize({ width: r.width, height: r.height, key });
+    api.reportContentSize({ width: r.width, height, key });
   };
   useLayoutEffect(() => report(true), [key, ...deps]);
   useEffect(() => {

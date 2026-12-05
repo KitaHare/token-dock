@@ -1,5 +1,6 @@
 // 悬停卡（R-003）：单独的不抢焦点的窗口，显示某一家的详情。
 // 第二期：今日 / 本月下面加费用（比 token 小、灰色，DESIGN.md 第 2 节）、reset（R-021）、运行中的会话（R-012）。
+import { useLayoutEffect } from 'react';
 import { CircleAlert, X } from 'lucide-react';
 import type { ActiveSession, DockSnapshot, HoverState, ProviderCard, ResetCredits, Settings } from '@shared/contracts';
 import { formatMoney, formatPercent, formatRemaining, formatTokens, formatUsd } from '@shared/format';
@@ -171,6 +172,10 @@ export function Card({ snapshot, settings, hover }: { snapshot: DockSnapshot | n
   const card = hover && hover.id !== 'sessions' ? snapshot?.providers.find((p) => p.id === hover.id) ?? null : null;
   const running = hover?.id === 'sessions' ? snapshot?.running ?? null : null;
   const ref = useReportSize<HTMLDivElement>(hover?.id ?? '', [card, running, hover?.pinned, settings.deepseekIntervalMinutes, now]);
+  // 换了一张卡就回到顶上（矮屏幕上卡片里面滚动时，别让新卡停在上一张卡滚到的位置）
+  useLayoutEffect(() => {
+    if (ref.current) ref.current.scrollTop = 0;
+  }, [hover?.id, ref]);
   return (
     <div className="card glass" onMouseEnter={() => api.cardPointer(true)} onMouseLeave={() => api.cardPointer(false)}>
       <div className="card-inner" ref={ref}>

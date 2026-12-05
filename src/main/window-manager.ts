@@ -297,7 +297,11 @@ export class WindowManager {
   getInitialSnapshot(sender: WebContents): DockSnapshot | null {
     const snapshot = this.snapshot;
     if (!snapshot || isWindowSender(this.dock, sender) || isWindowSender(this.card, sender)) return snapshot;
-    return { ...snapshot, providers: snapshot.providers.map((provider) => ({ ...provider, sessions: [] })) };
+    return {
+      ...snapshot,
+      providers: snapshot.providers.map((provider) => ({ ...provider, sessions: [] })),
+      running: snapshot.running ? { ...snapshot.running, list: [] } : null,
+    };
   }
 
   previewSettings(patch: Partial<Settings>): void {

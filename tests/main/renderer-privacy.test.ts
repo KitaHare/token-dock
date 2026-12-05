@@ -178,7 +178,19 @@ function snapshotWithSessions(plan: string | null, remainingPercent: number): Do
     subagents: 0, lastActiveAt: timestamp, isRunning: true, totalTokens: 10, contextPercent: null, tokensPerSecond: 0,
   };
   const snapshot = buildSnapshot({
-    now, settings: DEFAULT_SETTINGS, states: [], metrics: null, backfillPercent: null, geminiSessionsIncluded: true,
+    now, settings: DEFAULT_SETTINGS, states: [], backfillPercent: null, geminiSessionsIncluded: true,
+    metrics: {
+      todayTokens: 30,
+      todayByTool: { claude: 10, codex: 10, antigravity: 10, zed: 0 },
+      monthByTool: { claude: 10, codex: 10, antigravity: 10, zed: 0 },
+      todayCost: { usd: null, unpricedModels: [], unknownTokens: 0 },
+      todayCostByTool: { claude: null, codex: null, antigravity: null, zed: null },
+      monthCostByTool: { claude: null, codex: null, antigravity: null, zed: null },
+      todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [] },
+      monthUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [] },
+      activeSessions: { total: 4, byTool: { claude: 2, codex: 1, antigravity: 1, zed: 0 } },
+      tokensPerSecond: 0,
+    },
     sessions: {
       claude: { total: 2, list: [session] },
       codex: { total: 1, list: [session] },
@@ -195,10 +207,17 @@ function snapshotWithSessions(plan: string | null, remainingPercent: number): Do
   };
 }
 
-function expectFilteredSnapshot(dock: TestWindow, snapshot: DockSnapshot): void {
-  const filtered = { ...snapshot, providers: snapshot.providers.map((provider) => ({ ...provider, sessions: [] })) };
-  expect(getInitial(dock).snapshot).toEqual(filtered);
-  expect(dock.webContents.send).toHaveBeenCalledWith(IPC.snapshot, filtered);
+function expectFilteredSnapshot(snapshot: DockSnapshot): void {
+  const filtered = {
+    ...snapshot,
+    providers: snapshot.providers.map((provider) => ({ ...provider, sessions: [] })),
+    running: snapshot.running ? { ...snapshot.running, list: [] } : null,
+  };
+  for (const view of ['dock', 'card'] as const) {
+    const win = windowFor(view);
+    expect(getInitial(win).snapshot, view).toEqual(filtered);
+    expect(win.webContents.send, view).toHaveBeenCalledWith(IPC.snapshot, filtered);
+  }
 }
 
 it('测试接口即时过滤会话，新的套餐、额度和费用仍更新，关闭时恢复会话', async () => {
@@ -208,20 +227,37 @@ it('测试接口即时过滤会话，新的套餐、额度和费用仍更新，�
   core.emit('message', { type: 'snapshot', snapshot: current });
   expect(getInitial(dock).snapshot).toEqual(current);
 
+  const sent = (win: TestWindow) => win.webContents.send.mock.calls
+    .filter(([channel]) => channel === IPC.snapshot).map(([, snap]) => snap as DockSnapshot);
+  const before = { dock: sent(dock).length, card: sent(windowFor('card')).length };
   hook.setSessionFilter(true);
-  expectFilteredSnapshot(dock, current);
+  expectFilteredSnapshot(current);
 
   const first = snapshotWithSessions(null, 77);
   core.emit('message', { type: 'snapshot', snapshot: first });
-  expectFilteredSnapshot(dock, first);
+  expectFilteredSnapshot(first);
   const latest = snapshotWithSessions('Pro', 66);
+  // 预期值另存一份：主进程要是原地清空了快照里的列表，同一个对象当预期就看不出来
+  const latestCopy = structuredClone(latest);
   core.emit('message', { type: 'snapshot', snapshot: latest });
-  expectFilteredSnapshot(dock, latest);
+  expectFilteredSnapshot(latestCopy);
+  // 过滤开着的这段时间，推给小条和悬停卡的每一份快照都不能带会话明细（不只是最后一份）
+  for (const view of ['dock', 'card'] as const) {
+    const pushed = sent(windowFor(view)).slice(before[view]);
+    expect(pushed.length, view).toBeGreaterThanOrEqual(3);
+    for (const snap of pushed) {
+      expect(snap.running?.list ?? [], view).toEqual([]);
+      expect(snap.providers.every((provider) => provider.sessions.length === 0), view).toBe(true);
+    }
+  }
 
   hook.setSessionFilter(false);
-  expect(getInitial(dock).snapshot).toEqual(latest);
-  expect(getInitial(dock).snapshot?.providers.find((provider) => provider.id === 'gemini')?.sessions[0]?.title).toBe('合成会话标题');
-  expect(dock.webContents.send).toHaveBeenCalledWith(IPC.snapshot, latest);
+  for (const view of ['dock', 'card'] as const) {
+    const win = windowFor(view);
+    expect(getInitial(win).snapshot, view).toEqual(latestCopy);
+    expect(getInitial(win).snapshot?.running?.list.map(({ title }) => title), view).toEqual(['合成会话标题', '合成会话标题', '合成会话标题']);
+    expect(win.webContents.send, view).toHaveBeenCalledWith(IPC.snapshot, latestCopy);
+  }
 });
 
 it('固定快照优先，取消固定后会话过滤继续作用于核心快照', async () => {
@@ -235,10 +271,10 @@ it('固定快照优先，取消固定后会话过滤继续作用于核心快照'
   expect(getInitial(dock).snapshot).toEqual(fixed);
 
   hook.setFixedSnapshot(null);
-  expectFilteredSnapshot(dock, latest);
+  expectFilteredSnapshot(latest);
   const next = snapshotWithSessions('Ultra', 55);
   core.emit('message', { type: 'snapshot', snapshot: next });
-  expectFilteredSnapshot(dock, next);
+  expectFilteredSnapshot(next);
 });
 
 const devUrl = 'http://127.0.0.1:5173/';
@@ -367,29 +403,61 @@ it('getInitial 只给小条和悬停卡会话明细，其余三个窗口仍能�
   setLayer(dock, 'autohide');
   openFrom(dock, IPC.openSettings);
   openFrom(dock, IPC.openDashboard);
-  const now = Date.UTC(2026, 10, 27);
-  const timestamp = new Date(now).toISOString();
-  const session: ActiveSession = {
-    sessionId: 'synthetic-id', title: '合成标题', startedAt: timestamp, modelsCount: 1, primaryModel: 'synthetic-model',
-    subagents: 0, lastActiveAt: timestamp, isRunning: true, totalTokens: 10, contextPercent: null, tokensPerSecond: 0,
-  };
-  const snapshot = buildSnapshot({
-    now, settings: DEFAULT_SETTINGS, states: [], metrics: null, backfillPercent: null,
-    sessions: { claude: { total: 2, list: [session] }, codex: { total: 1, list: [session] } },
-  });
+  const snapshot = snapshotWithSessions(null, 88);
+  expect(snapshot.running?.list).toHaveLength(3);
+  const copy = structuredClone(snapshot);
   core.emit('message', { type: 'snapshot', snapshot });
   for (const view of ['settings', 'dashboard', 'edge'] as const) {
     const win = windowFor(view);
     const initial = getInitial(win).snapshot;
+    expect.soft(initial?.running, view).toEqual({ total: 4, list: [] });
     expect(initial?.providers.map(({ sessions }) => sessions), view).toEqual(snapshot.providers.map(() => []));
     expect(initial?.providers.map(({ activeSessions }) => activeSessions), view)
       .toEqual(snapshot.providers.map(({ activeSessions }) => activeSessions));
     expect(win.webContents.send).not.toHaveBeenCalledWith(IPC.snapshot, expect.anything());
   }
+  // 先给过其余三个窗口，再看小条和悬停卡：列表和标题都还在（和事先另存的一份比）
   for (const view of ['dock', 'card'] as const) {
     const win = windowFor(view);
-    expect(getInitial(win).snapshot).toEqual(snapshot);
-    expect(win.webContents.send).toHaveBeenCalledWith(IPC.snapshot, snapshot);
+    expect(getInitial(win).snapshot).toEqual(copy);
+    expect(getInitial(win).snapshot?.running?.list).toHaveLength(3);
+    expect(win.webContents.send).toHaveBeenCalledWith(IPC.snapshot, copy);
+  }
+});
+
+it('E-4 running 为 null 时：其余窗口拿到 null，打开会话过滤后小条和悬停卡也是 null', async () => {
+  const hook = await startTestHook();
+  const dock = windowFor('dock');
+  openFrom(dock, IPC.openSettings);
+  openFrom(dock, IPC.openDashboard);
+  const empty = buildSnapshot({ now: Date.UTC(2026, 11, 5), settings: DEFAULT_SETTINGS, states: [], metrics: null, backfillPercent: null });
+  expect(empty.running).toBeNull();
+  core.emit('message', { type: 'snapshot', snapshot: empty });
+  for (const view of ['settings', 'dashboard'] as const) expect(getInitial(windowFor(view)).snapshot?.running, view).toBeNull();
+  hook.setSessionFilter(true);
+  expectFilteredSnapshot(empty);
+  for (const view of ['dock', 'card'] as const) expect(getInitial(windowFor(view)).snapshot?.running, view).toBeNull();
+});
+
+it('E-5 会话过滤打开再关上：小条和悬停卡恢复完整列表，设置和仪表盘仍只拿个数', async () => {
+  const hook = await startTestHook();
+  const dock = windowFor('dock');
+  openFrom(dock, IPC.openSettings);
+  openFrom(dock, IPC.openDashboard);
+  const snapshot = snapshotWithSessions(null, 88);
+  const copy = structuredClone(snapshot);
+  core.emit('message', { type: 'snapshot', snapshot });
+  hook.setSessionFilter(true);
+  for (const view of ['dock', 'card', 'settings', 'dashboard'] as const) {
+    expect(getInitial(windowFor(view)).snapshot?.running, view).toEqual({ total: 4, list: [] });
+  }
+  hook.setSessionFilter(false);
+  for (const view of ['dock', 'card'] as const) {
+    expect(getInitial(windowFor(view)).snapshot?.running, view).toEqual(copy.running);
+    expect(getInitial(windowFor(view)).snapshot?.running?.list, view).toHaveLength(3);
+  }
+  for (const view of ['settings', 'dashboard'] as const) {
+    expect(getInitial(windowFor(view)).snapshot?.running, view).toEqual({ total: 4, list: [] });
   }
 });
 

@@ -16,9 +16,19 @@ export function floatingDockRect(o: DockOrientation, workArea: Rect, size: { wid
   return { x: workArea.x + Math.round((workArea.width - width) / 2), y: workArea.y + GAP, width, height };
 }
 
-/** 悬停卡：竖条时放在小条左边、对着那一家垂直居中；横条时放在小条下面、水平居中。都不出工作区。 */
+/** 悬停卡放不下时最矮也留这么高（工作区再矮就不管了）。 */
+const CARD_MIN_HEIGHT = 120;
+
+/**
+ * 悬停卡：竖条时放在小条左边、对着那一家垂直居中；横条时放在小条下面、水平居中。都不出工作区。
+ * 内容比能用的高度还高（屏幕矮、会话多）时，卡片只给能用的高度，卡片里面滚动；横条时不压住小条。
+ */
 export function cardRect(o: DockOrientation, dock: Rect, anchor: AnchorRect, size: { width: number; height: number }, workArea: Rect): Rect {
-  const { width, height } = size;
+  const { width } = size;
+  // 先定卡片顶边最高能放在哪（横条：小条下面，工作区上沿更低时从上沿算，比如同一边还有别的停靠栏），再算能用多高
+  const top = o === 'right' ? workArea.y + GAP : Math.max(dock.y + dock.height + GAP, workArea.y + GAP);
+  const room = workArea.y + workArea.height - GAP - top;
+  const height = Math.min(size.height, Math.max(room, CARD_MIN_HEIGHT));
   let x: number;
   let y: number;
   if (o === 'right') {
