@@ -47,7 +47,7 @@ function Chart({ data, query, colors, onTip }: { data: TrendsData; query: Trends
   const iw = w - padL - padR, ih = h - padT - padB;
   const weekly = data.granularity === 'week';
   const sel = query.include;
-  const label = (id: string) => seriesLabel(data.series.find((s) => s.id === id) ?? { id, tool: 'claude', tokens: 0, sharePercent: 0, costUsd: null, unpricedModels: [] }, query.groupBy);
+  const label = (id: string) => seriesLabel(data.series.find((s) => s.id === id) ?? { id, tool: 'claude', tokens: 0, sharePercent: 0, costUsd: null, unpricedModels: [], unknownTokens: 0 }, query.groupBy);
   const when = (start: string) => (weekly ? `${md(start)} 那一周` : `${md(start)} ${weekday(start)}`);
   const unit = weekly ? '当周' : '当天';
   const items = query.chart === 'bars' ? data.bars ?? [] : data.kline ?? [];
@@ -141,7 +141,7 @@ export function Trends({ data, query, onQuery, onTip, feeNote }: {
   query: TrendsQuery;
   onQuery: (q: TrendsQuery) => void;
   onTip: ShowTip;
-  feeNote: (unpriced: string[], extra?: string) => React.ReactNode;
+  feeNote: (unpriced: string[], unknownTokens: number, extra?: string) => React.ReactNode;
 }) {
   const legendRef = useRef<HTMLDivElement | null>(null);
   // 点「看全部」后要把焦点放到图例第一行；新数据回来前图例是收起的，所以等图例按新筛选画出来再放（复审第 1 条）
@@ -158,8 +158,8 @@ export function Trends({ data, query, onQuery, onTip, feeNote }: {
   const sel = query.include;
   const weekly = data.granularity === 'week';
   const kHint = query.chart !== 'kline' ? null : weekly
-    ? '按天看每周的用量波动（纵轴是单日 token）：每根是一周，高 / 低 = 这周用得最多 / 最少的一天，开 / 收 = 第一个 / 最后一个有用量的日子。实心 = 收高于开，空心 = 收低于开。'
-    : '按小时看每天的用量波动（纵轴是单个小时的 token）：每根是一天，高 / 低 = 当天用得最多 / 最少的小时，开 / 收 = 第一个 / 最后一个有用量的小时，常常是零头。实心 = 收高于开，空心 = 收低于开。';
+    ? '按天看每周的用量波动（纵轴是单日 token）：每根代表一周，高 / 低 = 这周用得最多 / 最少的一天，开 / 收 = 第一个 / 最后一个有用量的日子。实心 = 收高于开，空心 = 收低于开。'
+    : '按小时看每天的用量波动（纵轴是单个小时的 token）：每根代表一天，高 / 低 = 当天用得最多 / 最少的小时，开 / 收 = 第一个 / 最后一个有用量的小时，常为零星用量。实心 = 收高于开，空心 = 收低于开。';
 
   function toggle(id: string) {
     let include: string[] | null;
@@ -175,10 +175,11 @@ export function Trends({ data, query, onQuery, onTip, feeNote }: {
   }
 
   const head = !sel
-    ? `${query.groupBy === 'model' ? `共 ${data.series.length} 个模型 · ` : ''}点一项只看它，可以接着点选其他项`
+    ? `${query.groupBy === 'model' ? `共 ${data.series.length} 个模型 · ` : ''}点击某项只看它，可继续加选其他项`
     : null;
   const unpriced = [...new Set(data.series.flatMap((s) => s.unpricedModels))];
-  const weeklyNote = weekly ? (query.chart === 'kline' ? 'K 线在 90 天及以上按每周一根汇总（周一开头）。' : '1 年、全部按每周一根汇总（周一开头）。') : '';
+  const unknownTokens = data.series.reduce((sum, s) => sum + s.unknownTokens, 0);
+  const weeklyNote = weekly ? (query.chart === 'kline' ? 'K 线在 90 天及以上按周汇总，每周从周一开始。' : '1 年和全部按周汇总，每周从周一开始。') : '';
 
   return (
     <>
@@ -195,7 +196,7 @@ export function Trends({ data, query, onQuery, onTip, feeNote }: {
         <>
       <Chart data={data} query={query} colors={colors} onTip={onTip} />
       <div className="legend-h">
-        <span>{head ?? <>只看选中的 {sel!.length} 项（{query.chart === 'kline' && sel!.length > 1 ? 'K 线按合并后的用量画' : '点其他项可以加选'}） · <button className="linkbtn" onClick={showAll}>看全部</button></>}</span>
+        <span>{head ?? <>只看选中的 {sel!.length} 项（{query.chart === 'kline' && sel!.length > 1 ? 'K 线按合并后的用量绘制' : '点击其他项可加选'}） · <button className="linkbtn" onClick={showAll}>看全部</button></>}</span>
         <span className="num">token</span><span className="num">费用</span><span className="num">占比</span>
       </div>
       <div className="legend" ref={legendRef}>
@@ -212,7 +213,7 @@ export function Trends({ data, query, onQuery, onTip, feeNote }: {
           );
         })}
       </div>
-      {feeNote(unpriced, weeklyNote)}
+      {feeNote(unpriced, unknownTokens, weeklyNote)}
         </>
       )}
     </>

@@ -171,7 +171,8 @@ export type TrendChartType = 'bars' | 'kline';
 export type TrendRange = '7d' | '30d' | '90d' | '1y' | 'all';
 
 /** 合计费用：只加有单价的；范围里有用量但全部没单价时 usd 为 null；没有用量时为 0。 */
-export interface CostSummary { usd: number | null; unpricedModels: string[] }
+/** unknownTokens：日志里没写模型名的 token（照常计入用量，但算不出费用，也不算在「没单价的模型」里）。 */
+export interface CostSummary { usd: number | null; unpricedModels: string[]; unknownTokens: number }
 
 export interface HeatmapCell { date: string; tokens: number; costUsd: number | null }
 
@@ -185,6 +186,8 @@ export interface BreakdownItem {
   /** 这一行的费用；这一行全部没有单价时为 null。 */
   costUsd: number | null;
   unpricedModels: string[];
+  /** 这一行里没写模型名的 token。 */
+  unknownTokens: number;
 }
 
 export interface OverviewData {
@@ -317,6 +320,8 @@ export interface TokenDockApi {
   dashboardAction(action: DashboardAction): void;
   /** 拖边框改大小：按下时 start，移动时 move，松开时 end；坐标是屏幕上的逻辑像素。 */
   dashboardResize(edge: ResizeEdge, phase: 'start' | 'move' | 'end', screenX: number, screenY: number): void;
+  /** 概览全部放下需要的窗口高度（热力图格子随宽度变大，窗口越宽要得越高）；主进程拿它当最小高度。 */
+  dashboardMinHeight(height: number): void;
   getOverview(): Promise<OverviewData>;
   getTrends(query: TrendsQuery): Promise<TrendsData>;
   getPricing(): Promise<PricingState>;
@@ -363,6 +368,7 @@ export const IPC = {
   openDashboard: 'window:openDashboard',
   dashboardAction: 'window:dashboardAction',
   dashboardResize: 'window:dashboardResize',
+  dashboardMinHeight: 'window:dashboardMinHeight',
   getOverview: 'dashboard:getOverview',
   getTrends: 'dashboard:getTrends',
   getPricing: 'pricing:get',

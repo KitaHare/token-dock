@@ -49,7 +49,7 @@ it('按传入的日月边界汇总 token 和费用，Gemini 只计用量', () =>
       todayTokens: 840,
       todayByTool: { claude: 60, codex: 180, antigravity: 600, zed: 0 },
       monthByTool: { claude: 80, codex: 187, antigravity: 630, zed: 0 },
-      todayCost: { usd: 1920, unpricedModels: ['codex-fixture'] },
+      todayCost: { usd: 1920, unpricedModels: ['codex-fixture'], unknownTokens: 0 },
       todayCostByTool: { claude: 120, codex: null, antigravity: 1800, zed: 0 },
       monthCostByTool: { claude: 160, codex: null, antigravity: 1890, zed: 0 },
       todayUnpricedByTool: { claude: [], codex: ['codex-fixture'], antigravity: [], zed: [] },
@@ -61,7 +61,7 @@ it('按传入的日月边界汇总 token 和费用，Gemini 只计用量', () =>
       todayTokens: 240,
       todayByTool: { claude: 60, codex: 180, antigravity: 0, zed: 0 },
       monthByTool: { claude: 80, codex: 187, antigravity: 0, zed: 0 },
-      todayCost: { usd: 120, unpricedModels: ['codex-fixture'] },
+      todayCost: { usd: 120, unpricedModels: ['codex-fixture'], unknownTokens: 0 },
       todayCostByTool: { claude: 120, codex: null, antigravity: 0, zed: 0 },
       monthCostByTool: { claude: 160, codex: null, antigravity: 0, zed: 0 },
       todayUnpricedByTool: { claude: [], codex: ['codex-fixture'], antigravity: [], zed: [] },
@@ -70,7 +70,7 @@ it('按传入的日月边界汇总 token 和费用，Gemini 只计用量', () =>
       tokensPerSecond: 3, // 150 ÷ 60 = 2.5，四舍五入
     });
     expect(getDockMetrics(store, time, { pricing: null, geminiIncluded: true })).toMatchObject({
-      todayTokens: 840, todayCost: { usd: null, unpricedModels: [] },
+      todayTokens: 840, todayCost: { usd: null, unpricedModels: [], unknownTokens: 0 },
       todayCostByTool: { claude: null, codex: null, antigravity: null, zed: null },
       monthCostByTool: { claude: null, codex: null, antigravity: null, zed: null },
       todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [] },
@@ -147,7 +147,7 @@ it('今天也是本月第一天时，今日和本月的空费用都是零', () =
     const todayStart = +new Date(2026, 10, 1);
     const time = { now: todayStart, todayStart, monthStart: todayStart };
     expect(getDockMetrics(store, time, { pricing: fakePricing(), geminiIncluded: true })).toMatchObject({
-      todayTokens: 0, todayCost: { usd: 0, unpricedModels: [] },
+      todayTokens: 0, todayCost: { usd: 0, unpricedModels: [], unknownTokens: 0 },
       todayCostByTool: { claude: 0, codex: 0, antigravity: 0, zed: 0 },
       monthCostByTool: { claude: 0, codex: 0, antigravity: 0, zed: 0 },
     });

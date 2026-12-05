@@ -1,8 +1,10 @@
 // 仪表盘窗口（R-005、R-008、R-019；设计稿 design/draft-8）：磨砂玻璃、固定叠色，能拖边框改大小，没有最大化。
 // 数据从主进程向数据核心要；开着时每分钟自动重查，价格变了也重查。
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, CircleAlert, Info, Minus, RefreshCw, X } from 'lucide-react';
 import type { OverviewData, ResizeEdge, TrendsData, TrendsQuery } from '@shared/contracts';
+import { formatTokens } from '@shared/format';
 import { api } from '../state';
 import { Overview } from './Overview';
 import { Trends } from './Trends';
@@ -52,6 +54,8 @@ export function Dashboard() {
   const [tip, setTip] = useState<Tip | null>(null);
   const [live, setLive] = useState('');
   const [now, setNow] = useState(Date.now());
+  // 费用说明那一行放在滚动区外面（窗口矮、内容要滚时也看得见），概览和趋势把内容送进来
+  const [footEl, setFootEl] = useState<HTMLDivElement | null>(null);
 
   // 查询带序号，只认最后发出的那次（审查第 1 轮第 8 条：刷新途中切了筛选，旧结果不能回来盖掉新图）；
   // 不传筛选时用当前的筛选（刷新、定时重查、价格变了）
@@ -94,7 +98,7 @@ export function Dashboard() {
     await api.refreshNow();
     const ok = await fetchAll();
     setRefreshing('done');
-    setLive(ok ? '仪表盘数据已刷新' : '仪表盘这次没读到数据');
+    setLive(ok ? '仪表盘数据已刷新' : '仪表盘数据读取失败');
     rootRef.current?.querySelector<HTMLElement>('[data-act="refresh"]')?.focus();
     setTimeout(() => setRefreshing('idle'), 1000);
   }
@@ -127,22 +131,47 @@ export function Dashboard() {
     requestAnimationFrame(() => rootRef.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)?.focus());
   }
 
+  // 概览全部放下要多高（标题、页签、内容的完整高度、费用说明），报给主进程当窗口的最小高度：
+  // 最小尺寸是为了让概览一屏放全，而热力图的格子随宽度变大，窗口越宽要得越高（用户 2026-12-05）
+  const lastMin = useRef(0);
+  const reportMinHeight = useCallback(() => {
+    const root = rootRef.current;
+    const body = root?.querySelector<HTMLElement>('.dbody.fit');
+    const foot = root?.querySelector<HTMLElement>('.dfoot');
+    if (!root || !body || !foot || !foot.childElementCount) return;
+    const need = Math.ceil(foot.getBoundingClientRect().bottom - root.getBoundingClientRect().top + body.scrollHeight - body.clientHeight);
+    if (need === lastMin.current) return;
+    lastMin.current = need;
+    api.dashboardMinHeight(need);
+  }, []);
+  // 每次渲染后（数据变了、换了页签）量一次；窗口大小变了（格子跟着变）也量
+  useEffect(() => { reportMinHeight(); });
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const observer = new ResizeObserver(reportMinHeight);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [reportMinHeight]);
+
   const empty = load === 'ready' && overview !== null && overview.totalTokens === 0;
   const bare = load !== 'ready' || empty;
   const gemini = overview?.gemini ?? { included: true, reason: null };
-  const feeNote = (unpriced: string[], extra = '') => (
-    // 费用说明平时收成一个小提示，鼠标移上去（或键盘聚焦）才展开全文和「去设置里填单价」
-    <div className="dfoot">
+  const feeNote = (unpriced: string[], unknownTokens: number, extra = '') => footEl && createPortal(
+    // 费用说明平时收成一个小提示，鼠标移上去（或键盘聚焦）才展开全文和「去设置填写单价」
+    <>
       {extra && <span>{extra}</span>}
       <span className="feehint" tabIndex={0} aria-describedby="fee-pop">
         <Info className="icon" aria-hidden="true" />
-        <span>费用是估算{unpriced.length > 0 ? `，${unpriced.length} 个模型没单价` : ''}</span>
+        <span>费用为估算{unpriced.length > 0 ? ` · ${unpriced.length} 个模型缺单价` : ''}</span>
         <span className="feepop" id="fee-pop" role="tooltip">
-          费用按 LiteLLM 公开单价折算（美元），不是订阅的实际花费。
-          {unpriced.length > 0 && <>不含 {unpriced.length} 个没有单价的模型（{unpriced.join('、')}）。<button className="linkbtn" onClick={() => api.openSettings('pricing')}>去设置里填单价</button></>}
+          按 LiteLLM 公开的 API 单价折算（美元），不代表订阅的实际支出。
+          {unknownTokens > 0 && <>另有 {formatTokens(unknownTokens)} token 的记录没写模型名，无法计费，已计入用量。</>}
+          {unpriced.length > 0 && <>未计入 {unpriced.length} 个缺少单价的模型（{unpriced.join('、')}）。<button className="linkbtn" onClick={() => api.openSettings('pricing')}>去设置填写单价</button></>}
         </span>
       </span>
-    </div>
+    </>,
+    footEl,
   );
   const updatedText = updatedAt === null ? '' : now - updatedAt < 60_000 ? '刚刚更新' : `${Math.floor((now - updatedAt) / 60_000)} 分钟前更新`;
 
@@ -154,15 +183,15 @@ export function Dashboard() {
       <div className="dempty" role="alert">
         <CircleAlert className="icon" aria-hidden="true" />
         <b>暂时读不到统计数据</b>
-        <span>后台统计服务没有响应。点下面的按钮重试；还是不行，就从托盘图标的右键菜单退出 TokenDock 再打开。</span>
+        <span>后台统计服务没有响应。请点下方按钮重试；如果仍然不行，可从托盘图标的右键菜单退出 TokenDock 后重新打开。</span>
         <button className="btn" onClick={() => { setLoad('loading'); void fetchAll(query); }}>重新读取</button>
       </div>
     );
   } else if (empty) {
-    body = <div className="dempty"><b>还没有用量记录</b><span>用一次 Claude Code、Codex 或 Antigravity，这里就会出现统计。小条上的额度不受影响。</span></div>;
+    body = <div className="dempty"><b>还没有用量记录</b><span>使用 Claude Code、Codex 或 Antigravity 后，这里会显示统计。小条上的额度不受影响。</span></div>;
   } else {
     const banner = !gemini.included && (
-      <div className="dnote"><CircleAlert className="icon" aria-hidden="true" /><span><b>Gemini 的 token 暂未计入</b>　{gemini.reason ?? 'Antigravity 的记录格式没能核实，计入了可能不准。'}Gemini 的额度照常显示在小条上。</span></div>
+      <div className="dnote"><CircleAlert className="icon" aria-hidden="true" /><span><b>Gemini 的 token 暂未计入</b>　{gemini.reason ?? 'Antigravity 的记录格式尚未核实，计入后可能不准确。'}Gemini 的额度照常显示在小条上。</span></div>
     );
     body = (
       <>
@@ -193,7 +222,8 @@ export function Dashboard() {
           ))}
         </div>
       )}
-      <div className="dbody" id="dpanel" role={bare ? undefined : 'tabpanel'} aria-labelledby={bare ? undefined : `dtab-${tab}`}>{body}</div>
+      <div className={`dbody${!bare && tab === 'overview' ? ' fit' : ''}`} id="dpanel" role={bare ? undefined : 'tabpanel'} aria-labelledby={bare ? undefined : `dtab-${tab}`}>{body}</div>
+      {!bare && <div className="dfoot" ref={setFootEl} />}
       {tip && (
         <div className="dtip" ref={tipRef} role="tooltip">
           <div className="t1">{tip.title}</div>

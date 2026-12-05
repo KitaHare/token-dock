@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { UsageStore } from '../storage/usage-store';
 import type { UsageEvent } from '../types';
 import { readWireFields } from './protobuf-wire';
+import { canonicalModel } from '../../shared/models';
 
 export const SEEN_MAX_AGE_MS = 10 * 60_000;
 export const WAKE_GAP_MS = 2 * 60_000;
@@ -117,7 +118,7 @@ function readModelNames(db: DatabaseSync, cache: ModelNameCache | undefined): Mo
       const usage = bytes.get(4);
       const modelName = bytes.get(19);
       if (!usage || !modelName || modelName.length > 80) continue;
-      const name = utf8.decode(modelName);
+      const name = canonicalModel(utf8.decode(modelName));
       if (!modelNamePattern.test(name)) continue;
       const id = readWireFields(usage, { varints: [1] }).varints.get(1);
       if (id !== undefined) {

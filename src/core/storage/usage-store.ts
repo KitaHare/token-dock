@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { sanitizeStoredTitle, sanitizeTitle } from '../ingest/title';
 import type { BalanceReading, PriceOverride, PriceRates, QuotaProvider, QuotaReading, QuotaStore, ResetCreditsReading, SessionInfo, TokenCounts, Tool, UsageEvent } from '../types';
+import { MODEL_ALIASES } from '../../shared/models';
 
 export interface FileCursor {
   path: string;
@@ -281,6 +282,9 @@ export class UsageStore implements QuotaStore {
       // 第 4 版发布前后加的覆盖索引：开发时建的第 4 版库没有它，查全部历史时 INDEXED BY 会报错，所以每次打开都补
       db.exec(modelTsIndex);
       db.exec('CREATE INDEX IF NOT EXISTS sessions_parent ON sessions (tool, parentSessionId)');
+      // Antigravity 的内部别名并到基础模型上（读入时已经换名），之前按别名存下的用量每次打开都补改一遍，旧版本也能照常打开
+      const renameAlias = db.prepare("UPDATE usage_events SET model = ? WHERE tool = 'antigravity' AND model = ?");
+      for (const [alias, model] of Object.entries(MODEL_ALIASES)) renameAlias.run(model, alias);
       // 固定范围从 2000-01-01 UTC 到 JS Date 的最大值，系统时钟回拨时也能保留合法时间。
       const minTs = 946_684_800_000;
       const maxTs = 8_640_000_000_000_000;

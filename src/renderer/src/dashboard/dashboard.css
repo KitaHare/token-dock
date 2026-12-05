@@ -25,7 +25,9 @@
 .dtabs button.on { background: rgba(0, 0, 0, 0.24); color: var(--text); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18); }
 .dash button:focus-visible { outline: 2px solid #fff; outline-offset: -2px; box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.65); }
 
-.dbody { flex: 1; min-height: 0; overflow: auto; padding: 4px 20px 14px; display: flex; flex-direction: column; gap: 12px; }
+/* 概览（.fit）只占内容那么高，费用说明紧跟在后面；趋势的图表要撑满，照旧占满剩下的高度 */
+.dbody { flex: 1; min-height: 0; overflow: auto; padding: 4px 20px 0; display: flex; flex-direction: column; gap: 12px; }
+.dbody.fit { flex: 0 1 auto; }
 
 /* 概览 8 项：默认两行四列；窗口拉宽到放得下时一行八列（像参考图） */
 .dstats { display: grid; grid-template-columns: repeat(4, 1fr); border-radius: 4px; /* 外 8 − 内边距 20，取最小 4 */ box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16); background: rgba(0, 0, 0, 0.14); }
@@ -49,7 +51,8 @@
 
 /* 热力图：53 周 × 7 天，周一开头；颜色用白色深浅（颜色只留给各家） */
 .heat { --gap: 3px; }
-.hgrid { display: grid; grid-template-rows: repeat(7, auto); grid-auto-flow: column; grid-template-columns: repeat(var(--cols), 1fr); gap: var(--gap); }
+/* 两行都用 minmax(0, 1fr)：只写 1fr 时最小宽度是内容宽，「2025年12月」这种长标签会把它那一列撑宽，月份就和格子对不上了 */
+.hgrid { display: grid; grid-template-rows: repeat(7, auto); grid-auto-flow: column; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: var(--gap); }
 .hgrid i, .hlegend i { display: block; aspect-ratio: 1; border-radius: 3px; background: rgba(0, 0, 0, 0.3); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
 .hgrid i.l1, .hlegend i.l1 { background: rgba(255, 255, 255, 0.22); }
 .hgrid i.l2, .hlegend i.l2 { background: rgba(255, 255, 255, 0.42); }
@@ -58,7 +61,7 @@
 .hgrid i.future { background: none; box-shadow: none; }
 .hgrid i.today { outline: 1px solid #fff; outline-offset: 1px; }
 .hgrid i:hover { outline: 2px solid #fff; outline-offset: 0; }
-.hmonths { display: grid; grid-template-columns: repeat(var(--cols), 1fr); gap: var(--gap); margin-top: 6px; font-size: var(--fs-s); color: var(--text-3); white-space: nowrap; }
+.hmonths { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: var(--gap); margin-top: 6px; font-size: var(--fs-s); color: var(--text-3); white-space: nowrap; }
 /* 「少 … 多」图例和标题、切换放在同一行，省出一行（Gemini 审稿第 9 条） */
 .hlegend { display: flex; align-items: center; gap: 4px; font-size: var(--fs-s); color: var(--text-3); }
 .hlegend i { width: 12px; }
@@ -80,7 +83,11 @@
 .dnote b { color: var(--text); }
 .dprog { display: inline-block; vertical-align: middle; width: 80px; height: 3px; margin-left: 8px; border-radius: 2px; background: rgba(0, 0, 0, 0.3); overflow: hidden; }
 .dprog i { display: block; height: 100%; background: var(--text-2); }
-.dfoot { margin-top: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: var(--fs-s); color: var(--text-3); line-height: 1.6; }
+/*
+ * 费用说明这一行在滚动区外面：窗口够高时紧跟在概览内容后面（用户 2026-12-05：离上面太远），
+ * 窗口矮、内容要滚时只滚上面，这一行一直看得见（用户 2026-12-05：缩小窗口后提示看不见）。
+ */
+.dfoot { flex: none; padding: 12px 20px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: var(--fs-s); color: var(--text-3); line-height: 1.6; }
 /* 费用说明：平时一个小提示，悬停或聚焦时往上展开全文（用户 2026-12-04：整行注释太突兀） */
 .feehint { position: relative; display: inline-flex; align-items: center; gap: 4px; cursor: default; border-radius: 4px; }
 .feehint .icon { width: 13px; height: 13px; }

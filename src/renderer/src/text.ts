@@ -92,7 +92,7 @@ export function unpricedNote(models: readonly string[] | undefined): string {
 
 /** 悬停卡、小条费用的提示：算不出（用到的模型都没单价）时写明原因；只算了一部分时写明不含哪些。 */
 export function costTip(usd: number | null, unpriced?: readonly string[]): string {
-  if (usd === null) return '用到的模型都没有单价，可以在设置的「模型价格」里填';
+  if (usd === null) return unpriced?.length ? '用到的模型都没有单价，可以在设置的「模型价格」里填' : '这些记录没写模型名，算不出费用';
   const note = unpricedNote(unpriced);
   return note ? `按 API 单价折算，${note}，可以在设置的「模型价格」里填` : '按 API 单价折算';
 }
