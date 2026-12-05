@@ -339,6 +339,7 @@ on(IPC.openDashboard, () => wm.openDashboard());
 on(IPC.dashboardAction, (_e, action) => (action === 'minimize' || action === 'close') && wm.dashboardAction(action));
 on(IPC.dashboardResize, (_e, edge, phase, x, y) =>
   oneOf(edge, EDGES) && oneOf(phase, ['start', 'move', 'end'] as const) && isNum(x) && isNum(y) && wm.dashboardResize(edge, phase, x, y));
+on(IPC.dashboardMinHeight, (_e, height) => isNum(height) && height > 0 && wm.dashboardMinHeight(height));
 handle(IPC.getOverview, () => queryCore({ kind: 'overview' }));
 handle(IPC.getTrends, (_e, q) => {
   const query = cleanTrends(q);

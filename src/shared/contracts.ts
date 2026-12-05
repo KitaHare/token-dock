@@ -320,6 +320,8 @@ export interface TokenDockApi {
   dashboardAction(action: DashboardAction): void;
   /** 拖边框改大小：按下时 start，移动时 move，松开时 end；坐标是屏幕上的逻辑像素。 */
   dashboardResize(edge: ResizeEdge, phase: 'start' | 'move' | 'end', screenX: number, screenY: number): void;
+  /** 概览全部放下需要的窗口高度（热力图格子随宽度变大，窗口越宽要得越高）；主进程拿它当最小高度。 */
+  dashboardMinHeight(height: number): void;
   getOverview(): Promise<OverviewData>;
   getTrends(query: TrendsQuery): Promise<TrendsData>;
   getPricing(): Promise<PricingState>;
@@ -366,6 +368,7 @@ export const IPC = {
   openDashboard: 'window:openDashboard',
   dashboardAction: 'window:dashboardAction',
   dashboardResize: 'window:dashboardResize',
+  dashboardMinHeight: 'window:dashboardMinHeight',
   getOverview: 'dashboard:getOverview',
   getTrends: 'dashboard:getTrends',
   getPricing: 'pricing:get',

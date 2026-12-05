@@ -62,6 +62,8 @@ export class WindowManager {
   private dashReady = false;
   private dashResize: { edge: ResizeEdge; x: number; y: number; bounds: Electron.Rectangle; area: Electron.Rectangle } | null = null;
   private dashSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 仪表盘的最小高度：不低于 DASH_MIN.height，概览报上来的「全部放下要多高」更高时用它（不超过工作区）。 */
+  private dashMinHeight = DASH_MIN.height;
 
   private snapshot: DockSnapshot | null = null;
   private glass: GlassStatus = { mode: 'frosted' };
@@ -780,6 +782,7 @@ export class WindowManager {
       this.dashWin = null;
       this.dashReady = false;
       this.dashResize = null;
+      this.dashMinHeight = DASH_MIN.height;
       this.deps.store.flush();
     });
   }
@@ -791,7 +794,24 @@ export class WindowManager {
     else w.close();
   }
 
-  /** 拖边框改大小：按下记下起点，移动时按位移改窗口，松开时记住大小（最小 920×620，不超出工作区）。 */
+  /**
+   * 概览报上来全部放下需要多高：设成窗口的最小高度（最小尺寸就是为了让概览一屏放全）。
+   * 窗口比它矮就往下长高，放不下时往上挪；工作区本身不够高时以工作区为准，概览里再滚。
+   */
+  dashboardMinHeight(height: number): void {
+    const w = this.dashWin;
+    if (!w || w.isDestroyed()) return;
+    const area = screen.getDisplayMatching(w.getBounds()).workArea;
+    const min = Math.min(Math.max(DASH_MIN.height, Math.ceil(height)), area.height);
+    if (min === this.dashMinHeight) return;
+    this.dashMinHeight = min;
+    w.setMinimumSize(DASH_MIN.width, min);
+    if (w.isMinimized()) return;
+    const b = w.getBounds();
+    if (b.height < min) w.setBounds(this.clampDash(b));
+  }
+
+  /** 拖边框改大小：按下记下起点，移动时按位移改窗口，松开时记住大小（不小于最小尺寸，不超出工作区）。 */
   dashboardResize(edge: ResizeEdge, phase: 'start' | 'move' | 'end', x: number, y: number): void {
     const w = this.dashWin;
     if (!w || w.isDestroyed()) return;
@@ -808,15 +828,16 @@ export class WindowManager {
       this.saveDashBounds();
       return;
     }
-    const next = resizeDash(r.bounds, r.edge, Math.round(x - r.x), Math.round(y - r.y), r.area, DASH_MIN);
-    w.setBounds(next);
+    const next = resizeDash(r.bounds, r.edge, Math.round(x - r.x), Math.round(y - r.y), r.area, { width: DASH_MIN.width, height: this.dashMinHeight });
+    // 拖左右边时概览会要得更高（格子变大），高度跟着补上
+    w.setBounds(next.height < this.dashMinHeight ? this.clampDash(next) : next);
   }
 
   /** 夹到窗口所在那块屏的工作区里：不比最小尺寸小、不比工作区大，整个窗口都在工作区里。 */
   private clampDash(b: { x: number; y: number; width: number; height: number }): { x: number; y: number; width: number; height: number } {
     const wa = screen.getDisplayMatching(b).workArea;
     const width = Math.min(Math.max(b.width, DASH_MIN.width), wa.width);
-    const height = Math.min(Math.max(b.height, DASH_MIN.height), wa.height);
+    const height = Math.min(Math.max(b.height, this.dashMinHeight), wa.height);
     const x = Math.min(Math.max(b.x, wa.x), wa.x + wa.width - width);
     const y = Math.min(Math.max(b.y, wa.y), wa.y + wa.height - height);
     return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
