@@ -227,6 +227,9 @@ it('测试接口即时过滤会话，新的套餐、额度和费用仍更新，�
   core.emit('message', { type: 'snapshot', snapshot: current });
   expect(getInitial(dock).snapshot).toEqual(current);
 
+  const sent = (win: TestWindow) => win.webContents.send.mock.calls
+    .filter(([channel]) => channel === IPC.snapshot).map(([, snap]) => snap as DockSnapshot);
+  const before = { dock: sent(dock).length, card: sent(windowFor('card')).length };
   hook.setSessionFilter(true);
   expectFilteredSnapshot(current);
 
@@ -238,6 +241,15 @@ it('测试接口即时过滤会话，新的套餐、额度和费用仍更新，�
   const latestCopy = structuredClone(latest);
   core.emit('message', { type: 'snapshot', snapshot: latest });
   expectFilteredSnapshot(latestCopy);
+  // 过滤开着的这段时间，推给小条和悬停卡的每一份快照都不能带会话明细（不只是最后一份）
+  for (const view of ['dock', 'card'] as const) {
+    const pushed = sent(windowFor(view)).slice(before[view]);
+    expect(pushed.length, view).toBeGreaterThanOrEqual(3);
+    for (const snap of pushed) {
+      expect(snap.running?.list ?? [], view).toEqual([]);
+      expect(snap.providers.every((provider) => provider.sessions.length === 0), view).toBe(true);
+    }
+  }
 
   hook.setSessionFilter(false);
   for (const view of ['dock', 'card'] as const) {

@@ -25,9 +25,9 @@ const CARD_MIN_HEIGHT = 120;
  */
 export function cardRect(o: DockOrientation, dock: Rect, anchor: AnchorRect, size: { width: number; height: number }, workArea: Rect): Rect {
   const { width } = size;
-  const room = o === 'right'
-    ? workArea.height - 2 * GAP
-    : workArea.y + workArea.height - GAP - (dock.y + dock.height + GAP);
+  // 先定卡片顶边最高能放在哪（横条：小条下面，工作区上沿更低时从上沿算，比如同一边还有别的停靠栏），再算能用多高
+  const top = o === 'right' ? workArea.y + GAP : Math.max(dock.y + dock.height + GAP, workArea.y + GAP);
+  const room = workArea.y + workArea.height - GAP - top;
   const height = Math.min(size.height, Math.max(room, CARD_MIN_HEIGHT));
   let x: number;
   let y: number;

@@ -58,6 +58,11 @@ describe('窗口几何', () => {
     const shorter = { x: 0, y: 0, width: 768, height: 410 };
     const r = cardRect('right', { x: 672, y: 5, width: 88, height: 400 }, { x: 4, y: 300, width: 80, height: 70 }, tall, shorter);
     expect(r).toEqual({ x: 376, y: 8, width: 288, height: 394 });
+    // 同一边还有别的停靠栏、工作区上沿低于小条底边：从工作区上沿算能用多高
+    const below = { x: 0, y: 96, width: 960, height: 444 };
+    const b = cardRect('top', { x: 80, y: 0, width: 800, height: 56 }, { x: 600, y: 4, width: 120, height: 48 }, tall, below);
+    expect(b).toEqual({ x: 596, y: 104, width: 288, height: 428 });
+    expect(b.y + b.height).toBeLessThanOrEqual(below.y + below.height - 8);
     // 放得下时不动
     expect(cardRect('top', topDock, { x: 600, y: 4, width: 120, height: 48 }, { width: 288, height: 412 }, short).height).toBe(412);
   });
