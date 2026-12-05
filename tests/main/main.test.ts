@@ -45,6 +45,22 @@ describe('窗口几何', () => {
     const top = { x: 380, y: 8, width: 800, height: 56 };
     expect(cardRect('top', top, { x: 100, y: 4, width: 120, height: 48 }, { width: 288, height: 200 }, wa)).toEqual({ x: 396, y: 72, width: 288, height: 200 });
   });
+  it('屏幕矮、卡片放不下时只给能用的高度（卡片里面滚动）：不出工作区，横条时不压住小条', () => {
+    // 1080p 开 200% 缩放一类的矮屏：工作区 960 × 492
+    const short = { x: 0, y: 0, width: 960, height: 492 };
+    const tall = { width: 288, height: 458 };
+    const topDock = { x: 80, y: 8, width: 800, height: 56 };
+    const t = cardRect('top', topDock, { x: 600, y: 4, width: 120, height: 48 }, tall, short);
+    expect(t).toEqual({ x: 596, y: 72, width: 288, height: 412 });
+    expect(t.y).toBeGreaterThanOrEqual(topDock.y + topDock.height);
+    expect(t.y + t.height).toBeLessThanOrEqual(short.y + short.height - 8);
+    // 竖条：更矮的工作区 410，卡片 394 高、贴上沿 8
+    const shorter = { x: 0, y: 0, width: 768, height: 410 };
+    const r = cardRect('right', { x: 672, y: 5, width: 88, height: 400 }, { x: 4, y: 300, width: 80, height: 70 }, tall, shorter);
+    expect(r).toEqual({ x: 376, y: 8, width: 288, height: 394 });
+    // 放得下时不动
+    expect(cardRect('top', topDock, { x: 600, y: 4, width: 120, height: 48 }, { width: 288, height: 412 }, short).height).toBe(412);
+  });
   it('细线窗口至少 30 × 36（Windows 限制），线贴屏幕边', () => {
     expect(edgeWindowRect('right', bounds, wa)).toEqual({ x: 1530, y: 436, width: 30, height: 120 });
     expect(edgeWindowRect('top', bounds, wa)).toEqual({ x: 720, y: 0, width: 120, height: 36 });

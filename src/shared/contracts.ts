@@ -94,7 +94,7 @@ export interface DockSnapshot {
   todayUnpricedModels: string[];
   runningSessions: number | null;
   tokensPerSecond: number | null;
-  /** 各家运行中的会话合在一起，输出快的在前（小条「会话」的悬停卡）；每家最多列 10 个，total 是全部的个数。 */
+  /** 各家运行中的会话合在一起，输出快的在前（小条「会话」的悬停卡）；合起来最多列 8 个（RUNNING_LIST_LIMIT），total 是全部的个数。只给小条和悬停卡，其余窗口拿到的 list 是空的。 */
   running: { total: number; list: RunningSession[] } | null;
   /** 今日 token 和费用里有没有算 Gemini（Q-001 退路时为 false）。第 06 轮起每秒 token 数也跟着它。 */
   geminiIncluded: boolean;

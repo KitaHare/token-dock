@@ -234,14 +234,17 @@ it('测试接口即时过滤会话，新的套餐、额度和费用仍更新，�
   core.emit('message', { type: 'snapshot', snapshot: first });
   expectFilteredSnapshot(first);
   const latest = snapshotWithSessions('Pro', 66);
+  // 预期值另存一份：主进程要是原地清空了快照里的列表，同一个对象当预期就看不出来
+  const latestCopy = structuredClone(latest);
   core.emit('message', { type: 'snapshot', snapshot: latest });
-  expectFilteredSnapshot(latest);
+  expectFilteredSnapshot(latestCopy);
 
   hook.setSessionFilter(false);
   for (const view of ['dock', 'card'] as const) {
     const win = windowFor(view);
-    expect(getInitial(win).snapshot, view).toEqual(latest);
-    expect(win.webContents.send, view).toHaveBeenCalledWith(IPC.snapshot, latest);
+    expect(getInitial(win).snapshot, view).toEqual(latestCopy);
+    expect(getInitial(win).snapshot?.running?.list.map(({ title }) => title), view).toEqual(['合成会话标题', '合成会话标题', '合成会话标题']);
+    expect(win.webContents.send, view).toHaveBeenCalledWith(IPC.snapshot, latestCopy);
   }
 });
 
@@ -390,6 +393,7 @@ it('getInitial 只给小条和悬停卡会话明细，其余三个窗口仍能�
   openFrom(dock, IPC.openDashboard);
   const snapshot = snapshotWithSessions(null, 88);
   expect(snapshot.running?.list).toHaveLength(3);
+  const copy = structuredClone(snapshot);
   core.emit('message', { type: 'snapshot', snapshot });
   for (const view of ['settings', 'dashboard', 'edge'] as const) {
     const win = windowFor(view);
@@ -400,10 +404,12 @@ it('getInitial 只给小条和悬停卡会话明细，其余三个窗口仍能�
       .toEqual(snapshot.providers.map(({ activeSessions }) => activeSessions));
     expect(win.webContents.send).not.toHaveBeenCalledWith(IPC.snapshot, expect.anything());
   }
+  // 先给过其余三个窗口，再看小条和悬停卡：列表和标题都还在（和事先另存的一份比）
   for (const view of ['dock', 'card'] as const) {
     const win = windowFor(view);
-    expect(getInitial(win).snapshot).toEqual(snapshot);
-    expect(win.webContents.send).toHaveBeenCalledWith(IPC.snapshot, snapshot);
+    expect(getInitial(win).snapshot).toEqual(copy);
+    expect(getInitial(win).snapshot?.running?.list).toHaveLength(3);
+    expect(win.webContents.send).toHaveBeenCalledWith(IPC.snapshot, copy);
   }
 });
 
@@ -427,13 +433,17 @@ it('E-5 会话过滤打开再关上：小条和悬停卡恢复完整列表，设
   openFrom(dock, IPC.openSettings);
   openFrom(dock, IPC.openDashboard);
   const snapshot = snapshotWithSessions(null, 88);
+  const copy = structuredClone(snapshot);
   core.emit('message', { type: 'snapshot', snapshot });
   hook.setSessionFilter(true);
   for (const view of ['dock', 'card', 'settings', 'dashboard'] as const) {
     expect(getInitial(windowFor(view)).snapshot?.running, view).toEqual({ total: 4, list: [] });
   }
   hook.setSessionFilter(false);
-  for (const view of ['dock', 'card'] as const) expect(getInitial(windowFor(view)).snapshot?.running, view).toEqual(snapshot.running);
+  for (const view of ['dock', 'card'] as const) {
+    expect(getInitial(windowFor(view)).snapshot?.running, view).toEqual(copy.running);
+    expect(getInitial(windowFor(view)).snapshot?.running?.list, view).toHaveLength(3);
+  }
   for (const view of ['settings', 'dashboard'] as const) {
     expect(getInitial(windowFor(view)).snapshot?.running, view).toEqual({ total: 4, list: [] });
   }

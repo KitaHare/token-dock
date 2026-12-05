@@ -139,6 +139,8 @@ button { font: inherit; color: inherit; }
 
 /* ---------- 悬停卡 ---------- */
 .card-inner { position: absolute; left: 0; top: 0; width: var(--card-w); padding: 14px 16px; }
+/* 屏幕矮、卡片放不下时主进程只给能用的高度，卡片里面滚动。多留 2px，免得窗口取整比内容矮零点几像素时平白出滚动条。 */
+.card-inner { max-height: calc(100vh + 2px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.25) transparent; }
 .card-inner .head { display: flex; align-items: center; gap: 8px; }
 .card-inner .head .logo { width: 18px; height: 18px; }
 .card-inner .head .name { font-size: var(--fs-l); font-weight: 600; }
