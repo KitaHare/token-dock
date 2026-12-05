@@ -3,7 +3,7 @@ import { useState } from 'react';
 import type { BreakdownItem, OverviewData } from '@shared/contracts';
 import { formatTokens, formatUsd, formatUsdShort } from '@shared/format';
 import { Seg } from './Seg';
-import { TOOL_COLORS, TOOL_NAMES, localDay, md, modelColors, weekday, type ShowTip } from './shared';
+import { TOOL_COLORS, TOOL_NAMES, costTitle, localDay, md, modelColors, modelLabel, weekday, type ShowTip } from './shared';
 
 function Stat({ value, label, note }: { value: React.ReactNode; label: string; note?: string }) {
   return (
@@ -15,15 +15,16 @@ function Stat({ value, label, note }: { value: React.ReactNode; label: string; n
   );
 }
 
-function costOf(items: BreakdownItem[]): { usd: number | null; unpriced: string[] } {
-  let usd = 0, any = false, used = false;
+function costOf(items: BreakdownItem[]): { usd: number | null; unpriced: string[]; unknownTokens: number } {
+  let usd = 0, any = false, used = false, unknownTokens = 0;
   const unpriced: string[] = [];
   for (const it of items) {
     if (it.tokens > 0) used = true;
     if (it.costUsd !== null) { usd += it.costUsd; any = true; }
     unpriced.push(...it.unpricedModels);
+    unknownTokens += it.unknownTokens;
   }
-  return { usd: any ? usd : used ? null : 0, unpriced: [...new Set(unpriced)] };
+  return { usd: any ? usd : used ? null : 0, unpriced: [...new Set(unpriced)], unknownTokens };
 }
 
 function Share({ title, items, label, colors }: { title: string; items: BreakdownItem[]; label: (it: BreakdownItem) => string; colors: Record<string, string> }) {
@@ -39,7 +40,7 @@ function Share({ title, items, label, colors }: { title: string; items: Breakdow
           <span className="sname" title={label(it)}>{label(it)}</span>
           <span className="sbar"><i style={{ width: `${(it.tokens / max) * 100}%`, background: colors[it.id] }} /></span>
           <span className="stok num">{formatTokens(it.tokens)}</span>
-          <span className="scost num" title={it.unpricedModels.length && it.costUsd !== null ? `其中 ${it.unpricedModels.length} 个模型没有单价，没算进这个金额` : undefined}>{formatUsdShort(it.costUsd)}</span>
+          <span className="scost num" title={costTitle(it.costUsd, it.unpricedModels.length, it.unknownTokens)}>{formatUsdShort(it.costUsd)}</span>
           <span className="spct num">{it.sharePercent.toFixed(1)}%</span>
         </div>
       ))}
@@ -48,7 +49,7 @@ function Share({ title, items, label, colors }: { title: string; items: Breakdow
           <span className="sname">其他 {rest.length} 个</span>
           <span className="sbar" />
           <span className="stok num">{formatTokens(rest.reduce((a, it) => a + it.tokens, 0))}</span>
-          <span className="scost num" title={restCost.unpriced.length && restCost.usd !== null ? `其中 ${restCost.unpriced.length} 个模型没有单价，没算进这个金额` : undefined}>{formatUsdShort(restCost.usd)}</span>
+          <span className="scost num" title={costTitle(restCost.usd, restCost.unpriced.length, restCost.unknownTokens)}>{formatUsdShort(restCost.usd)}</span>
           <span className="spct num">{rest.reduce((a, it) => a + it.sharePercent, 0).toFixed(1)}%</span>
         </div>
       )}
@@ -56,7 +57,7 @@ function Share({ title, items, label, colors }: { title: string; items: Breakdow
   );
 }
 
-export function Overview({ data, onTip, feeNote }: { data: OverviewData; onTip: ShowTip; feeNote: (unpriced: string[]) => React.ReactNode }) {
+export function Overview({ data, onTip, feeNote }: { data: OverviewData; onTip: ShowTip; feeNote: (unpriced: string[], unknownTokens: number) => React.ReactNode }) {
   const [heat, setHeat] = useState<'tokens' | 'cost'>('tokens');
   const mins = data.activeMinutes;
   // 热力图：按非零值的四分位分 4 档，0 是最暗的底
@@ -83,17 +84,17 @@ export function Overview({ data, onTip, feeNote }: { data: OverviewData; onTip: 
     <>
       <div className="dstats">
         <Stat value={formatTokens(data.totalTokens)} label="总 token" note={`${data.totalTokens.toLocaleString('en-US')} token`} />
-        <Stat value={formatUsdShort(data.totalCost.usd)} label="总费用（API 折算）" note={data.totalCost.unpricedModels.length ? `不含 ${data.totalCost.unpricedModels.length} 个没有单价的模型` : undefined} />
-        <Stat value={data.activeDays} label="活跃天数" note="有用量的日子" />
-        <Stat value={data.currentStreakDays} label="连续天数" note="今天还没用时，算到昨天为止" />
-        <Stat value={<>{Math.floor(mins / 60).toLocaleString('en-US')}<small>小时</small>{mins % 60}<small>分</small></>} label="活跃时长" note="相邻两次回复隔了 5 分钟以上的那段不算" />
+        <Stat value={formatUsdShort(data.totalCost.usd)} label="总费用（API 折算）" note={costTitle(data.totalCost.usd, data.totalCost.unpricedModels.length, data.totalCost.unknownTokens)} />
+        <Stat value={data.activeDays} label="活跃天数" note="有用量的天数" />
+        <Stat value={data.currentStreakDays} label="连续天数" note="今天还没有用量时，算到昨天" />
+        <Stat value={<>{Math.floor(mins / 60).toLocaleString('en-US')}<small>小时</small>{mins % 60}<small>分</small></>} label="活跃时长" note="相邻两次回复间隔超过 5 分钟的部分不计入" />
         <Stat value={data.peakDay ? formatTokens(data.peakDay.tokens) : '—'} label={data.peakDay ? `峰值日 · ${md(data.peakDay.date)}` : '峰值日'} note={data.peakDay ? `${data.peakDay.tokens.toLocaleString('en-US')} token` : undefined} />
-        <Stat value={<span className="model">{data.topModel?.model ?? '—'}</span>} label="最常用模型" note={data.topModel ? `${formatTokens(data.topModel.tokens)} token` : undefined} />
+        <Stat value={<span className="model">{data.topModel ? modelLabel(data.topModel.model) : '—'}</span>} label="最常用模型" note={data.topModel ? `${formatTokens(data.topModel.tokens)} token` : undefined} />
         <Stat value={data.messages.toLocaleString('en-US')} label="消息数" note="模型回复的次数" />
       </div>
       <section className="dsec">
         <div className="dsec-h">
-          <h3>每天用了多少</h3>
+          <h3>每日用量</h3>
           <span className="grow" />
           <span className="hlegend" aria-hidden="true"><span>少</span><i className="l0" /><i className="l1" /><i className="l2" /><i className="l3" /><i className="l4" /><span>多</span></span>
           <Seg label="热力图显示" value={heat} options={[['tokens', 'token'], ['cost', '费用']]} onChange={setHeat} />
@@ -107,7 +108,7 @@ export function Overview({ data, onTip, feeNote }: { data: OverviewData; onTip: 
                 <i
                   key={c.date}
                   className={`l${level(v)}${c.date === today ? ' today' : ''}`}
-                  onMouseMove={(e) => onTip({ title: `${md(c.date)} ${weekday(c.date)}`, sub: c.tokens ? `${formatTokens(c.tokens)} token · 约 ${formatUsd(c.costUsd)}` : '没有用', rows: [] }, e)}
+                  onMouseMove={(e) => onTip({ title: `${md(c.date)} ${weekday(c.date)}`, sub: c.tokens ? `${formatTokens(c.tokens)} token · 约 ${formatUsd(c.costUsd)}` : '无用量', rows: [] }, e)}
                 />
               );
             })}
@@ -118,10 +119,10 @@ export function Overview({ data, onTip, feeNote }: { data: OverviewData; onTip: 
         </div>
       </section>
       <div className="dshare">
-        <Share title="按模型" items={data.byModel} label={(it) => it.id} colors={colors} />
+        <Share title="按模型" items={data.byModel} label={(it) => modelLabel(it.id)} colors={colors} />
         <Share title="按工具" items={data.byTool} label={(it) => TOOL_NAMES[it.tool]} colors={colors} />
       </div>
-      {feeNote(data.totalCost.unpricedModels)}
+      {feeNote(data.totalCost.unpricedModels, data.totalCost.unknownTokens)}
     </>
   );
 }

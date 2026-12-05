@@ -39,21 +39,21 @@ it('从全部历史算概览、热力图、占比，退路同时排除 Gemini �
   const overview = getOverview(options);
   expect(overview).toMatchObject({
     generatedAt: new Date(november(25, 18)).toISOString(),
-    totalTokens: 299, totalCost: { usd: 618, unpricedModels: ['codex-auto-review'] },
+    totalTokens: 299, totalCost: { usd: 618, unpricedModels: ['codex-auto-review'], unknownTokens: 0 },
     messages: 7, activeDays: 4, currentStreakDays: 3, activeMinutes: 11,
     peakDay: { date: '2026-11-24', tokens: 130 },
     topModel: { model: 'alpha', tool: 'claude', tokens: 119 },
   });
   expect(overview.byModel).toEqual([
-    { id: 'alpha', tool: 'claude', tokens: 119, sharePercent: 11900 / 299, costUsd: 238, unpricedModels: [] },
-    { id: 'neon', tool: 'gemini', tokens: 110, sharePercent: 11000 / 299, costUsd: 330, unpricedModels: [] },
-    { id: 'gpt', tool: 'codex', tokens: 50, sharePercent: 5000 / 299, costUsd: 50, unpricedModels: [] },
-    { id: 'codex-auto-review', tool: 'codex', tokens: 20, sharePercent: 2000 / 299, costUsd: null, unpricedModels: ['codex-auto-review'] },
+    { id: 'alpha', tool: 'claude', tokens: 119, sharePercent: 11900 / 299, costUsd: 238, unpricedModels: [], unknownTokens: 0 },
+    { id: 'neon', tool: 'gemini', tokens: 110, sharePercent: 11000 / 299, costUsd: 330, unpricedModels: [], unknownTokens: 0 },
+    { id: 'gpt', tool: 'codex', tokens: 50, sharePercent: 5000 / 299, costUsd: 50, unpricedModels: [], unknownTokens: 0 },
+    { id: 'codex-auto-review', tool: 'codex', tokens: 20, sharePercent: 2000 / 299, costUsd: null, unpricedModels: ['codex-auto-review'], unknownTokens: 0 },
   ]);
   expect(overview.byTool).toEqual([
-    { id: 'claude', tool: 'claude', tokens: 119, sharePercent: 11900 / 299, costUsd: 238, unpricedModels: [] },
-    { id: 'gemini', tool: 'gemini', tokens: 110, sharePercent: 11000 / 299, costUsd: 330, unpricedModels: [] },
-    { id: 'codex', tool: 'codex', tokens: 70, sharePercent: 7000 / 299, costUsd: 50, unpricedModels: ['codex-auto-review'] },
+    { id: 'claude', tool: 'claude', tokens: 119, sharePercent: 11900 / 299, costUsd: 238, unpricedModels: [], unknownTokens: 0 },
+    { id: 'gemini', tool: 'gemini', tokens: 110, sharePercent: 11000 / 299, costUsd: 330, unpricedModels: [], unknownTokens: 0 },
+    { id: 'codex', tool: 'codex', tokens: 70, sharePercent: 7000 / 299, costUsd: 50, unpricedModels: ['codex-auto-review'], unknownTokens: 0 },
   ]);
   expect(overview.heatmap).toHaveLength(367);
   expect(overview.heatmap[0]).toEqual({ date: '2025-11-24', tokens: 0, costUsd: 0 });
@@ -67,7 +67,7 @@ it('从全部历史算概览、热力图、占比，退路同时排除 Gemini �
   const gemini = { included: false, reason: '合成退路' };
   const fallback = getOverview({ ...options, gemini });
   expect(fallback).toMatchObject({
-    gemini, totalTokens: 189, totalCost: { usd: 288, unpricedModels: ['codex-auto-review'] },
+    gemini, totalTokens: 189, totalCost: { usd: 288, unpricedModels: ['codex-auto-review'], unknownTokens: 0 },
     messages: 5, activeDays: 3, currentStreakDays: 2, activeMinutes: 6,
     peakDay: { date: '2026-11-23', tokens: 120 },
   });
@@ -92,7 +92,7 @@ it('先按每个请求的输入分档，再按组加总五类 token 并使用当
   const cost = vi.fn<PricingLookup['cost']>((_tool, model, counts, long) =>
     model === 'unlisted' ? null : billableTokens(counts) * (long ? 3 : 1));
   const options = deps(fakePricing({ threshold: (_tool, model) => model === 'tiered' ? 100 : null, cost }));
-  expect(getOverview(options).totalCost).toEqual({ usd: 1940, unpricedModels: ['unlisted'] });
+  expect(getOverview(options).totalCost).toEqual({ usd: 1940, unpricedModels: ['unlisted'], unknownTokens: 0 });
   expect(cost.mock.calls.filter((call) => call[1] === 'tiered')).toEqual([
     ['codex', 'tiered', { uncachedInput: 100, cacheWrite5m: 6, cacheWrite1h: 4, cacheRead: 8, output: 1012 }, false],
     ['codex', 'tiered', { uncachedInput: 211, cacheWrite5m: 12, cacheWrite1h: 3, cacheRead: 5, output: 39 }, true],
@@ -104,15 +104,15 @@ it('先按每个请求的输入分档，再按组加总五类 token 并使用当
     { start: '2026-11-25', totalTokens: 0, costUsd: 0, bySeries: {} },
   ]);
   expect(getOverview(deps(fakePricing({ cost: () => null }))).totalCost).toEqual({
-    usd: null, unpricedModels: ['tiered', 'unlisted'],
+    usd: null, unpricedModels: ['tiered', 'unlisted'], unknownTokens: 0,
   });
-  expect(getOverview(deps(fakePricing({ cost: () => 0 }))).totalCost).toEqual({ usd: 0, unpricedModels: [] });
+  expect(getOverview(deps(fakePricing({ cost: () => 0 }))).totalCost).toEqual({ usd: 0, unpricedModels: [], unknownTokens: 0 });
 });
 
 it('空库显示零费用和零消息，仍有空热力图和请求范围的空桶', () => {
   const overview = getOverview(deps());
   expect(overview).toMatchObject({
-    totalTokens: 0, totalCost: { usd: 0, unpricedModels: [] }, activeDays: 0, currentStreakDays: 0,
+    totalTokens: 0, totalCost: { usd: 0, unpricedModels: [], unknownTokens: 0 }, activeDays: 0, currentStreakDays: 0,
     activeMinutes: 0, peakDay: null, topModel: null, messages: 0, byTool: [], byModel: [],
   });
   expect(overview.heatmap.every((day) => day.tokens === 0 && day.costUsd === 0)).toBe(true);
@@ -194,7 +194,7 @@ it.each(trendFixtures)('$range 柱状和 K 线按本地日或周分桶，图例�
   const legend = [{ id: 'alpha', tokens: alpha }, { id: 'beta', tokens: 250 }, { id: 'gamma', tokens: 80 }]
     .sort((a, b) => b.tokens - a.tokens);
   expect(barData.series.map(({ id, tokens }) => ({ id, tokens }))).toEqual(legend);
-  expect(barData.series.find(({ id }) => id === 'beta')).toMatchObject({ costUsd: null, unpricedModels: ['beta'] });
+  expect(barData.series.find(({ id }) => id === 'beta')).toMatchObject({ costUsd: null, unpricedModels: ['beta'], unknownTokens: 0 });
   expect(candleData.series).toEqual(barData.series);
   expect(barData.kline).toBeNull();
   expect(candleData.bars).toBeNull();
@@ -237,7 +237,7 @@ it('工具图例使用 gemini id，退路后全部范围从仍计入的最早一
   });
   expect(withGemini.series.map(({ id }) => id)).toEqual(['gemini', 'codex']);
   expect(getOverview(deps()).byModel).toEqual([
-    { id: 'same-name', tool: 'gemini', tokens: 60, sharePercent: 100, costUsd: 60, unpricedModels: [] },
+    { id: 'same-name', tool: 'gemini', tokens: 60, sharePercent: 100, costUsd: 60, unpricedModels: [], unknownTokens: 0 },
   ]);
   const gemini = { included: false, reason: '合成退路' };
   const fallback = getTrends({ ...deps(), gemini }, query);
@@ -301,4 +301,24 @@ it('按工具按模型厂商分：Zed 的用量按模型名归到 DeepSeek、Cla
   const trends = getTrends(deps(), { groupBy: 'tool', chart: 'bars', range: '7d', include: null });
   expect(trends.series.map(({ id }) => id)).toEqual(['claude', 'deepseek', 'codex', 'gemini', 'other']);
   expect(usedModels(store)).toContainEqual({ tool: 'zed', model: 'deepseek/deepseek-v4-flash', tokens: 50 });
+});
+
+it('没写模型名的用量照常计入，但不算「没单价的模型」，单独记 token 数，设置里也不列', () => {
+  store.upsertEvents([
+    event('priced', november(24), 'alpha', 100),
+    event('codex-unknown', november(24, 13), 'unknown', 30, { tool: 'codex' }),
+    event('gemini-unknown', november(24, 14), 'gemini-model-0', 20, { tool: 'antigravity' }),
+    event('unpriced', november(24, 15), 'unlisted', 10, { tool: 'codex' }),
+  ]);
+  const pricing = fakePricing({ cost: (_tool, model, counts) => (model === 'alpha' ? billableTokens(counts) : null) });
+  const overview = getOverview(deps(pricing));
+  expect(overview.totalTokens).toBe(160);
+  expect(overview.totalCost).toEqual({ usd: 100, unpricedModels: ['unlisted'], unknownTokens: 50 });
+  // 两家的占位名合成一行 unknown
+  expect(overview.byModel.find(({ id }) => id === 'unknown')).toMatchObject({ tokens: 50, costUsd: null, unpricedModels: [], unknownTokens: 50 });
+  expect(overview.byModel.some(({ id }) => id === 'gemini-model-0')).toBe(false);
+  expect(overview.byTool.find(({ id }) => id === 'codex')).toMatchObject({ costUsd: null, unpricedModels: ['unlisted'], unknownTokens: 30 });
+  const trends = getTrends(deps(pricing), { groupBy: 'model', chart: 'bars', range: '7d', include: null });
+  expect(trends.series.find(({ id }) => id === 'unknown')).toMatchObject({ tokens: 50, unknownTokens: 50 });
+  expect(usedModels(store).map(({ model }) => model).sort()).toEqual(['alpha', 'unlisted']);
 });

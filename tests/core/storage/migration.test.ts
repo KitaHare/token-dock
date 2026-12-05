@@ -262,3 +262,23 @@ it('重新打开第 4 版用量库时只清除越界的开始和活动时间', a
     { sessionId: 'normal', firstTs: ts - 30_000, lastTs: ts },
   ]);
 });
+
+it('打开库时把 Antigravity 内部别名下存的用量改到基础模型上，其他工具的同名记录不动', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-alias-'));
+  const file = join(dir.path, 'usage.db');
+  const old = UsageStore.open(file);
+  old.upsertEvents([
+    { ...event('antigravity:s:1', 's'), tool: 'antigravity', model: 'gemini-4-neon-control' },
+    { ...event('antigravity:s:2', 's'), tool: 'antigravity', model: 'gemini-4-argon-trial' },
+    { ...event('antigravity:s:3', 's'), tool: 'antigravity', model: 'gemini-4-neon' },
+    { ...event('zed:s:1', 's'), tool: 'zed', model: 'gemini-4-neon-control' },
+  ]);
+  old.close();
+  const store = UsageStore.open(file);
+  expect(store.modelTokenTotals()).toEqual([
+    { tool: 'antigravity', model: 'gemini-4-neon', tokens: 30 },
+    { tool: 'antigravity', model: 'gemini-4-argon', tokens: 15 },
+    { tool: 'zed', model: 'gemini-4-neon-control', tokens: 15 },
+  ]);
+  store.close();
+});

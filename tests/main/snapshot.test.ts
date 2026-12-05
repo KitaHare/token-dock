@@ -15,7 +15,7 @@ const metrics: DockMetrics = {
   monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 0, zed: 0 },
   activeSessions: { total: 3, byTool: { claude: 1, codex: 2, antigravity: 0, zed: 0 } },
   tokensPerSecond: 98,
-  todayCost: { usd: null, unpricedModels: [] },
+  todayCost: { usd: null, unpricedModels: [], unknownTokens: 0 },
   todayCostByTool: { claude: null, codex: null, antigravity: null, zed: null },
   monthCostByTool: { claude: null, codex: null, antigravity: null, zed: null },
   todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [] },

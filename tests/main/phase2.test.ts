@@ -28,7 +28,7 @@ const metrics: DockMetrics = {
   monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 96_300_000, zed: 0 },
   activeSessions: { total: 2, byTool: { claude: 1, codex: 1, antigravity: 0, zed: 0 } },
   tokensPerSecond: 98,
-  todayCost: { usd: 86.2, unpricedModels: ['codex-auto-review'] },
+  todayCost: { usd: 86.2, unpricedModels: ['codex-auto-review'], unknownTokens: 0 },
   todayCostByTool: { claude: 18.4, codex: 67.38, antigravity: 0.42, zed: 0 },
   monthCostByTool: { claude: 612.3, codex: 401.95, antigravity: 9.87, zed: 0 },
   todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [] },

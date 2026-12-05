@@ -171,7 +171,8 @@ export type TrendChartType = 'bars' | 'kline';
 export type TrendRange = '7d' | '30d' | '90d' | '1y' | 'all';
 
 /** 合计费用：只加有单价的；范围里有用量但全部没单价时 usd 为 null；没有用量时为 0。 */
-export interface CostSummary { usd: number | null; unpricedModels: string[] }
+/** unknownTokens：日志里没写模型名的 token（照常计入用量，但算不出费用，也不算在「没单价的模型」里）。 */
+export interface CostSummary { usd: number | null; unpricedModels: string[]; unknownTokens: number }
 
 export interface HeatmapCell { date: string; tokens: number; costUsd: number | null }
 
@@ -185,6 +186,8 @@ export interface BreakdownItem {
   /** 这一行的费用；这一行全部没有单价时为 null。 */
   costUsd: number | null;
   unpricedModels: string[];
+  /** 这一行里没写模型名的 token。 */
+  unknownTokens: number;
 }
 
 export interface OverviewData {

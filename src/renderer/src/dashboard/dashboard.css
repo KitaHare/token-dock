@@ -80,7 +80,8 @@
 .dnote b { color: var(--text); }
 .dprog { display: inline-block; vertical-align: middle; width: 80px; height: 3px; margin-left: 8px; border-radius: 2px; background: rgba(0, 0, 0, 0.3); overflow: hidden; }
 .dprog i { display: block; height: 100%; background: var(--text-2); }
-.dfoot { margin-top: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: var(--fs-s); color: var(--text-3); line-height: 1.6; }
+/* 跟在内容后面（不再用 margin-top: auto 顶到窗口底，用户 2026-12-05：离上面太远） */
+.dfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: var(--fs-s); color: var(--text-3); line-height: 1.6; }
 /* 费用说明：平时一个小提示，悬停或聚焦时往上展开全文（用户 2026-12-04：整行注释太突兀） */
 .feehint { position: relative; display: inline-flex; align-items: center; gap: 4px; cursor: default; border-radius: 4px; }
 .feehint .icon { width: 13px; height: 13px; }

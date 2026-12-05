@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, Info, Minus, RefreshCw, X } from 'lucide-react';
 import type { OverviewData, ResizeEdge, TrendsData, TrendsQuery } from '@shared/contracts';
+import { formatTokens } from '@shared/format';
 import { api } from '../state';
 import { Overview } from './Overview';
 import { Trends } from './Trends';
@@ -94,7 +95,7 @@ export function Dashboard() {
     await api.refreshNow();
     const ok = await fetchAll();
     setRefreshing('done');
-    setLive(ok ? '仪表盘数据已刷新' : '仪表盘这次没读到数据');
+    setLive(ok ? '仪表盘数据已刷新' : '仪表盘数据读取失败');
     rootRef.current?.querySelector<HTMLElement>('[data-act="refresh"]')?.focus();
     setTimeout(() => setRefreshing('idle'), 1000);
   }
@@ -130,16 +131,17 @@ export function Dashboard() {
   const empty = load === 'ready' && overview !== null && overview.totalTokens === 0;
   const bare = load !== 'ready' || empty;
   const gemini = overview?.gemini ?? { included: true, reason: null };
-  const feeNote = (unpriced: string[], extra = '') => (
-    // 费用说明平时收成一个小提示，鼠标移上去（或键盘聚焦）才展开全文和「去设置里填单价」
+  const feeNote = (unpriced: string[], unknownTokens: number, extra = '') => (
+    // 费用说明平时收成一个小提示，鼠标移上去（或键盘聚焦）才展开全文和「去设置填写单价」
     <div className="dfoot">
       {extra && <span>{extra}</span>}
       <span className="feehint" tabIndex={0} aria-describedby="fee-pop">
         <Info className="icon" aria-hidden="true" />
-        <span>费用是估算{unpriced.length > 0 ? `，${unpriced.length} 个模型没单价` : ''}</span>
+        <span>费用为估算{unpriced.length > 0 ? ` · ${unpriced.length} 个模型缺单价` : ''}</span>
         <span className="feepop" id="fee-pop" role="tooltip">
-          费用按 LiteLLM 公开单价折算（美元），不是订阅的实际花费。
-          {unpriced.length > 0 && <>不含 {unpriced.length} 个没有单价的模型（{unpriced.join('、')}）。<button className="linkbtn" onClick={() => api.openSettings('pricing')}>去设置里填单价</button></>}
+          按 LiteLLM 公开的 API 单价折算（美元），不代表订阅的实际支出。
+          {unknownTokens > 0 && <>另有 {formatTokens(unknownTokens)} token 的记录没写模型名，无法计费，已计入用量。</>}
+          {unpriced.length > 0 && <>未计入 {unpriced.length} 个缺少单价的模型（{unpriced.join('、')}）。<button className="linkbtn" onClick={() => api.openSettings('pricing')}>去设置填写单价</button></>}
         </span>
       </span>
     </div>
@@ -154,15 +156,15 @@ export function Dashboard() {
       <div className="dempty" role="alert">
         <CircleAlert className="icon" aria-hidden="true" />
         <b>暂时读不到统计数据</b>
-        <span>后台统计服务没有响应。点下面的按钮重试；还是不行，就从托盘图标的右键菜单退出 TokenDock 再打开。</span>
+        <span>后台统计服务没有响应。请点下方按钮重试；如果仍然不行，可从托盘图标的右键菜单退出 TokenDock 后重新打开。</span>
         <button className="btn" onClick={() => { setLoad('loading'); void fetchAll(query); }}>重新读取</button>
       </div>
     );
   } else if (empty) {
-    body = <div className="dempty"><b>还没有用量记录</b><span>用一次 Claude Code、Codex 或 Antigravity，这里就会出现统计。小条上的额度不受影响。</span></div>;
+    body = <div className="dempty"><b>还没有用量记录</b><span>使用 Claude Code、Codex 或 Antigravity 后，这里会显示统计。小条上的额度不受影响。</span></div>;
   } else {
     const banner = !gemini.included && (
-      <div className="dnote"><CircleAlert className="icon" aria-hidden="true" /><span><b>Gemini 的 token 暂未计入</b>　{gemini.reason ?? 'Antigravity 的记录格式没能核实，计入了可能不准。'}Gemini 的额度照常显示在小条上。</span></div>
+      <div className="dnote"><CircleAlert className="icon" aria-hidden="true" /><span><b>Gemini 的 token 暂未计入</b>　{gemini.reason ?? 'Antigravity 的记录格式尚未核实，计入后可能不准确。'}Gemini 的额度照常显示在小条上。</span></div>
     );
     body = (
       <>

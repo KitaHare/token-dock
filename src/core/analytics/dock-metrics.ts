@@ -71,7 +71,7 @@ export function getDockMetrics(
 
   return {
     todayTokens: today.tokens, todayByTool: todayTools.tokens, monthByTool: monthTools.tokens,
-    todayCost: pricing === null ? { usd: null, unpricedModels: [] } : today.cost,
+    todayCost: pricing === null ? { usd: null, unpricedModels: [], unknownTokens: 0 } : today.cost,
     todayCostByTool: todayTools.costs, monthCostByTool: monthTools.costs,
     todayUnpricedByTool: todayTools.unpricedModels, monthUnpricedByTool: monthTools.unpricedModels,
     activeSessions: { total: active.claude + active.codex + active.antigravity, byTool: active },

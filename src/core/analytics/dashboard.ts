@@ -4,6 +4,7 @@ import type {
 import type { UsageStore } from '../storage/usage-store';
 import type { PricingLookup, Tool } from '../types';
 import { usageToolId } from './vendor';
+import { breakdownModelId, isUnknownModel } from '../../shared/models';
 
 export interface DashboardDeps {
   store: UsageStore;
@@ -30,6 +31,7 @@ interface UsageTotals {
   tokens: number;
   usd: number | null;
   unpricedModels: Set<string>;
+  unknownTokens: number;
 }
 
 interface BreakdownTotals extends UsageTotals {
@@ -60,14 +62,16 @@ export function priceUsageBuckets(
 }
 
 function emptyTotals(): UsageTotals {
-  return { tokens: 0, usd: null, unpricedModels: new Set() };
+  return { tokens: 0, usd: null, unpricedModels: new Set(), unknownTokens: 0 };
 }
 
 function addUsage(totals: UsageTotals, usage: PricedUsage): void {
   totals.tokens += usage.tokens;
   if (usage.tokens === 0) return;
-  if (usage.usd === null) totals.unpricedModels.add(usage.model);
-  else totals.usd = (totals.usd ?? 0) + usage.usd;
+  if (usage.usd !== null) totals.usd = (totals.usd ?? 0) + usage.usd;
+  // 没写模型名的记录没法填单价，单独记 token 数，不算进「没单价的模型」
+  else if (isUnknownModel(usage.model)) totals.unknownTokens += usage.tokens;
+  else totals.unpricedModels.add(usage.model);
 }
 
 function costUsd(totals: UsageTotals): number | null {
@@ -75,7 +79,7 @@ function costUsd(totals: UsageTotals): number | null {
 }
 
 function costSummary(totals: UsageTotals): CostSummary {
-  return { usd: costUsd(totals), unpricedModels: [...totals.unpricedModels].sort() };
+  return { usd: costUsd(totals), unpricedModels: [...totals.unpricedModels].sort(), unknownTokens: totals.unknownTokens };
 }
 
 /** @internal 小条和悬停卡复用仪表盘的费用合计口径。 */
@@ -86,7 +90,7 @@ export function summarizeUsage(rows: readonly PricedUsage[]): { tokens: number; 
 }
 
 function seriesId(groupBy: TrendGroupBy, usage: PricedUsage): string {
-  return groupBy === 'tool' ? usageToolId(usage.tool, usage.model) : usage.model;
+  return groupBy === 'tool' ? usageToolId(usage.tool, usage.model) : breakdownModelId(usage.model);
 }
 
 function addBreakdown(groups: Map<string, BreakdownTotals>, id: string, usage: PricedUsage): void {
@@ -108,7 +112,7 @@ function breakdownItems(groups: Map<string, BreakdownTotals>, totalTokens: numbe
     return {
       id, tool, tokens: group.tokens,
       sharePercent: totalTokens === 0 ? 0 : 100 * group.tokens / totalTokens,
-      costUsd: costUsd(group), unpricedModels: [...group.unpricedModels].sort(),
+      costUsd: costUsd(group), unpricedModels: [...group.unpricedModels].sort(), unknownTokens: group.unknownTokens,
     };
   }).sort((a, b) => b.tokens - a.tokens || a.id.localeCompare(b.id));
 }
@@ -184,7 +188,7 @@ export function getOverview({ store, pricing, now, gemini }: DashboardDeps): Ove
     }
     addUsage(totals, usage);
     addUsage(day, usage);
-    addBreakdown(models, usage.model, usage);
+    addBreakdown(models, breakdownModelId(usage.model), usage);
     addBreakdown(tools, usageToolId(usage.tool, usage.model), usage);
     messages += usage.events;
   }
@@ -294,6 +298,7 @@ export function getTrends({ store, pricing, now, gemini }: DashboardDeps, query:
   };
 }
 
+/** 设置里「模型价格」列出的模型；没写模型名的占位名没法填单价，不列。 */
 export function usedModels(store: UsageStore): { tool: Tool; model: string; tokens: number }[] {
-  return store.modelTokenTotals();
+  return store.modelTokenTotals().filter(({ model }) => !isUnknownModel(model));
 }
