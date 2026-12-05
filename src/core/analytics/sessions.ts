@@ -16,14 +16,24 @@ export function runningRoots(store: UsageStore, tool: Tool, now: number) {
 }
 
 /**
- * recentOutput：最近 1 分钟各个根会话的输出 token。不给就从库里按用量时间算；
- * Gemini 的用量时间是一步开始的时间，小条的 tok/s 按导入时看到的输出摊算，这里也传同一份进来。
+ * recentOutput：最近 1 分钟各个会话的输出 token。不给就从库里按用量时间算。
+ * Gemini 传入按导入时间摊算的输出，在这里把子对话的输出并到直接父会话。
  */
 export function getActiveSessions(
   store: UsageStore, pricing: PricingLookup | null, tool: Tool, now: number, recentOutput?: ReadonlyMap<string, number>,
 ): { total: number; list: ActiveSession[] } {
   const roots = runningRoots(store, tool, now);
-  const output = recentOutput ?? (roots.length > 0 ? store.outputByRoot(tool, now - RATE_WINDOW_MS, now) : new Map<string, number>());
+  if (roots.length === 0) return { total: 0, list: [] };
+
+  let output = recentOutput ?? store.outputByRoot(tool, now - RATE_WINDOW_MS, now);
+  if (tool === 'antigravity' && recentOutput) {
+    const byRoot = new Map<string, number>();
+    for (const [sessionId, tokens] of recentOutput) {
+      const rootId = store.sessionRootId(tool, sessionId);
+      byRoot.set(rootId, (byRoot.get(rootId) ?? 0) + tokens);
+    }
+    output = byRoot;
+  }
   const list = roots.slice(0, SESSION_LIST_LIMIT).map(({ sessionId, lastActiveAt }): ActiveSession => {
     const { title, firstTs, lastModel, contextTokens, contextLimit, subagents } = store.rootSessionDetails(tool, sessionId);
     const lastActive = new Date(lastActiveAt);

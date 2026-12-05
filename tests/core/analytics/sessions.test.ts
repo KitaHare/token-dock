@@ -84,17 +84,43 @@ it('每个会话的速率：最近 1 分钟的输出（子代理算到根会话�
   }
 });
 
+it('Gemini 最近 1 分钟的输出只归到本工具的直接父会话', () => {
+  const store = UsageStore.open(':memory:');
+  try {
+    const gemini = { tool: 'antigravity' } as const;
+    store.upsertSession(session('root', now - 4_000, gemini));
+    store.upsertSession(session('child', now - 1_000, { ...gemini, parentSessionId: 'root' }));
+    store.upsertSession(session('grandchild', now - 2_000, { ...gemini, parentSessionId: 'child' }));
+    store.upsertSession(session('standalone', now - 3_000, gemini));
+    store.upsertSession(session('standalone', now - 3_000, { tool: 'codex', parentSessionId: 'root' }));
+    const recentOutput = new Map([
+      ['root', 449.5], ['child', 269.5], ['grandchild', 300], ['standalone', 180],
+    ]);
+
+    expect(getActiveSessions(store, null, 'antigravity', now, recentOutput).list).toMatchObject([
+      { sessionId: 'root', tokensPerSecond: 12 },
+      { sessionId: 'child', tokensPerSecond: 5 },
+      { sessionId: 'standalone', tokensPerSecond: 3 },
+    ]);
+  } finally {
+    store.close();
+  }
+});
+
 it('只有子会话先入库时仍能汇总根会话的用量和活动', () => {
   const store = UsageStore.open(':memory:');
   try {
     store.upsertSession(session('child', now - 10, { tool: 'codex', parentSessionId: 'root', contextTokens: 400 }));
-    store.upsertEvents([event('reply', now - 10, 'gpt-fixture', 40, { tool: 'codex' })]);
+    store.upsertEvents([
+      event('reply', now - 10, 'gpt-fixture', 40, { tool: 'codex' }),
+      event('child-reply', now - 10, 'gpt-fixture', 40, { tool: 'codex', sessionId: 'child', output: 120 }),
+    ]);
     expect(getActiveSessions(store, null, 'codex', now)).toEqual({
       total: 1,
       list: [{
         sessionId: 'root', title: null, startedAt: new Date(firstTs).toISOString(), modelsCount: 1,
         primaryModel: 'gpt-fixture', subagents: 1, lastActiveAt: new Date(now - 10).toISOString(),
-        isRunning: true, totalTokens: 40, contextPercent: null, tokensPerSecond: 0,
+        isRunning: true, totalTokens: 200, contextPercent: null, tokensPerSecond: 2,
       }],
     });
   } finally {

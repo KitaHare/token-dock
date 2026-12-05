@@ -17,6 +17,8 @@ export function isLowBalance(amount: number, currency: string): boolean {
 
 /** 各家悬停卡里最多列几个运行中的会话（R-012）。 */
 const CARD_SESSIONS = 5;
+/** 小条「会话」悬停卡的合并列表上限。 */
+export const RUNNING_LIST_LIMIT = 8;
 /** 会话来自哪个工具，就算在哪一家的头上。 */
 const SESSION_PROVIDER: Record<Tool, ProviderId | null> = { claude: 'claude', codex: 'codex', antigravity: 'gemini', zed: null };
 
@@ -29,7 +31,7 @@ function runningSessions(input: SnapshotInput): DockSnapshot['running'] {
     if (provider && sess) for (const session of sess.list) list.push({ ...session, provider });
   }
   list.sort((a, b) => b.tokensPerSecond - a.tokensPerSecond || b.lastActiveAt.localeCompare(a.lastActiveAt));
-  return { total: input.metrics.activeSessions.total, list };
+  return { total: input.metrics.activeSessions.total, list: list.slice(0, RUNNING_LIST_LIMIT) };
 }
 
 export const DISPLAY_NAMES: Record<ProviderId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek' };

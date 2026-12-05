@@ -217,6 +217,7 @@ export class UsageStore implements QuotaStore {
         ON CONFLICT (tool, sessionId) DO UPDATE SET parentSessionId = excluded.parentSessionId
       `),
       sessionLastTs: db.prepare('SELECT lastTs FROM sessions WHERE tool = ? AND sessionId = ?'),
+      sessionRootId: db.prepare('SELECT COALESCE(parentSessionId, sessionId) AS rootId FROM sessions WHERE tool = ? AND sessionId = ?'),
       getCursor: db.prepare('SELECT * FROM file_cursors WHERE path = ?'),
       setCursor: db.prepare(`
         INSERT INTO file_cursors (path, tool, headHash, offset, size, mtimeMs, state, lastEventTs)
@@ -551,6 +552,11 @@ export class UsageStore implements QuotaStore {
       if (gap <= 300_000) elapsed += gap;
     }
     return elapsed;
+  }
+
+  /** 查一层父会话；没有父会话或还未入库时用自己的 id。 */
+  sessionRootId(tool: Tool, sessionId: string): string {
+    return (this.statements.sessionRootId.get(tool, sessionId)?.rootId as string | undefined) ?? sessionId;
   }
 
   /** 某段时间里各个根会话（子代理的算到父会话上）的输出 token 合计。 */
