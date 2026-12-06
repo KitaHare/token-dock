@@ -1,0 +1,296 @@
+import { ChildProcess, type SpawnOptions } from 'node:child_process';
+import { mkdir, mkdtempDisposable, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, win32 } from 'node:path';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { MAC_ARM64_ASSET, WINDOWS_ASSET } from '../../../src/core/update/release';
+import { extractZip, ZipError } from '../../../src/core/update/zip-extract';
+import { createDarwinUpdateDriver } from '../../../src/main/darwin/updater';
+import type { ApplyConfig } from '../../../src/main/update/driver';
+import { APPLY_PS1 } from '../../../src/main/win32/apply-script';
+import { createWin32UpdateDriver } from '../../../src/main/win32/updater';
+
+vi.mock('../../../src/core/update/zip-extract', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/core/update/zip-extract')>(),
+  extractZip: vi.fn(),
+}));
+
+const env = {
+  OneDrive: 'C:\\Users\\fixture\\OneDrive',
+  ProgramFiles: 'C:\\Program Files',
+  'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+  SystemRoot: 'C:\\Windows',
+  TEMP: 'C:\\SyntheticTemp',
+};
+const home = 'C:\\Users\\fixture';
+const freeSpace = { bsize: 4096, bavail: 200_000 };
+const packageFiles = [
+  'LICENSE', 'LICENSES.chromium.html', 'TokenDock.exe', 'chrome_100_percent.pak', 'chrome_200_percent.pak',
+  'd3dcompiler_47.dll', 'dxcompiler.dll', 'electron_wer.dll', 'ffmpeg.dll', 'icudtl.dat',
+  'resources.pak', 'snapshot_blob.bin', 'v8_context_snapshot.bin', 'version', 'vk_swiftshader.dll',
+  'vk_swiftshader_icd.json', 'vulkan-1.dll',
+];
+const exe = 'TokenDock.exe';
+const koffi = join('resources', 'app.asar.unpacked', 'node_modules', '@koromix', 'koffi-win32-x64', 'win32_x64', 'koffi.node');
+
+async function setup(root: string) {
+  const appDir = join(root, 'TokenDock');
+  const dataDir = join(root, 'data');
+  const tempDir = join(root, 'temp');
+  await Promise.all([mkdir(appDir), mkdir(dataDir), mkdir(tempDir)]);
+  return { appDir, dataDir, tempDir, options: { env, home, tempDir }, context: { appDir, isPackaged: true, needBytes: 650 * 1024 * 1024 } };
+}
+
+beforeEach(() => {
+  vi.mocked(extractZip).mockReset();
+});
+
+it('开发版预检立即返回 dev-mode', async () => {
+  const driver = createWin32UpdateDriver({ env, home, tempDir: 'C:\\SyntheticNodeTemp' });
+  expect(driver).toMatchObject({ supported: true, assetName: WINDOWS_ASSET });
+  await expect(driver.preflight({ appDir: 'D:\\', isPackaged: false, needBytes: 1 })).resolves.toEqual({ code: 'dev-mode' });
+});
+
+it.each([
+  ['d:\\', 'D 盘根目录'],
+  ['c:/somewhere/..', 'C 盘根目录'],
+  ['C:\\Users\\FIXTURE\\', '用户文件夹'],
+  ['C:/Users/fixture/dEsKtOp', '桌面'],
+  ['C:\\Users\\fixture\\.\\Downloads', '下载'],
+  ['C:\\Users\\fixture\\Documents\\', '文档'],
+  ['c:/users/fixture/OneDrive/desktop', '桌面'],
+  ['c:/users/fixture/onedrive/Documents', '文档'],
+  ['C:\\Program Files\\', 'Program Files'],
+  ['C:\\PROGRAM FILES (x86)', 'Program Files'],
+  ['C:/WINDOWS', 'Windows'],
+  ['C:/SyntheticTemp', '临时文件夹'],
+  ['C:\\SyntheticNodeTemp', '临时文件夹'],
+])('拒绝高危目录 %s，给出中文位置', async (appDir, placeName) => {
+  const driver = createWin32UpdateDriver({ env, home, tempDir: 'C:\\SyntheticNodeTemp' });
+  await expect(driver.preflight({ appDir, isPackaged: true, needBytes: 1 })).resolves.toEqual({
+    code: 'unsafe-dir', unsafeKind: 'system', placeName,
+  });
+});
+
+it.each([
+  { description: '真实打包清单', files: packageFiles },
+  { description: '发布 zip 清单', files: [...packageFiles, 'TokenDock-LICENSE.txt', 'TokenDock-README.md'] },
+])('$description 通过纯净度检查，写入探针不残留', async ({ files }) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  const { appDir, options, context } = await setup(dir.path);
+  const directories = ['locales', 'resources'];
+  await Promise.all(directories.map((name) => mkdir(join(appDir, name))));
+  await Promise.all(files.map((name) => writeFile(join(appDir, name), 'synthetic')));
+  const statfs = vi.fn(async (_parent: string) => freeSpace);
+  const driver = createWin32UpdateDriver({ ...options, statfs });
+  await expect(driver.preflight(context)).resolves.toBeNull();
+  expect(statfs).toHaveBeenCalledExactlyOnceWith(dir.path);
+  expect((await readdir(appDir)).sort()).toEqual([...files, ...directories].sort());
+  expect((await readdir(dir.path)).sort()).toEqual(['TokenDock', 'data', 'temp']);
+});
+
+it('混入 notes.txt 时拒绝整个文件夹，原文件仍在', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  const { appDir, options, context } = await setup(dir.path);
+  const notes = join(appDir, 'notes.txt');
+  await writeFile(notes, 'synthetic notes');
+  await expect(createWin32UpdateDriver(options).preflight(context)).resolves.toEqual({ code: 'unsafe-dir', unsafeKind: 'mixed' });
+  expect(await readFile(notes, 'utf8')).toBe('synthetic notes');
+});
+
+it.each(['TokenDock', 'parent'])('%s 写不进去时返回 not-writable', async (denied) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  const { appDir, options, context } = await setup(dir.path);
+  const deniedDir = denied === 'TokenDock' ? appDir : dir.path;
+  const write = vi.fn<typeof writeFile>(async (dest, data, flags) => {
+    if (dirname(String(dest)) === deniedDir) throw new Error('synthetic denied');
+    return writeFile(dest, data, flags);
+  });
+  const statfs = vi.fn(async () => freeSpace);
+  const driver = createWin32UpdateDriver({ ...options, fs: { writeFile: write }, statfs });
+  await expect(driver.preflight(context)).resolves.toEqual({ code: 'not-writable' });
+  expect(statfs).not.toHaveBeenCalled();
+  expect(await readdir(appDir)).toEqual([]);
+  expect((await readdir(dir.path)).sort()).toEqual(['TokenDock', 'data', 'temp']);
+});
+
+it('空间不够时给出盘符和实际字节数', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  const { options, context } = await setup(dir.path);
+  const bavail = 20_000;
+  const bsize = 4096;
+  const driver = createWin32UpdateDriver({ ...options, statfs: async () => ({ bavail, bsize }) });
+  await expect(driver.preflight(context)).resolves.toEqual({
+    code: 'disk-full', needBytes: context.needBytes, freeBytes: bavail * bsize,
+    drive: /^([a-z]):/i.exec(context.appDir)?.[1]?.toUpperCase(),
+  });
+});
+
+async function writeExtractedFiles(staging: string, emptyOrMissing?: string) {
+  const asar = join('resources', 'app.asar');
+  for (const name of [exe, asar, koffi]) {
+    if (name === emptyOrMissing && name === koffi) continue;
+    const file = join(staging, name);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, name === emptyOrMissing ? '' : 'synthetic');
+  }
+}
+
+it('用空的暂存目录解压，转发进度和信号，核对 asar 版本', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  const { options } = await setup(dir.path);
+  const staging = join(dir.path, 'staging');
+  const zip = join(dir.path, 'package.zip');
+  const signal = new AbortController().signal;
+  const onProgress = vi.fn();
+  const readAsarVersion = vi.fn(async () => '0.4.0');
+  vi.mocked(extractZip).mockImplementation(async (_zip, dest, options) => {
+    expect(await readdir(dest)).toEqual([]);
+    await writeExtractedFiles(dest);
+    options?.onProgress?.(100, 100);
+  });
+  const driver = createWin32UpdateDriver({ ...options, readAsarVersion });
+  await expect(driver.extractAndVerify(zip, staging, '0.4.0', signal, onProgress)).resolves.toBeNull();
+  expect(extractZip).toHaveBeenCalledExactlyOnceWith(zip, staging, { signal, onProgress });
+  expect(onProgress).toHaveBeenCalledExactlyOnceWith(100, 100);
+  expect(readAsarVersion).toHaveBeenCalledExactlyOnceWith(join(staging, 'resources', 'app.asar'));
+});
+
+it.each([exe, join('resources', 'app.asar'), koffi, 'version'])('包里 %s 不对时拒绝替换', async (invalid) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  const { options } = await setup(dir.path);
+  vi.mocked(extractZip).mockImplementation((_zip, dest) => writeExtractedFiles(dest, invalid));
+  const driver = createWin32UpdateDriver({ ...options, readAsarVersion: async () => invalid === 'version' ? '0.3.1' : '0.4.0' });
+  await expect(driver.extractAndVerify(join(dir.path, 'package.zip'), join(dir.path, 'staging'), '0.4.0', new AbortController().signal))
+    .resolves.toBe('bad-package');
+});
+
+it('暂存目录里已有文件时不开始解压', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  const { options } = await setup(dir.path);
+  const staging = join(dir.path, 'staging');
+  await mkdir(staging);
+  await writeFile(join(staging, 'existing'), 'synthetic');
+  const driver = createWin32UpdateDriver(options);
+  await expect(driver.extractAndVerify(join(dir.path, 'package.zip'), staging, '0.4.0', new AbortController().signal))
+    .resolves.toBe('extract-failed');
+  expect(extractZip).not.toHaveBeenCalled();
+});
+
+it.each(['corrupt', 'aborted'] as const)('解压器报 %s 时按约定转换', async (code) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  const { options } = await setup(dir.path);
+  const error = new ZipError(code, 'synthetic');
+  vi.mocked(extractZip).mockRejectedValue(error);
+  const result = createWin32UpdateDriver(options).extractAndVerify(
+    join(dir.path, 'package.zip'), join(dir.path, 'staging'), '0.4.0', new AbortController().signal,
+  );
+  if (code === 'aborted') await expect(result).rejects.toBe(error);
+  else await expect(result).resolves.toBe('extract-failed');
+});
+
+function applyConfig(root: string): ApplyConfig {
+  const workDir = join(root, '.tokendock-update-work-123456abcdef');
+  const readyToken = 'a1'.repeat(12);
+  return {
+    parentPid: 10, appDir: join(root, 'TokenDock'), stagingDir: join(workDir, 'staging'), workDir,
+    backupDir: join(root, '.tokendock-update-backup-123456abcdef'), exeName: exe, readyToken,
+    readyFile: join(root, 'data', `update-ready-${readyToken}.ok`), resultFile: join(root, 'data', 'update-result.json'),
+    fromVersion: '0.3.1', toVersion: '0.4.0', waitExitTimeoutMs: 15_000, swapRetryTimeoutMs: 10_000,
+    launchReadyTimeoutMs: 60_000, stableGraceMs: 3_000,
+  };
+}
+
+it('启动绝对路径的 PowerShell，脚本带 BOM，参数无 BOM，出现 spawn 后才交接', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  const { options, tempDir } = await setup(dir.path);
+  const child = new ChildProcess();
+  const unref = vi.spyOn(child, 'unref').mockImplementation(() => {});
+  const spawn = vi.fn((_file: string, _args: string[], _options: SpawnOptions) => child);
+  const filtered = [
+    'ELECTRON_RUN_AS_NODE', 'electron_no_asar', 'NODE_OPTIONS', 'NODE_V8_COVERAGE',
+    'TOKENDOCK_UPDATE_VERIFY_TOKEN', 'TOKENDOCK_UPDATE_TEST_AUTOSTART',
+  ];
+  const extraEnv = Object.fromEntries(filtered.map((key) => [key, 'synthetic']));
+  const keep = { TOKENDOCK_DATA_DIR: 'isolated-data', CLAUDE_CONFIG_DIR: 'isolated-claude', https_proxy: 'synthetic-proxy' };
+  const driver = createWin32UpdateDriver({ ...options, spawn, env: { ...env, ...extraEnv, ...keep } });
+  const cfg = applyConfig(dir.path);
+  const resolved = vi.fn();
+  const launching = driver.launchApplyHelper(cfg).then(resolved);
+  await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+  expect(resolved).not.toHaveBeenCalled();
+  expect(unref).not.toHaveBeenCalled();
+  const [file, args, spawnOptions] = spawn.mock.calls[0]!;
+  expect(file).toBe(win32.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
+  const script = args[7]!;
+  const config = args[9]!;
+  expect(args).toEqual(['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, '-ConfigPath', config]);
+  expect(dirname(script)).toBe(dirname(config));
+  expect(dirname(dirname(script))).toBe(tempDir);
+  expect(basename(dirname(script))).toMatch(/^tokendock-updater-[0-9a-f]{12}$/);
+  expect(spawnOptions).toMatchObject({ detached: true, stdio: 'ignore', windowsHide: true, cwd: tempDir, env: { ...env, ...keep } });
+  expect(spawnOptions.shell).toBeUndefined();
+  for (const name of filtered) expect(Object.keys(spawnOptions.env ?? {})).not.toContain(name);
+  const scriptBytes = await readFile(script);
+  expect(scriptBytes.subarray(0, 3)).toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
+  expect(scriptBytes.subarray(3).toString('utf8')).toBe(APPLY_PS1);
+  const configText = await readFile(config, 'utf8');
+  expect(configText.startsWith('\uFEFF')).toBe(false);
+  expect(JSON.parse(configText)).toEqual(cfg);
+  child.emit('spawn');
+  await launching;
+  expect(unref).toHaveBeenCalledTimes(1);
+  expect(resolved).toHaveBeenCalledTimes(1);
+});
+
+it('替换脚本不能启动时抛错并清理临时脚本文件', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  const { options, tempDir } = await setup(dir.path);
+  const child = new ChildProcess();
+  const unref = vi.spyOn(child, 'unref').mockImplementation(() => {});
+  const spawn = vi.fn(() => child);
+  const driver = createWin32UpdateDriver({ ...options, spawn });
+  const error = new Error('synthetic spawn error');
+  const rejected = expect(driver.launchApplyHelper(applyConfig(dir.path))).rejects.toBe(error);
+  await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+  child.emit('error', error);
+  await rejected;
+  expect(unref).not.toHaveBeenCalled();
+  expect(await readdir(tempDir)).toEqual([]);
+});
+
+it('只清理超时残留，旧 exe 不在时保留备份', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  const { options, appDir, dataDir, tempDir } = await setup(dir.path);
+  const backup = join(dir.path, '.tokendock-update-backup-old');
+  const work = join(dir.path, '.tokendock-update-work-old');
+  const fresh = join(dir.path, '.tokendock-update-work-new');
+  const helper = join(tempDir, 'tokendock-updater-old');
+  const recentHelper = join(tempDir, 'tokendock-updater-new');
+  const ready = join(dataDir, 'update-ready-old.ok');
+  const recentReady = join(dataDir, 'update-ready-new.ok');
+  const age = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+  const setAge = (path: string, minutes: number) => utimes(path, age(minutes), age(minutes));
+  await Promise.all([backup, work, fresh, helper, recentHelper].map((path) => mkdir(path)));
+  await Promise.all([ready, recentReady].map((path) => writeFile(path, 'synthetic')));
+  await Promise.all([
+    setAge(backup, 11), setAge(work, 11), setAge(fresh, 9),
+    setAge(helper, 61), setAge(recentHelper, 59), setAge(ready, 61), setAge(recentReady, 59),
+  ]);
+  const driver = createWin32UpdateDriver(options);
+  await driver.cleanupStale(appDir, dataDir);
+  for (const path of [work, helper, ready]) await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect((await stat(backup)).isDirectory()).toBe(true);
+  await writeFile(join(appDir, exe), 'synthetic');
+  await driver.cleanupStale(appDir, dataDir);
+  await expect(stat(backup)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect((await stat(fresh)).isDirectory()).toBe(true);
+  expect(await readdir(tempDir)).toEqual([basename(recentHelper)]);
+  expect(await readdir(dataDir)).toEqual([basename(recentReady)]);
+});
+
+it('macOS 驱动是明确不支持的占位', async () => {
+  const driver = createDarwinUpdateDriver();
+  expect(driver).toMatchObject({ supported: false, assetName: MAC_ARM64_ASSET });
+  await expect(driver.preflight({ appDir: 'synthetic', needBytes: 1, isPackaged: true })).rejects.toThrow('macOS 还不支持');
+});

@@ -1,0 +1,203 @@
+import { spawn, type SpawnOptions } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, win32 } from 'node:path';
+import { WINDOWS_ASSET } from '../../core/update/release';
+import { extractZip, ZipError } from '../../core/update/zip-extract';
+import type { PlatformUpdateDriver } from '../update/driver';
+import { APPLY_PS1 } from './apply-script';
+
+interface Win32UpdateOptions {
+  fs?: Partial<Pick<typeof fs, 'lstat' | 'mkdir' | 'readFile' | 'readdir' | 'realpath' | 'rm' | 'stat' | 'unlink' | 'writeFile'>>;
+  spawn?: (file: string, args: string[], options: SpawnOptions) => Pick<ReturnType<typeof spawn>, 'once' | 'unref'>;
+  statfs?: (path: string) => Promise<{ bsize: number; bavail: number }>;
+  readAsarVersion?: (asarPath: string) => Promise<string>;
+  env?: NodeJS.ProcessEnv;
+  home?: string;
+  tempDir?: string;
+}
+
+const APP_FILES = /^(?:.*\.(?:dll|pak|bin|dat)|LICENSE.*|TokenDock.*|version|vk_swiftshader_icd\.json|debug\.log)$/i;
+const APP_DIRS = /^(?:locales|resources)$/i;
+const FILTERED_ENV = new Set([
+  'ELECTRON_RUN_AS_NODE', 'ELECTRON_NO_ASAR', 'NODE_OPTIONS', 'NODE_V8_COVERAGE',
+  'TOKENDOCK_UPDATE_VERIFY_TOKEN', 'TOKENDOCK_UPDATE_TEST_AUTOSTART',
+]);
+const MINUTE = 60_000;
+
+function normalizeDir(path: string): string {
+  return win32.normalize(path).replace(/\\+$/, '').toLowerCase();
+}
+
+function driveLetter(path: string): string | undefined {
+  return /^([a-z]):/i.exec(win32.parse(path).root)?.[1]?.toUpperCase();
+}
+
+function missing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
+}
+
+export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): PlatformUpdateDriver {
+  const files = { ...fs, ...opts.fs };
+  const spawnHelper = opts.spawn ?? spawn;
+  const statfs = opts.statfs ?? fs.statfs;
+  const env = opts.env ?? process.env;
+  const home = opts.home ?? homedir();
+  const tempDir = opts.tempDir ?? tmpdir();
+  const readAsarVersion = opts.readAsarVersion ?? (async (asar: string) => {
+    // Electron 的 fs 会把 asar 当成目录。
+    const metadata = JSON.parse(await files.readFile(join(asar, 'package.json'), 'utf8'));
+    return metadata.version;
+  });
+  const envValue = (name: string): string | undefined => {
+    const key = Object.keys(env).find((key) => key.toUpperCase() === name);
+    return key === undefined ? undefined : env[key];
+  };
+
+  function unsafePlace(appDir: string): string | undefined {
+    const normalized = normalizeDir(appDir);
+    const root = win32.parse(appDir).root;
+    if (root && win32.isAbsolute(appDir) && normalized === normalizeDir(root)) {
+      const drive = driveLetter(appDir);
+      return drive ? `${drive} 盘根目录` : '共享盘根目录';
+    }
+    const oneDrive = envValue('ONEDRIVE');
+    const places = new Map<string | undefined, string>([
+      [home, '用户文件夹'],
+      [win32.join(home, 'Desktop'), '桌面'],
+      [win32.join(home, 'Downloads'), '下载'],
+      [win32.join(home, 'Documents'), '文档'],
+      [oneDrive && win32.join(oneDrive, 'Desktop'), '桌面'],
+      [oneDrive && win32.join(oneDrive, 'Documents'), '文档'],
+      [envValue('PROGRAMFILES'), 'Program Files'],
+      [envValue('PROGRAMFILES(X86)'), 'Program Files'],
+      [envValue('SYSTEMROOT'), 'Windows'],
+      [envValue('TEMP'), '临时文件夹'],
+      [tempDir, '临时文件夹'],
+    ]);
+    for (const [dir, label] of places) {
+      if (dir && normalized === normalizeDir(dir)) return label;
+    }
+  }
+
+  async function checkWritable(dir: string): Promise<void> {
+    const probe = join(dir, `.tokendock-write-test-${randomBytes(6).toString('hex')}`);
+    await files.writeFile(probe, '', { flag: 'wx' });
+    await files.unlink(probe);
+  }
+
+  async function removeStale(dir: string, match: RegExp, kind: 'dir' | 'file', before: number): Promise<void> {
+    const entries = await files.readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
+      if (missing(error)) return [];
+      throw error;
+    });
+    let firstError: unknown;
+    for (const entry of entries) {
+      if (!match.test(entry.name) || (kind === 'dir' ? !entry.isDirectory() : !entry.isFile())) continue;
+      const path = join(dir, entry.name);
+      try {
+        if ((await files.lstat(path)).mtimeMs < before) {
+          await files.rm(path, { recursive: kind === 'dir', force: true });
+        }
+      } catch (error) {
+        if (!missing(error)) firstError ??= error;
+      }
+    }
+    if (firstError) throw firstError;
+  }
+
+  return {
+    supported: true,
+    assetName: WINDOWS_ASSET,
+    async preflight({ appDir, needBytes, isPackaged }) {
+      if (!isPackaged) return { code: 'dev-mode' };
+      let placeName = unsafePlace(appDir);
+      if (placeName) return { code: 'unsafe-dir', unsafeKind: 'system', placeName };
+      const parent = dirname(appDir);
+      try {
+        placeName = unsafePlace(await files.realpath(appDir));
+        if (placeName) return { code: 'unsafe-dir', unsafeKind: 'system', placeName };
+        if (!(await files.lstat(appDir)).isDirectory()) return { code: 'unsafe-dir', unsafeKind: 'mixed' };
+        const entries = await files.readdir(appDir, { withFileTypes: true });
+        if (entries.some((entry) => !(entry.isFile() && APP_FILES.test(entry.name)) &&
+                                    !(entry.isDirectory() && APP_DIRS.test(entry.name)))) {
+          return { code: 'unsafe-dir', unsafeKind: 'mixed' };
+        }
+        await checkWritable(appDir);
+        await checkWritable(parent);
+        const { bavail, bsize } = await statfs(parent);
+        const freeBytes = bavail * bsize;
+        if (freeBytes < needBytes) return { code: 'disk-full', drive: driveLetter(appDir), needBytes, freeBytes };
+        return null;
+      } catch {
+        return { code: 'not-writable' };
+      }
+    },
+    async extractAndVerify(zip, stagingDir, targetVersion, signal, onProgress) {
+      try {
+        await files.mkdir(stagingDir, { recursive: true });
+        if ((await files.readdir(stagingDir)).length > 0) return 'extract-failed';
+        await extractZip(zip, stagingDir, { signal, onProgress });
+      } catch (error) {
+        if (error instanceof ZipError && error.code === 'aborted') throw error;
+        return 'extract-failed';
+      }
+      const resources = join(stagingDir, 'resources');
+      const asar = join(resources, 'app.asar');
+      const koffi = join(resources, 'app.asar.unpacked', 'node_modules', '@koromix', 'koffi-win32-x64', 'win32_x64', 'koffi.node');
+      try {
+        for (const file of [join(stagingDir, 'TokenDock.exe'), asar, koffi]) {
+          const info = await files.stat(file);
+          if (!info.isFile() || info.size === 0) return 'bad-package';
+        }
+        return await readAsarVersion(asar) === targetVersion ? null : 'bad-package';
+      } catch {
+        return 'bad-package';
+      }
+    },
+    async launchApplyHelper(cfg) {
+      const systemRoot = envValue('SYSTEMROOT');
+      if (!systemRoot || !/^[a-z]:[\\/]/i.test(systemRoot)) throw new Error('缺少 Windows 系统目录');
+      const powershell = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const helperDir = join(tempDir, `tokendock-updater-${randomBytes(6).toString('hex')}`);
+      await files.mkdir(helperDir);
+      try {
+        const script = join(helperDir, 'apply.ps1');
+        const config = join(helperDir, 'config.json');
+        await files.writeFile(script, `\uFEFF${APPLY_PS1}`, 'utf8');
+        await files.writeFile(config, JSON.stringify(cfg), 'utf8');
+        const helperEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !FILTERED_ENV.has(name.toUpperCase())));
+        // Node 会自动把覆盖率目录加回显式传入的 env，除非 env 自己有这个属性。
+        Object.defineProperty(helperEnv, 'NODE_V8_COVERAGE', { value: undefined });
+        const child = spawnHelper(powershell, [
+          '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, '-ConfigPath', config,
+        ], { detached: true, stdio: 'ignore', windowsHide: true, cwd: tempDir, env: helperEnv });
+        await new Promise<void>((resolve, reject) => {
+          child.once('error', reject);
+          child.once('spawn', resolve);
+        });
+        child.unref();
+      } catch (error) {
+        await files.rm(helperDir, { recursive: true, force: true }).catch(() => {});
+        throw error;
+      }
+    },
+    async cleanupStale(appDir, dataDir) {
+      const parent = dirname(appDir);
+      const now = Date.now();
+      const results = await Promise.allSettled([
+        removeStale(parent, /^\.tokendock-update-work-.+$/i, 'dir', now - 10 * MINUTE),
+        (async () => {
+          const exe = await files.stat(join(appDir, 'TokenDock.exe')).catch((error: unknown) => {
+            if (!missing(error)) throw error;
+          });
+          if (exe?.isFile()) await removeStale(parent, /^\.tokendock-update-backup-.+$/i, 'dir', now - 10 * MINUTE);
+        })(),
+        removeStale(tempDir, /^tokendock-updater-.+$/i, 'dir', now - 60 * MINUTE),
+        removeStale(dataDir, /^update-ready-.+\.ok$/i, 'file', now - 60 * MINUTE),
+      ]);
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+    },
+  };
+}

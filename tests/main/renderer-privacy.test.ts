@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { installClaudeQuotaPlugin, readClaudePluginState } from '../../src/main/claude-plugin';
 import { buildSnapshot } from '../../src/main/core-host/snapshot';
+import { fetchLatestRelease } from '../../src/main/net/update-transport';
 import { DEFAULT_SETTINGS, IPC, type ActiveSession, type DockSnapshot, type InitialState, type Settings, type ViewName } from '../../src/shared/contracts';
 import { dockLayoutKey } from '../../src/shared/layout';
 
@@ -61,6 +62,8 @@ type RequestListener = (details: { url: string }, callback: (response: { cancel:
 const handle = vi.fn<(channel: string, listener: IpcListener) => void>();
 const on = vi.fn<(channel: string, listener: IpcListener) => void>();
 const onBeforeRequest = vi.fn<(listener: RequestListener) => void>();
+const openExternal = vi.fn(async (_url: string) => {});
+let unsupportedUpdates = false;
 
 vi.mock('electron', () => {
   const display = { bounds: { x: 0, y: 0, width: 1600, height: 1000 }, workArea: { x: 0, y: 0, width: 1600, height: 1000 }, scaleFactor: 1 };
@@ -68,6 +71,7 @@ vi.mock('electron', () => {
     app,
     BrowserWindow: TestWindow,
     ipcMain: { handle, on },
+    shell: { openExternal },
     session: { defaultSession: { webRequest: { onBeforeRequest } } },
     utilityProcess: { fork: () => core },
     screen: { on: vi.fn(), getPrimaryDisplay: () => display, getDisplayMatching: () => display, getCursorScreenPoint: () => ({ x: 0, y: 0 }) },
@@ -95,6 +99,20 @@ vi.mock('../../src/main/win32/registry', () => ({ deepSeekKeyInjectedAtStartup: 
 vi.mock('../../src/main/win32/ffi', () => ({ win32: vi.fn(), hwndOf: vi.fn(() => 1) }));
 vi.mock('../../src/main/win32/glass', () => ({ disableFrosted: vi.fn(), enableFrosted: vi.fn(() => true), isEnergySaverOn: vi.fn(() => false), setCorners: vi.fn() }));
 vi.mock('../../src/main/win32/window-pos', () => ({ setWindowRectPx: vi.fn() }));
+vi.mock('../../src/main/win32/updater', async () => {
+  const { createDarwinUpdateDriver } = await import('../../src/main/darwin/updater');
+  return {
+    createWin32UpdateDriver: () => unsupportedUpdates ? createDarwinUpdateDriver() : ({
+      supported: true,
+      assetName: 'TokenDock-win-x64.zip',
+      cleanupStale: async () => {},
+    }),
+  };
+});
+vi.mock('../../src/main/net/update-transport', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/main/net/update-transport')>(),
+  fetchLatestRelease: vi.fn(async () => ({ kind: 'not-found' })),
+}));
 
 const processEvents = ['exit', 'uncaughtException'] as const;
 const processEmitter: EventEmitter = process;
@@ -102,11 +120,14 @@ const originalListeners = new Map<string, Set<Function>>();
 
 beforeEach(() => {
   mockSettings = DEFAULT_SETTINGS;
+  unsupportedUpdates = false;
   for (const event of processEvents) originalListeners.set(event, new Set(processEmitter.listeners(event)));
   vi.resetModules();
   vi.clearAllMocks();
   vi.useFakeTimers();
   vi.stubEnv('TOKENDOCK_TEST_HOOK', undefined);
+  vi.stubEnv('TOKENDOCK_DATA_DIR', undefined);
+  vi.stubEnv('TOKENDOCK_UPDATE_VERIFY_TOKEN', undefined);
 });
 
 afterEach(() => {
@@ -127,6 +148,7 @@ async function startMain(isPackaged: boolean, devUrl?: string): Promise<void> {
   app.isPackaged = isPackaged;
   vi.stubEnv('ELECTRON_RENDERER_URL', devUrl);
   await import('../../src/main/index');
+  await vi.waitFor(() => expect(core.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'init' })));
 }
 
 function windowFor(view: ViewName): TestWindow {
@@ -397,6 +419,53 @@ it('Claude 插件状态和安装的 IPC 只接受设置窗口的主帧', async (
     await expect(call(settings)).resolves.toEqual(result);
     expect(operation).toHaveBeenCalledTimes(1);
   }
+});
+
+it('四个检查更新的 IPC 只接受设置窗口主帧，状态只推给设置窗口', async () => {
+  await startMain(true);
+  const dock = windowFor('dock');
+  setLayer(dock, 'autohide');
+  hoverFrom(dock);
+  openFrom(dock, IPC.openSettings);
+  openFrom(dock, IPC.openDashboard);
+  const settings = windowFor('settings');
+  const otherViews = ['dock', 'card', 'edge', 'dashboard'] as const;
+  function invoke(channel: string, win: TestWindow, senderFrame = win.webContents.mainFrame) {
+    const listener = handle.mock.calls.find(([name]) => name === channel)![1];
+    return listener({ sender: win.webContents, senderFrame });
+  }
+  for (const channel of [IPC.getUpdateState, IPC.startUpdate, IPC.cancelUpdate, IPC.openReleasePage]) {
+    for (const view of otherViews) expect(() => invoke(channel, windowFor(view)), view).toThrow('拒绝');
+    expect(() => invoke(channel, settings, { url: settings.webContents.mainFrame.url })).toThrow('拒绝');
+  }
+  expect(fetchLatestRelease).not.toHaveBeenCalled();
+  expect(openExternal).not.toHaveBeenCalled();
+  const state = invoke(IPC.getUpdateState, settings) as { supported: boolean };
+  expect(state).toMatchObject({ supported: process.platform === 'win32', phase: 'idle' });
+  await expect(invoke(IPC.openReleasePage, settings)).resolves.toEqual({ ok: true });
+
+  if (state.supported) {
+    expect(invoke(IPC.startUpdate, settings)).toMatchObject({ phase: 'checking' });
+    await vi.waitFor(() => expect(settings.webContents.send).toHaveBeenCalledWith(IPC.updateState, expect.objectContaining({ phase: 'up-to-date' })));
+    for (const view of otherViews) {
+      expect(windowFor(view).webContents.send.mock.calls.some(([channel]) => channel === IPC.updateState), view).toBe(false);
+    }
+  }
+});
+
+it('Mac 占位驱动仍返回状态，设置窗口也不能开始或取消检查', async () => {
+  unsupportedUpdates = true;
+  await startMain(true);
+  openFrom(windowFor('dock'), IPC.openSettings);
+  const { webContents } = windowFor('settings');
+  function invoke(channel: string) {
+    const listener = handle.mock.calls.find(([name]) => name === channel)![1];
+    return listener({ sender: webContents, senderFrame: webContents.mainFrame });
+  }
+  expect(invoke(IPC.getUpdateState)).toMatchObject({ supported: false, phase: 'idle' });
+  expect(() => invoke(IPC.startUpdate)).toThrow('拒绝');
+  expect(() => invoke(IPC.cancelUpdate)).toThrow('拒绝');
+  expect(fetchLatestRelease).not.toHaveBeenCalled();
 });
 
 // 主控读派活单 19 时改：没打包、也没配开发地址时（核对脚本直接跑构建结果），页面从包里的文件加载，要能用；回环 HTTP 照样拒绝
