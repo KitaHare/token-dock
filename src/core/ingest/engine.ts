@@ -73,6 +73,7 @@ export class IngestEngine {
   private readonly inFlight = new Map<string, Promise<boolean>>();
   private coldCheckDueAt = -Infinity;
   private readonly index: LogFileIndex;
+  private codexMtimes: Map<string, number> | null = null;
 
   constructor(private readonly options: IngestOptions) {
     this.index = new LogFileIndex(options.roots);
@@ -84,7 +85,8 @@ export class IngestEngine {
    */
   codexRollouts(): Array<CodexRollout & { knownMtimeMs: number | null }> | null {
     if (!this.index.ready) return null;
-    const mtimes = new Map(this.options.store.listCursors('codex').map((cursor) => [cursor.path, cursor.mtimeMs]));
+    const mtimes = this.codexMtimes ?? new Map(this.options.store.listCursors('codex').map((cursor) => [cursor.path, cursor.mtimeMs]));
+    this.codexMtimes = mtimes;
     return this.index.codexFiles().map(({ path, dateFolder, compressed = false }) => ({
       path, dateFolder, compressed, knownMtimeMs: mtimes.get(path) ?? null,
     }));
@@ -112,7 +114,11 @@ export class IngestEngine {
     try {
       const now = (this.options.now ?? Date.now)();
       const hotSince = now - (this.options.hotWindowMs ?? defaultHotWindowMs);
-      const cursors = new Map(this.options.store.listCursors().map((cursor) => [cursor.path, cursor]));
+      const logCursors = this.options.store.listCursors(['claude', 'codex']);
+      const cursors = new Map(logCursors.map((cursor) => [cursor.path, cursor]));
+      const codexMtimes = new Map<string, number>();
+      for (const cursor of logCursors) if (cursor.tool === 'codex') codexMtimes.set(cursor.path, cursor.mtimeMs);
+      this.codexMtimes = codexMtimes;
       const checkCold = pass === 'poll' && now >= this.coldCheckDueAt;
       if (checkCold) this.coldCheckDueAt = now + COLD_CHECK_INTERVAL_MS;
       // 平时轮询只看可能有新文件的地方，冷检查、首次导入、补历史时才完整列一遍
@@ -239,6 +245,7 @@ export class IngestEngine {
           });
           return added;
         });
+        if (tool === 'codex') this.codexMtimes?.set(path, mtimeMs);
         stats.eventsInserted += inserted;
         savedOffset = offset;
         batchLines = 0;

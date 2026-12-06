@@ -3,7 +3,12 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getActiveSessions, runningRoots } from '../../../src/core/analytics/sessions';
-import { AntigravityIngest, PENDING_WAIT_MS } from '../../../src/core/ingest/antigravity';
+import {
+  ANTIGRAVITY_COLD_CHECK_MS,
+  ANTIGRAVITY_HOT_WINDOW_MS,
+  AntigravityIngest,
+  PENDING_WAIT_MS,
+} from '../../../src/core/ingest/antigravity';
 import { AntigravitySummaries } from '../../../src/core/ingest/antigravity-summaries';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import { makeTempDirectory, removeTempDirectory } from '../../fixtures/usage/fixtures';
@@ -1190,5 +1195,53 @@ describe('AntigravityIngest', () => {
     expect(ingest.recentOutput(clock)).toBe(1100);
     expect(ingest.recentOutput(clock, 30_000)).toBe(1000);
     expect(ingest.recentOutput(clock + 60_000)).toBe(0);
+  });
+
+  it('冷对话库在常规轮询间跳过 stat，新文件立刻发现，强制或冷抽查时立刻拾起续写', async () => {
+    const db = createConversation('cold-one');
+    insertModel(db, modelId, model);
+    insertStep(db, 0, stepMetadata(5, { 1: modelId, 2: 10, 3: 5 }));
+    expect(await ingest.poll()).toMatchObject({ inserted: 1, opened: 1 });
+
+    // 把文件修改时间调到热窗口之前，先提交一次旧 mtime 游标，再新建实例模拟重启后已入库的冷对话
+    const oldSec = (clock - ANTIGRAVITY_HOT_WINDOW_MS - 60_000) / 1000;
+    const dbPath = sourcePath('cold-one');
+    utimesSync(dbPath, oldSec, oldSec);
+    utimesSync(`${dbPath}-wal`, oldSec, oldSec);
+    await ingest.poll();
+    // 让 clock 比 lastEventTs 晚过热窗口，重启扫描命中游标并识别为冷文件
+    clock += ANTIGRAVITY_HOT_WINDOW_MS + 60_000;
+    const coldIngest = new AntigravityIngest({ store, dir: conversations, now: () => clock, log: (line) => logs.push(line) });
+    expect(await coldIngest.poll()).toEqual({ inserted: 0, opened: 0, skipped: 0, activityChanged: false });
+
+    // 在冷抽查间隔内续写旧库，同时新建一个新对话库
+    clock += 6_000;
+    insertStep(db, 1, stepMetadata(6, { 1: modelId, 2: 20, 3: 10 }));
+    const fresh = createConversation('brand-new');
+    insertModel(fresh, modelId, model);
+    insertStep(fresh, 0, stepMetadata(7, { 1: modelId, 2: 30, 3: 15 }));
+
+    // 常规轮询立刻导入新库，跳过冷库
+    expect(await coldIngest.poll()).toMatchObject({ inserted: 1, opened: 1 });
+
+    // force 轮询立刻拾起冷库续写，并将其提升回热分层
+    clock += 6_000;
+    expect(await coldIngest.poll({ force: true })).toMatchObject({ inserted: 1, opened: 1 });
+
+    // 提升回热分层后，6 秒后的常规轮询继续立刻拾起
+    clock += 6_000;
+    insertStep(db, 2, stepMetadata(8, { 1: modelId, 2: 40, 3: 20 }));
+    expect(await coldIngest.poll()).toMatchObject({ inserted: 1, opened: 1 });
+
+    // 再次进入冷态后，到达冷抽查间隔自动拾起
+    const oldSec2 = (clock - ANTIGRAVITY_HOT_WINDOW_MS - 60_000) / 1000;
+    utimesSync(dbPath, oldSec2, oldSec2);
+    utimesSync(`${dbPath}-wal`, oldSec2, oldSec2);
+    clock += ANTIGRAVITY_HOT_WINDOW_MS + 60_000;
+    const coldIngest2 = new AntigravityIngest({ store, dir: conversations, now: () => clock });
+    await coldIngest2.poll();
+    clock += ANTIGRAVITY_COLD_CHECK_MS;
+    insertStep(db, 3, stepMetadata(9, { 1: modelId, 2: 50, 3: 25 }));
+    expect(await coldIngest2.poll()).toMatchObject({ inserted: 1, opened: 1 });
   });
 });

@@ -54,6 +54,7 @@ function isWindowSender(win: BrowserWindow | null | undefined, sender: WebConten
 
 export class WindowManager {
   private dock!: BrowserWindow;
+  private dockSnapshotDirty = false;
   private card!: BrowserWindow;
   private edge: BrowserWindow | null = null;
   private settingsWin: BrowserWindow | null = null;
@@ -320,6 +321,7 @@ export class WindowManager {
       this.collapsed = false;
       this.leaveSince = null;
       this.hideHover();
+      this.flushDockSnapshot();
       this.layout();
       this.refreshGlass('换显示方式');
     } else if (prev.glassMode !== next.glassMode) {
@@ -335,8 +337,16 @@ export class WindowManager {
 
   applySnapshot(s: DockSnapshot): void {
     this.snapshot = s;
-    this.broadcast(IPC.snapshot, s, ['dock', 'card']);
+    const targets: ViewName[] = this.collapsed ? ['card'] : ['dock', 'card'];
+    if (this.collapsed) this.dockSnapshotDirty = true;
+    this.broadcast(IPC.snapshot, s, targets);
     if (this.hover && this.hover.id !== 'sessions' && !s.providers.some((p) => p.id === this.hover?.id)) this.hideHover();
+  }
+
+  private flushDockSnapshot(): void {
+    if (!this.dockSnapshotDirty || !this.snapshot || !this.dock || this.dock.isDestroyed()) return;
+    this.dockSnapshotDirty = false;
+    this.dock.webContents.send(IPC.snapshot, this.snapshot);
   }
 
   // ---------- 摆放 ----------
@@ -590,6 +600,7 @@ export class WindowManager {
     this.collapsed = false;
     this.hotSince = null;
     this.leaveSince = null;
+    this.flushDockSnapshot();
     this.layout();
   }
 

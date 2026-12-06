@@ -219,4 +219,23 @@ describe('WindowManager 自动隐藏轮询与锁屏/睡眠暂停（M1）', () =>
     expect(getCursorScreenPoint).toHaveBeenCalledTimes(1);
     wm.dispose();
   });
+  it('自动隐藏收起期间不向隐藏的小条推送快照，展开时立刻补发最新快照', async () => {
+    const { wm, dock, AUTOHIDE_POLL_MS, AUTOHIDE_COLLAPSED_POLL_MS } = await createAutohideManager();
+    vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY + AUTOHIDE_POLL_MS);
+    expect(dock.isVisible()).toBe(false);
+
+    dock.webContents.send.mockClear();
+    wm.applySnapshot({
+      generatedAt: '2026-12-06T00:00:00.000Z', todayTokens: 456, todayCostUsd: 0.2,
+      todayUnpricedModels: [], runningSessions: 0, tokensPerSecond: 0,
+      geminiIncluded: true, geminiSessionsIncluded: true, backfill: null, providers: [], running: { total: 0, list: [] },
+    });
+    expect(dock.webContents.send).not.toHaveBeenCalled();
+
+    cursor = { x: 1599, y: 480 };
+    vi.advanceTimersByTime(AUTOHIDE_COLLAPSED_POLL_MS + AUTOHIDE_SHOW_DELAY + AUTOHIDE_POLL_MS);
+    expect(dock.isVisible()).toBe(true);
+    expect(dock.webContents.send).toHaveBeenCalledWith('dock:snapshot', expect.objectContaining({ todayTokens: 456 }));
+    wm.dispose();
+  });
 });

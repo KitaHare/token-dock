@@ -50,11 +50,12 @@ export function priceUsageBuckets(
   const to = boundaries.at(-1);
   if (from === undefined || to === undefined || from >= to) return [];
   const scope = { from, to, geminiIncluded, fullHistory };
-  const thresholds = pricing === null ? [] : store.usageModels(scope).flatMap(({ tool, model }) => {
+  const models = store.usageModels(scope);
+  const thresholds = pricing === null ? [] : models.flatMap(({ tool, model }) => {
     const threshold = pricing.threshold(tool, model);
     return threshold === null ? [] : [{ tool, model, threshold }];
   });
-  return store.usageByBucket(scope, boundaries, thresholds).map(({ bucket, tool, model, longContext, events, ...counts }) => ({
+  return store.usageByBucket(scope, boundaries, thresholds, models).map(({ bucket, tool, model, longContext, events, ...counts }) => ({
     bucket, tool, model, events,
     tokens: counts.uncachedInput + counts.cacheWrite5m + counts.cacheWrite1h + counts.cacheRead + counts.output,
     usd: pricing?.cost(tool, model, counts, longContext === 1) ?? null,

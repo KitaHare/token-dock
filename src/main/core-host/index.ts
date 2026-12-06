@@ -71,8 +71,16 @@ port.on('message', (e: { data: ToCore }) => {
         log,
         pricing,
         analytics: {
-          overview: () => getOverview({ store: s, pricing, now: Date.now, gemini }),
-          trends: (query) => getTrends({ store: s, pricing, now: Date.now, gemini }, query),
+          overview: () => {
+            const data = getOverview({ store: s, pricing, now: Date.now, gemini });
+            s.shrinkMemory();
+            return data;
+          },
+          trends: (query) => {
+            const data = getTrends({ store: s, pricing, now: Date.now, gemini }, query);
+            s.shrinkMemory();
+            return data;
+          },
           usedModels: () => usedModels(s),
           // Gemini 每个会话的速率和小条的 tok/s 一样，按导入时看到的输出摊算
           sessions: (tool, now) => getActiveSessions(s, pricing, tool, now, tool === 'antigravity' ? antigravity.recentOutputBySession(now) : undefined),
