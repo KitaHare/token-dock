@@ -49,36 +49,85 @@ export type ParsedRelease =
 
 /** 解析版本号，不合格返回 null。 */
 export function parseVersion(text: string): Version | null {
-  void text;
-  throw new Error('未实现：dispatch/13-1-fetch.md');
+  const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(text);
+  if (!match) return null;
+
+  const version: Version = [Number(match[1]), Number(match[2]), Number(match[3])];
+  return version.every(Number.isSafeInteger) ? version : null;
 }
 
 /** a 比 b 新返回正数，相同返回 0，旧返回负数。 */
 export function compareVersions(a: Version, b: Version): number {
-  void a; void b;
-  throw new Error('未实现：dispatch/13-1-fetch.md');
+  return Math.sign(a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseAsset(asset: Record<string, unknown>, tag: string, name: string, maxBytes: number): AssetInfo | null {
+  const { browser_download_url: url, size } = asset;
+  if (typeof url !== 'string' || !isAllowedAssetUrl(url, tag, name)) return null;
+  if (typeof size !== 'number' || !Number.isInteger(size) || size <= 0 || size > maxBytes) return null;
+  return { name, url, size };
 }
 
 /** 校验 `releases/latest` 的 JSON，挑出本平台的 zip 和 `<zip>.sha256`。 */
 export function parseLatestRelease(json: unknown, assetName: string): ParsedRelease {
-  void json; void assetName;
-  throw new Error('未实现：dispatch/13-1-fetch.md');
+  const badRelease = { kind: 'error', code: 'bad-release', version: null } as const;
+  if (!isRecord(json)) return badRelease;
+  const { tag_name: tag, draft, prerelease, assets } = json;
+  if (typeof tag !== 'string' || typeof draft !== 'boolean' || typeof prerelease !== 'boolean' || !Array.isArray(assets)) {
+    return badRelease;
+  }
+  if (draft || prerelease) return { kind: 'none' };
+
+  const parsed = parseVersion(tag);
+  if (!parsed) return badRelease;
+  const version = parsed.join('.');
+  const sha256Name = `${assetName}.sha256`;
+  const zipAsset = assets.find((asset: unknown) => isRecord(asset) && asset.name === assetName);
+  const sha256Asset = assets.find((asset: unknown) => isRecord(asset) && asset.name === sha256Name);
+  if (!zipAsset || !sha256Asset) return { kind: 'error', code: 'no-asset', version };
+
+  const zip = parseAsset(zipAsset, tag, assetName, 2 * 1024 ** 3);
+  const sha256 = parseAsset(sha256Asset, tag, sha256Name, 1024);
+  if (!zip || !sha256) return { ...badRelease, version };
+  return { kind: 'release', release: { tag, version, zip, sha256 } };
 }
 
 /** 解析 `.sha256` 文本（`<64 位十六进制>  <文件名>`），文件名必须等于 expectedName；返回小写哈希，不合格返回 null。 */
 export function parseSha256File(text: string, expectedName: string): string | null {
-  void text; void expectedName;
-  throw new Error('未实现：dispatch/13-1-fetch.md');
+  const line = text.replace(/^\uFEFF/, '').replace(/\r?\n$/, '');
+  if (/[\r\n\u2028\u2029]/.test(line)) return null;
+
+  const match = /^([a-f\d]{64})( .+)$/i.exec(line.trimEnd());
+  if (!match) return null;
+  const [, hash, suffix] = match;
+  if (suffix !== ` ${expectedName}` && suffix !== `  ${expectedName}` && suffix !== ` *${expectedName}`) return null;
+  return hash?.toLowerCase() ?? null;
 }
 
 /** 附件下载地址合不合格：必须正好是 `${ASSET_DOWNLOAD_PREFIX}${tag}/${name}`（核对原始字符串，不靠 URL 归一化）。 */
 export function isAllowedAssetUrl(url: string, tag: string, name: string): boolean {
-  void url; void tag; void name;
-  throw new Error('未实现：dispatch/13-1-fetch.md');
+  const invalidSegment = /[/%?#]|\.\./;
+  if (invalidSegment.test(tag) || invalidSegment.test(name)) return false;
+  try {
+    return url === `${ASSET_DOWNLOAD_PREFIX}${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
+  } catch {
+    return false;
+  }
 }
 
 /** 跳转目标合不合格：https、主机在 ALLOWED_REDIRECT_HOSTS 里、没有用户名密码和端口（核对原始 authority）。 */
 export function isAllowedRedirect(url: string): boolean {
-  void url;
-  throw new Error('未实现：dispatch/13-1-fetch.md');
+  const host = /^https:\/\/([a-zA-Z0-9.-]+)(?=[/?#]|$)/.exec(url)?.[1]?.toLowerCase();
+  if (!host || !ALLOWED_REDIRECT_HOSTS.includes(host)) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && parsed.hostname === host
+      && !parsed.username && !parsed.password && !parsed.port;
+  } catch {
+    return false;
+  }
 }
