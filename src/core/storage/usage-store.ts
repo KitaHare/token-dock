@@ -256,7 +256,7 @@ export class UsageStore implements QuotaStore {
   static open(file: string): UsageStore {
     const db = new DatabaseSync(file);
     try {
-      db.exec('PRAGMA busy_timeout = 250; PRAGMA journal_mode = WAL; BEGIN IMMEDIATE');
+      db.exec('PRAGMA busy_timeout = 250; PRAGMA journal_mode = WAL; PRAGMA cache_size = -1500; PRAGMA mmap_size = 0; BEGIN IMMEDIATE');
       let version = db.prepare('PRAGMA user_version').get()?.user_version;
       if (version === 0) {
         db.exec(`${schema} PRAGMA user_version = 1;`);
@@ -328,7 +328,7 @@ export class UsageStore implements QuotaStore {
           }
         } catch { /* VACUUM 或首次截断未完成，留待下次开库重试。 */ }
       }
-      db.exec(`PRAGMA secure_delete = ${secureDelete}`);
+      db.exec(`PRAGMA secure_delete = ${secureDelete}; PRAGMA shrink_memory`);
       return new UsageStore(db);
     } catch (error) {
       db.close();
@@ -338,6 +338,11 @@ export class UsageStore implements QuotaStore {
 
   close(): void {
     this.db.close();
+  }
+
+  /** 释放 SQLite 空闲页缓存，降低大库扫描（补历史、仪表盘查询）后的常驻内存。 */
+  shrinkMemory(): void {
+    this.db.exec('PRAGMA shrink_memory');
   }
 
   transaction<T>(fn: () => T): T {
@@ -431,11 +436,12 @@ export class UsageStore implements QuotaStore {
     );
   }
 
-  listCursors(tool?: Tool): FileCursor[] {
-    const rows = tool === undefined
-      ? this.db.prepare('SELECT * FROM file_cursors').all()
-      : this.db.prepare('SELECT * FROM file_cursors WHERE tool = ?').all(tool);
-    return rows as unknown as FileCursor[];
+  listCursors(tool?: Tool | readonly Tool[]): FileCursor[] {
+    if (tool === undefined) return this.db.prepare('SELECT * FROM file_cursors').all() as unknown as FileCursor[];
+    if (typeof tool === 'string') return this.db.prepare('SELECT * FROM file_cursors WHERE tool = ?').all(tool) as unknown as FileCursor[];
+    if (tool.length === 0) return [];
+    const placeholders = tool.map(() => '?').join(', ');
+    return this.db.prepare(`SELECT * FROM file_cursors WHERE tool IN (${placeholders})`).all(...tool) as unknown as FileCursor[];
   }
 
   sumByTool(from: number, to: number): Record<Tool, TokenSums> {
@@ -476,24 +482,49 @@ export class UsageStore implements QuotaStore {
     return (row?.ts as number | undefined) ?? null;
   }
 
-  usageModels({ from, to, geminiIncluded, fullHistory }: UsageScope): UsageModel[] {
-    return this.db.prepare(`SELECT DISTINCT tool, model ${usageRange(geminiIncluded, fullHistory)}`)
-      .all({ from, to }) as unknown as UsageModel[];
+  usageModels({ from, to, geminiIncluded }: UsageScope): UsageModel[] {
+    // 借 (tool, model, ts, ...) 覆盖索引做松散索引扫描（skip-scan），只按 DISTINCT 模型数跳页，避免全扫几十万行。
+    const toolFilter = geminiIncluded ? '' : " AND tool != 'antigravity'";
+    return this.db.prepare(`
+      WITH RECURSIVE t(tool) AS (
+        SELECT MIN(tool) FROM usage_events INDEXED BY usage_events_model_ts
+        UNION ALL
+        SELECT (SELECT MIN(tool) FROM usage_events INDEXED BY usage_events_model_ts WHERE tool > t.tool)
+        FROM t WHERE t.tool IS NOT NULL
+      ),
+      m(tool, model) AS (
+        SELECT t.tool, (SELECT MIN(model) FROM usage_events INDEXED BY usage_events_model_ts WHERE tool = t.tool)
+        FROM t WHERE t.tool IS NOT NULL
+        UNION ALL
+        SELECT m.tool, (SELECT MIN(model) FROM usage_events INDEXED BY usage_events_model_ts WHERE tool = m.tool AND model > m.model)
+        FROM m WHERE m.model IS NOT NULL
+      )
+      SELECT tool, model FROM m
+      WHERE model IS NOT NULL${toolFilter}
+        AND EXISTS (
+          SELECT 1 FROM usage_events INDEXED BY usage_events_model_ts
+          WHERE tool = m.tool AND model = m.model AND ts >= :from AND ts < :to
+        )
+      ORDER BY tool, model
+    `).all({ from, to }) as unknown as UsageModel[];
   }
 
   modelTokenTotals(): (UsageModel & { tokens: number })[] {
     return this.db.prepare(`
       SELECT tool, model, SUM(${inputTokens} + output) AS tokens
-      FROM usage_events GROUP BY tool, model ORDER BY tokens DESC, tool, model
+      FROM usage_events INDEXED BY usage_events_model_ts
+      GROUP BY tool, model ORDER BY tokens DESC, tool, model
     `).all() as unknown as (UsageModel & { tokens: number })[];
   }
 
   /** 调用方按本地日历给出边界，SQLite 按相邻边界和单次请求的长上下文档位求和。 */
   usageByBucket(
-    { from, to, geminiIncluded, fullHistory }: UsageScope,
+    scope: UsageScope,
     boundaries: readonly number[],
     thresholds: readonly (UsageModel & { threshold: number })[],
+    knownModels?: readonly UsageModel[],
   ): UsageBucket[] {
+    const { from, to } = scope;
     const segments: { start: number; end: number; size: number; index: number }[] = [];
     for (let index = 0; index < boundaries.length - 1; index++) {
       const start = boundaries[index]!;
@@ -509,32 +540,58 @@ export class UsageStore implements QuotaStore {
     }
     if (segments.length === 0) return [];
 
+    const models = knownModels ?? this.usageModels(scope);
+    if (models.length === 0) return [];
+
     // 合并等长的桶，只在夏令时等边界切换公式。整数除法取桶编号。
-    const params: Record<string, number | bigint | string> = { from, to };
+    const baseParams: Record<string, number | bigint | string> = { from, to };
     const bucketFormulas = segments.map(({ start, size, index }, i) => {
-      params[`start${i}`] = BigInt(start);
-      params[`size${i}`] = BigInt(size);
+      baseParams[`start${i}`] = BigInt(start);
+      baseParams[`size${i}`] = BigInt(size);
       return `(${index} + (ts - :start${i}) / :size${i})`;
     });
     const bucketCases = segments.slice(0, -1).map(({ end }, i) => {
-      params[`end${i}`] = end;
+      baseParams[`end${i}`] = end;
       return `WHEN ts < :end${i} THEN ${bucketFormulas[i]}`;
     });
     const lastFormula = bucketFormulas.at(-1)!;
     const bucket = bucketCases.length === 0 ? lastFormula : `CASE ${bucketCases.join(' ')} ELSE ${lastFormula} END`;
 
-    const tiers = thresholds.map(({ tool, model, threshold }, i) => {
-      params[`tool${i}`] = tool;
-      params[`model${i}`] = model;
-      params[`threshold${i}`] = threshold;
-      return `WHEN tool = :tool${i} AND model = :model${i} THEN ${inputTokens} > :threshold${i}`;
-    });
-    const tier = tiers.length === 0 ? '0' : `CASE ${tiers.join(' ')} ELSE 0 END`;
+    const thresholdMap = new Map<string, number>();
+    for (const { tool, model, threshold } of thresholds) thresholdMap.set(`${tool}\0${model}`, threshold);
 
-    return this.db.prepare(`
-      SELECT ${bucket} AS bucket, tool, model, ${tier} AS longContext, ${billableTokenSums}, COUNT(*) AS events
-      ${usageRange(geminiIncluded, fullHistory)} GROUP BY tool, model, bucket, longContext
-    `).all(params) as unknown as UsageBucket[];
+    // 按每个 (tool, model) 分别走 (tool, model, ts, ...) 覆盖索引做区间顺序扫描：
+    // 1. 零回表（无论全历史还是近 30 天）；2. 临时分组键仅为整数 bucket（无长字符串比较）；
+    // 3. 只有真正带长上下文门槛的模型才计算 tier 分档，其余省掉逐行 CASE 判断。
+    type PlainRow = Omit<UsageBucket, 'tool' | 'model' | 'longContext'>;
+    type TieredRow = Omit<UsageBucket, 'tool' | 'model'>;
+    let plainStmt: ReturnType<DatabaseSync['prepare']> | null = null;
+    let tieredStmt: ReturnType<DatabaseSync['prepare']> | null = null;
+    const out: UsageBucket[] = [];
+
+    for (const { tool, model } of models) {
+      const threshold = thresholdMap.get(`${tool}\0${model}`);
+      if (threshold === undefined) {
+        plainStmt ??= this.db.prepare(`
+          SELECT ${bucket} AS bucket, ${billableTokenSums}, COUNT(*) AS events
+          FROM usage_events INDEXED BY usage_events_model_ts
+          WHERE tool = :tool AND model = :model AND ts >= :from AND ts < :to
+          GROUP BY bucket
+        `);
+        const rows = plainStmt.all({ ...baseParams, tool, model }) as unknown as PlainRow[];
+        for (const row of rows) out.push({ ...row, tool, model, longContext: 0 });
+      } else {
+        tieredStmt ??= this.db.prepare(`
+          SELECT ${bucket} AS bucket, (${inputTokens} > :threshold) AS longContext, ${billableTokenSums}, COUNT(*) AS events
+          FROM usage_events INDEXED BY usage_events_model_ts
+          WHERE tool = :tool AND model = :model AND ts >= :from AND ts < :to
+          GROUP BY bucket, longContext
+        `);
+        const rows = tieredStmt.all({ ...baseParams, tool, model, threshold }) as unknown as TieredRow[];
+        for (const row of rows) out.push({ ...row, tool, model });
+      }
+    }
+    return out;
   }
 
   activeUsageDuration({ from, to, geminiIncluded }: UsageScope): number {
