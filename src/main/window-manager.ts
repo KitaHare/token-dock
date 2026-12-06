@@ -25,6 +25,8 @@ const GLASS_DEBOUNCE_MS = 150;
 export const AUTOHIDE_POLL_MS = 50;
 /** 收起且鼠标不在热区时的轮询间隔（放慢以降低常驻 CPU；进入热区或展开时立即切回 50 ms）。 */
 export const AUTOHIDE_COLLAPSED_POLL_MS = 150;
+/** 悬停卡隐藏超过该时间后销毁窗口，释放常驻渲染进程内存；3 分钟内再次悬停仍保持零延迟复用。 */
+export const CARD_IDLE_DESTROY_MS = 3 * 60_000;
 /** 仪表盘：默认 1080×720，最小 920×620，没有最大化（用户 1B）。 */
 const DASH_DEFAULT = { width: 1080, height: 720 };
 const DASH_MIN = { width: 920, height: 620 };
@@ -58,7 +60,10 @@ function isWindowSender(win: BrowserWindow | null | undefined, sender: WebConten
 
 export class WindowManager {
   private dock!: BrowserWindow;
-  private card!: BrowserWindow;
+  private dockSnapshotDirty = false;
+  private card: BrowserWindow | null = null;
+  private cardIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  private cardSnapshotDirty = false;
   private edge: BrowserWindow | null = null;
   private settingsWin: BrowserWindow | null = null;
   private settingsShown = false;
@@ -106,16 +111,11 @@ export class WindowManager {
 
   create(): void {
     this.dock = this.makeGlassWindow('dock', true);
-    this.card = this.makeGlassWindow('card', false);
 
     this.dock.once('ready-to-show', () => {
       this.ready.dock = true;
       this.refreshGlass('创建窗口');
       this.layout();
-    });
-    this.card.once('ready-to-show', () => {
-      this.ready.card = true;
-      this.refreshGlass('创建窗口');
     });
 
     // 点到别处（小条失去焦点）就收起固定住的悬停卡
@@ -143,7 +143,6 @@ export class WindowManager {
       // 在别的应用的全屏空间里隐藏后再 showInactive 不会显示，全屏下自动隐藏就呼不出小条（2026-11-30 本机实测）。
       // modal-panel 只比 floating 高一级，仍在菜单栏和弹出菜单下面。
       this.configureMacOverlay(this.dock, 'modal-panel');
-      this.configureMacOverlay(this.card, 'modal-panel');
     }
 
     screen.on('display-metrics-changed', () => {
@@ -179,6 +178,58 @@ export class WindowManager {
       if (!this.suspended) this.layout();
     });
     nativeTheme.on('updated', () => this.scheduleGlass('系统主题变化'));
+  }
+
+  private ensureCard(): BrowserWindow {
+    this.clearCardIdleTimer();
+    if (this.card && !this.card.isDestroyed()) return this.card;
+    const win = this.makeGlassWindow('card', false);
+    this.card = win;
+    this.ready.card = false;
+    this.cardReport = null;
+    this.cardSnapshotDirty = false;
+    win.once('ready-to-show', () => {
+      if (this.card !== win || win.isDestroyed()) return;
+      this.ready.card = true;
+      this.refreshGlass('创建窗口');
+      this.positionCard();
+    });
+    if (IS_MAC) this.configureMacOverlay(win, 'modal-panel');
+    win.on('closed', () => {
+      if (this.card !== win) return;
+      this.card = null;
+      this.ready.card = false;
+      this.cardReport = null;
+      this.cardShownRect = null;
+      this.cardSnapshotDirty = false;
+    });
+    return win;
+  }
+
+  private scheduleCardDestroy(): void {
+    this.clearCardIdleTimer();
+    if (!this.card || this.card.isDestroyed()) return;
+    this.cardIdleTimer = setTimeout(() => {
+      this.cardIdleTimer = null;
+      if (this.hover !== null) return;
+      this.destroyCard();
+    }, CARD_IDLE_DESTROY_MS);
+  }
+
+  private clearCardIdleTimer(): void {
+    if (this.cardIdleTimer) clearTimeout(this.cardIdleTimer);
+    this.cardIdleTimer = null;
+  }
+
+  private destroyCard(): void {
+    this.clearCardIdleTimer();
+    const win = this.card;
+    this.card = null;
+    this.ready.card = false;
+    this.cardReport = null;
+    this.cardShownRect = null;
+    this.cardSnapshotDirty = false;
+    if (win && !win.isDestroyed()) win.destroy?.();
   }
 
   private ensureEdge(): BrowserWindow {
@@ -260,7 +311,7 @@ export class WindowManager {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
-      backgroundThrottling: false,
+      backgroundThrottling: true,
     };
   }
 
@@ -327,6 +378,7 @@ export class WindowManager {
       this.collapsed = false;
       this.leaveSince = null;
       this.hideHover();
+      this.flushDockSnapshot();
       this.layout();
       this.refreshGlass('换显示方式');
     } else if (prev.glassMode !== next.glassMode) {
@@ -342,8 +394,21 @@ export class WindowManager {
 
   applySnapshot(s: DockSnapshot): void {
     this.snapshot = s;
-    this.broadcast(IPC.snapshot, s, ['dock', 'card']);
+    const targets: ViewName[] = [];
+    if (this.collapsed) this.dockSnapshotDirty = true;
+    else targets.push('dock');
+    if (this.card && !this.card.isDestroyed()) {
+      if (this.hover !== null) targets.push('card');
+      else this.cardSnapshotDirty = true;
+    }
+    this.broadcast(IPC.snapshot, s, targets);
     if (this.hover && this.hover.id !== 'sessions' && !s.providers.some((p) => p.id === this.hover?.id)) this.hideHover();
+  }
+
+  private flushDockSnapshot(): void {
+    if (!this.dockSnapshotDirty || !this.snapshot || !this.dock || this.dock.isDestroyed()) return;
+    this.dockSnapshotDirty = false;
+    this.dock.webContents.send(IPC.snapshot, this.snapshot);
   }
 
   // ---------- 摆放 ----------
@@ -358,7 +423,7 @@ export class WindowManager {
     if (this.dock && wc === this.dock.webContents) {
       this.dockReport = size;
       this.layout();
-    } else if (this.card && wc === this.card.webContents) {
+    } else if (this.card && !this.card.isDestroyed() && wc === this.card.webContents) {
       this.cardReport = size;
       this.positionCard();
     } else if (this.settingsWin && !this.settingsWin.isDestroyed() && wc === this.settingsWin.webContents) {
@@ -466,8 +531,14 @@ export class WindowManager {
     const changedId = this.hover?.id !== h.id;
     this.hover = h;
     this.anchor = rect;
+    const existed = this.card !== null && !this.card.isDestroyed();
+    const card = this.ensureCard();
     if (changedId) this.cardReport = null; // 等卡按新的一家报告尺寸再摆
-    this.broadcast(IPC.hover, this.hover, ['dock', 'card']);
+    if (existed && this.cardSnapshotDirty && this.snapshot) {
+      this.cardSnapshotDirty = false;
+      card.webContents.send(IPC.snapshot, this.snapshot);
+    }
+    this.broadcast(IPC.hover, this.hover, existed ? ['dock', 'card'] : ['dock']);
     this.positionCard();
   }
 
@@ -477,7 +548,10 @@ export class WindowManager {
     this.hover = null;
     this.anchor = null;
     this.cardShownRect = null;
-    if (this.card && !this.card.isDestroyed()) this.card.hide();
+    if (this.card && !this.card.isDestroyed()) {
+      this.card.hide();
+      this.scheduleCardDestroy();
+    }
     this.broadcast(IPC.hover, null, ['dock', 'card']);
   }
 
@@ -606,7 +680,7 @@ export class WindowManager {
       this.startAutohide();
       return;
     }
-    const card = this.card.isVisible() ? this.cardShownRect : null;
+    const card = this.card && !this.card.isDestroyed() && this.card.isVisible() ? this.cardShownRect : null;
     if (this.isBusy() || inSafeZone(s.orientation, p, this.dockRect, d.bounds, card)) {
       this.leaveSince = null;
       this.startAutohide();
@@ -621,6 +695,7 @@ export class WindowManager {
     this.collapsed = false;
     this.hotSince = null;
     this.leaveSince = null;
+    this.flushDockSnapshot();
     this.layout();
   }
 
@@ -653,8 +728,8 @@ export class WindowManager {
     });
     const wins: Array<[BrowserWindow, boolean, boolean]> = [
       [this.dock, this.ready.dock, s.layer !== 'appbar'],
-      [this.card, this.ready.card, true],
     ];
+    if (this.card && !this.card.isDestroyed()) wins.push([this.card, this.ready.card, true]);
     if (this.dashWin && !this.dashWin.isDestroyed()) wins.push([this.dashWin, this.dashReady, true]);
     if (IS_WIN) {
       for (const [win, ready, round] of wins) {
@@ -952,6 +1027,7 @@ export class WindowManager {
     if (this.disposed) return;
     this.disposed = true;
     this.stopAutohide();
+    this.destroyCard();
     this.appbar?.remove();
     this.deps.store.flush();
   }

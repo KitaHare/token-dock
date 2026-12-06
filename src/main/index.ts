@@ -16,6 +16,10 @@ if (!app.requestSingleInstanceLock()) {
   process.exit(0);
 }
 
+// Windows 端界面仅含扁平 DOM/SVG，磨砂由 DWM（SetWindowCompositionAttribute）合成，关闭 Chromium 硬件加速可省掉常驻 GPU 进程大头内存与线程。
+// macOS 的 vibrancy 依赖系统 GPU 合成，仅对 Windows 关闭；脚本在 ready 后动态 import 主入口时跳过。
+if (process.platform === 'win32' && !app.isReady?.()) app.disableHardwareAcceleration?.();
+
 const home = app.getPath('home');
 
 /** Zed 的数据目录：Windows 在 %LOCALAPPDATA%\Zed，macOS 在 ~/Library/Application Support/Zed，Linux 在 $XDG_DATA_HOME/zed。 */

@@ -8,7 +8,7 @@ import type { UsageStore } from '../../core/storage/usage-store';
 import type { PriceRates, PricingLookup, QuotaProvider, ResetCreditsReading, Tool } from '../../core/types';
 import type { ActiveSession, DockSnapshot, ModelPriceRow, OverviewData, PricingState, ProviderId, Settings, TrendsData, TrendsQuery } from '../../shared/contracts';
 import type { CoreQuery, CoreQueryResult } from './protocol';
-import { buildSnapshot } from './snapshot';
+import { buildSnapshot, STALE_MS } from './snapshot';
 
 export interface Ingest {
   runFastPass(): Promise<unknown>;
@@ -35,7 +35,7 @@ export interface Analytics {
 }
 
 export interface HostDeps {
-  store: Pick<UsageStore, 'sumByTool' | 'sessionsActiveSince' | 'outputBetween'>;
+  store: Pick<UsageStore, 'sumByTool' | 'sessionsActiveSince' | 'outputBetween'> & Partial<Pick<UsageStore, 'shrinkMemory'>>;
   ingest: Ingest;
   quota: Pick<QuotaService, 'refresh' | 'states'> & Partial<Pick<QuotaService, 'refreshPlan'>>;
   emit: (s: DockSnapshot) => void;
@@ -44,7 +44,7 @@ export interface HostDeps {
   // ---- 第二期，都可以不给（一期的测试照旧） ----
   pricing?: Pricing;
   analytics?: Analytics;
-  antigravity?: { poll(): Promise<unknown>; recentOutput?(now: number): number };
+  antigravity?: { poll(options?: { force?: boolean }): Promise<unknown>; recentOutput?(now: number): number };
   antigravitySummaries?: { sync(): Promise<unknown> };
   codexTitles?: { sync(): Promise<number> };
   /** Zed 自带 Agent 的对话库（threads.db）。 */
@@ -60,6 +60,9 @@ export interface HostDeps {
 export const ANTIGRAVITY_EVERY_MS = 5_000;
 export const CODEX_TITLES_EVERY_MS = 30_000;
 export const ZED_EVERY_MS = 15_000;
+const PLAN_CHECK_EVERY_MS = 60_000;
+const SLOW_CHECK_EVERY_MS = 60_000;
+const DAY_MS = 24 * 60 * 60_000;
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -106,6 +109,9 @@ export class CoreHost {
   private lastAntigravity = 0;
   private lastCodexTitles = 0;
   private lastZed = 0;
+  private lastPlanCheck = -Infinity;
+  private lastSlowCheck = -Infinity;
+  private nextSnapshotTransitionAt = Infinity;
   private antigravityReading: Promise<void> | null = null;
   private codexTitlesReading: Promise<void> | null = null;
   private zedReading: Promise<void> | null = null;
@@ -136,6 +142,7 @@ export class CoreHost {
     }
     const t0 = this.now();
     const quota = this.refreshQuota(this.shownProviders()).then(() => this.emit());
+    this.lastPlanCheck = t0;
     void this.refreshPlans();
     const fast = this.deps.ingest.runFastPass().then(
       (stats) => {
@@ -199,6 +206,7 @@ export class CoreHost {
       this.deps.log(`补历史日志出错：${errorName(err)}`);
     }
     this.backfillPercent = null;
+    this.deps.store.shrinkMemory?.();
     this.computeMetrics();
     this.emit();
   }
@@ -207,14 +215,17 @@ export class CoreHost {
     const before = this.settings;
     this.settings = settings;
     const newlyShown = this.shownProviders().filter((id) => !before.shown[id]);
-    if (newlyShown.length > 0) void this.refreshQuota(newlyShown).then(() => this.emit());
+    if (newlyShown.length > 0) {
+      void this.refreshQuota(newlyShown).then(() => this.emit());
+      if (newlyShown.some((id) => id === 'claude' || id === 'gemini')) void this.refreshPlans();
+    }
     this.emit();
   }
 
   /** 立即刷新：读新日志 + 查所有显示的家（含 DeepSeek）。ok=false 表示有的这次没读到。 */
   async refreshNow(): Promise<boolean> {
     await Promise.all([
-      this.poll(), this.refreshQuota(this.shownProviders()), this.readAntigravity(), this.readCodexTitles(), this.readZed(), this.deps.resets?.tick(true),
+      this.poll(), this.refreshQuota(this.shownProviders()), this.readAntigravity(true), this.readCodexTitles(), this.readZed(), this.deps.resets?.tick(true),
     ]);
     this.computeMetrics();
     this.emit();
@@ -229,17 +240,23 @@ export class CoreHost {
     const due = this.shownProviders().filter((id) => now - (this.lastQuota.get(id) ?? 0) >= this.intervalOf(id));
     // 额度各自查完各自出数，这里不等它们
     if (due.length > 0) void this.refreshQuota(due);
-    void this.refreshPlans();
+    if (now - this.lastPlanCheck >= PLAN_CHECK_EVERY_MS) {
+      this.lastPlanCheck = now;
+      void this.refreshPlans();
+    }
     const coldDue = this.deps.ingest.nextColdCheckAt?.() ?? Infinity;
     if (now - this.lastAntigravity >= ANTIGRAVITY_EVERY_MS) void this.readAntigravity();
     if (now - this.lastCodexTitles >= CODEX_TITLES_EVERY_MS) void this.readCodexTitles();
     if (now - this.lastZed >= ZED_EVERY_MS) void this.readZed();
-    void this.syncPricing(false);
-    if (this.deps.resets) void this.deps.resets.tick().then((changed) => { if (changed) this.emit(); });
+    if (now - this.lastSlowCheck >= SLOW_CHECK_EVERY_MS) {
+      this.lastSlowCheck = now;
+      void this.syncPricing(false);
+      if (this.deps.resets) void this.deps.resets.tick().then((changed) => { if (changed) this.emit(); });
+    }
     if (now >= this.nextPoll || now >= coldDue) await this.poll();
     // 这个节拍里读到新数据已经重算过的就不再算
     if (this.lastMetricsAt === computedBefore && this.metricsDue(now)) this.computeMetrics();
-    this.emit();
+    if (this.lastMetricsAt !== computedBefore || now >= this.nextSnapshotTransitionAt) this.emit();
   }
 
   private metricsDue(now: number): boolean {
@@ -249,7 +266,7 @@ export class CoreHost {
   }
 
   /** 先归并摘要库的上级和标题，再导入活动及用量；定时和手动刷新共用一次读取。 */
-  private readAntigravity(): Promise<void> {
+  private readAntigravity(force = false): Promise<void> {
     const { antigravity } = this.deps;
     const summaries = this.deps.geminiSessions === true ? this.deps.antigravitySummaries : undefined;
     if (!this.fastDone || (!antigravity && !summaries)) return Promise.resolve();
@@ -257,7 +274,9 @@ export class CoreHost {
     this.lastAntigravity = this.now();
     this.antigravityReading = (async () => {
       const synced = await summaries?.sync().catch((err: unknown) => this.deps.log(`读 Antigravity 标题出错：${errorName(err)}`));
-      const polled = await antigravity?.poll().catch((err: unknown) => this.deps.log(`读 Antigravity 用量出错：${errorName(err)}`));
+      const summariesOpened = typeof synced === 'object' && synced !== null && 'opened' in synced && synced.opened === true;
+      const pollCall = force || summariesOpened ? antigravity?.poll({ force: true }) : antigravity?.poll();
+      const polled = await pollCall?.catch((err: unknown) => this.deps.log(`读 Antigravity 用量出错：${errorName(err)}`));
       const updated = typeof synced === 'object' && synced !== null && 'updated' in synced ? synced.updated : 0;
       const activityChanged = typeof polled === 'object' && polled !== null && 'activityChanged' in polled && polled.activityChanged === true;
       if (activityChanged || (typeof updated === 'number' && updated > 0)) {
@@ -437,12 +456,43 @@ export class CoreHost {
   }
 
   private emit(): void {
-    const s = this.snapshot();
+    const now = this.now();
+    const states = this.deps.quota.states();
+    this.nextSnapshotTransitionAt = nextTransitionAt(states, now);
+    const s = buildSnapshot({
+      now,
+      settings: this.settings,
+      states,
+      metrics: this.metrics,
+      backfillPercent: this.backfillPercent,
+      sessions: this.sessions,
+      resets: this.resetReadings(),
+      geminiIncluded: this.deps.geminiIncluded !== false,
+      geminiSessionsIncluded: this.deps.geminiSessions === true,
+    });
     const key = JSON.stringify({ ...s, generatedAt: '' });
     if (key === this.lastEmitted) return;
     this.lastEmitted = key;
     this.deps.emit(s);
   }
+}
+
+/** 仅靠时间推移（无新数据）会让快照内容发生变化的最近时刻：窗口重置点、超过 30 分钟变旧、跨天变「N 天没用了」。 */
+function nextTransitionAt(states: ReturnType<QuotaService['states']>, now: number): number {
+  let next = Infinity;
+  const consider = (ts: number | null | undefined) => {
+    if (typeof ts === 'number' && Number.isFinite(ts) && ts > now && ts < next) next = ts;
+  };
+  for (const state of states) {
+    const reading = state.reading;
+    if (!reading || reading.provider === 'deepseek') continue;
+    consider(reading.fiveHour?.resetsAt);
+    consider(reading.week?.resetsAt);
+    const age = now - reading.seenAt;
+    if (age <= STALE_MS) consider(reading.seenAt + STALE_MS + 1);
+    else consider(reading.seenAt + (Math.floor(age / DAY_MS) + 1) * DAY_MS);
+  }
+  return next;
 }
 
 /** 界面上的单价是「美元 / 百万 token」，库里存「美元 / token」。 */
