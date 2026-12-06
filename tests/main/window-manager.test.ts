@@ -76,7 +76,7 @@ vi.mock('../../src/main/win32/window-pos', () => ({ setWindowRectPx: vi.fn() }))
 vi.mock('../../src/main/tray-icon', () => ({ trayIcon: vi.fn() }));
 
 async function createAutohideManager() {
-  const { WindowManager, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS } = await import('../../src/main/window-manager');
+  const { WindowManager, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS } = await import('../../src/main/window-manager');
   let settings: Settings = { ...DEFAULT_SETTINGS, orientation: 'right', layer: 'autohide' };
   const store = {
     get: () => settings,
@@ -96,11 +96,9 @@ async function createAutohideManager() {
   });
   wm.create();
   const dock = views.get('dock')!;
-  const card = views.get('card')!;
   dock.emit('ready-to-show');
-  card.emit('ready-to-show');
   wm.reportContentSize(dock.webContents as never, { width: 88, height: 500, key: dockLayoutKey('right', 'autohide') });
-  return { wm, dock, card, views, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS };
+  return { wm, dock, views, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS };
 }
 
 beforeEach(() => {
@@ -236,6 +234,46 @@ describe('WindowManager 自动隐藏轮询与锁屏/睡眠暂停（M1）', () =>
     vi.advanceTimersByTime(AUTOHIDE_COLLAPSED_POLL_MS + AUTOHIDE_SHOW_DELAY + AUTOHIDE_POLL_MS);
     expect(dock.isVisible()).toBe(true);
     expect(dock.webContents.send).toHaveBeenCalledWith('dock:snapshot', expect.objectContaining({ todayTokens: 456 }));
+    wm.dispose();
+  });
+
+  it('悬停卡按需创建，隐藏时不收快照广播，闲置超时后销毁并可再次重建', async () => {
+    const { wm, views, CARD_IDLE_DESTROY_MS } = await createAutohideManager();
+    // 启动时不建悬停卡窗口
+    expect(views.get('card')).toBeUndefined();
+
+    // 首次悬停才创建，就绪并报尺寸后显示
+    wm.hoverEnter('claude', { x: 4, y: 100, width: 80, height: 70 });
+    const firstCard = views.get('card')!;
+    expect(firstCard).toBeDefined();
+    firstCard.emit('ready-to-show');
+    wm.reportContentSize(firstCard.webContents as never, { width: 288, height: 200, key: 'claude' });
+    expect(firstCard.isVisible()).toBe(true);
+
+    // 隐藏后快照更新不再发给隐藏的 card；再次悬停时才补发最新快照
+    wm.unpin();
+    expect(firstCard.isVisible()).toBe(false);
+    firstCard.webContents.send.mockClear();
+    wm.applySnapshot({
+      generatedAt: '2026-12-06T00:00:00.000Z', todayTokens: 123, todayCostUsd: 0.1,
+      todayUnpricedModels: [], runningSessions: 0, tokensPerSecond: 0,
+      geminiIncluded: true, geminiSessionsIncluded: true, backfill: null, providers: [], running: { total: 0, list: [] },
+    });
+    expect(firstCard.webContents.send).not.toHaveBeenCalled();
+
+    wm.hoverEnter('sessions', { x: 4, y: 200, width: 80, height: 70 });
+    expect(firstCard.webContents.send).toHaveBeenCalledWith('dock:snapshot', expect.objectContaining({ todayTokens: 123 }));
+
+    // 隐藏超过 CARD_IDLE_DESTROY_MS 后自动销毁
+    wm.unpin();
+    vi.advanceTimersByTime(CARD_IDLE_DESTROY_MS);
+    expect(firstCard.isDestroyed()).toBe(true);
+
+    // 再次悬停能正常新建窗口
+    wm.hoverEnter('sessions', { x: 4, y: 200, width: 80, height: 70 });
+    const secondCard = views.get('card')!;
+    expect(secondCard).not.toBe(firstCard);
+    expect(secondCard.isDestroyed()).toBe(false);
     wm.dispose();
   });
 });
