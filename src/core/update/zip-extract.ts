@@ -1,6 +1,8 @@
 // 自写的 zip 解压器（node:zlib，不调用 tar.exe、不加依赖；用户 2026-12-06 09:47「2B」）。
 // 第 13 轮 13-self-update，plan/13-self-update/PLAN.md 2.2。接口由主控定死（第 0 步），实现见派活单 dispatch/13-1-fetch.md。
-import { mkdir, open, type FileHandle } from 'node:fs/promises';
+// 在 Electron 主进程调用时须传入 original-fs，否则无法写入 .asar 文件。
+import * as nodeFs from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { crc32, createInflateRaw } from 'node:zlib';
@@ -26,7 +28,11 @@ export class ZipError extends Error {
   }
 }
 
+export type ZipFs = Pick<typeof nodeFs, 'mkdir' | 'open'>;
+
 export interface ExtractOptions {
+  /** 文件系统，默认使用 node:fs/promises。 */
+  fs?: ZipFs;
   /** 取消：返回前关掉所有打开的文件句柄，抛 ZipError('aborted')；已写出的文件由调用方删整个目标目录。 */
   signal?: AbortSignal;
   /** 解压进度（已写出字节、总字节 = 中央目录里所有条目的解压后大小之和）。 */
@@ -283,15 +289,17 @@ async function* readEntryData(archive: FileHandle, start: number, length: number
   }
 }
 
-async function extractEntry(archive: FileHandle, entry: Entry, boundary: number, report: (bytes: number) => void, signal?: AbortSignal) {
+async function extractEntry(
+  fs: ZipFs, archive: FileHandle, entry: Entry, boundary: number, report: (bytes: number) => void, signal?: AbortSignal,
+) {
   const offset = await locateData(archive, entry, boundary);
   if (entry.directory && entry.size !== 0) throw corrupt();
   checkAborted(signal);
 
   try {
-    await mkdir(entry.directory ? entry.target : path.dirname(entry.target), { recursive: true });
+    await fs.mkdir(entry.directory ? entry.target : path.dirname(entry.target), { recursive: true });
     checkAborted(signal);
-    const output = entry.directory ? undefined : await open(entry.target, 'wx');
+    const output = entry.directory ? undefined : await fs.open(entry.target, 'wx');
     try {
       async function consume(source: AsyncIterable<Buffer>): Promise<void> {
         let size = 0;
@@ -344,10 +352,10 @@ async function extractEntry(archive: FileHandle, entry: Entry, boundary: number,
  * 出错抛 ZipError。
  */
 export async function extractZip(zipPath: string, destDir: string, options: ExtractOptions = {}): Promise<void> {
-  const { signal, onProgress } = options;
+  const { signal, onProgress, fs = nodeFs } = options;
   try {
     checkAborted(signal);
-    const archive = await open(zipPath, 'r');
+    const archive = await fs.open(zipPath, 'r');
     try {
       const { size: fileSize } = await archive.stat();
       if (!Number.isSafeInteger(fileSize)) throw corrupt();
@@ -356,7 +364,7 @@ export async function extractZip(zipPath: string, destDir: string, options: Extr
       let done = 0;
       for (const entry of entries) {
         checkAborted(signal);
-        await extractEntry(archive, entry, directory.offset, (bytes) => {
+        await extractEntry(fs, archive, entry, directory.offset, (bytes) => {
           done += bytes;
           onProgress?.(done, total);
         }, signal);

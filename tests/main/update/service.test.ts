@@ -6,6 +6,7 @@ import { ASSET_DOWNLOAD_PREFIX, WINDOWS_ASSET, parseLatestRelease, parseSha256Fi
 import { ZipError } from '../../../src/core/update/zip-extract';
 import { TransportError, type TransportErrorCode } from '../../../src/main/net/update-transport';
 import type { PlatformUpdateDriver, PreflightFailure } from '../../../src/main/update/driver';
+import { rawFs, rawRmSync } from '../../../src/main/update/raw-fs';
 import { UpdateService, type UpdateServiceDeps } from '../../../src/main/update/service';
 import type { UpdateState } from '../../../src/shared/contracts';
 
@@ -19,6 +20,11 @@ vi.mock('../../../src/core/update/release', async (importOriginal) => ({
   },
   compareVersions: (a: Version, b: Version) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2],
 }));
+
+vi.mock('../../../src/main/update/raw-fs', async (importOriginal) => {
+  const { rawFs, rawRmSync } = await importOriginal<typeof import('../../../src/main/update/raw-fs')>();
+  return { rawFs: { ...rawFs, rm: vi.fn(rawFs.rm) }, rawRmSync: vi.fn(rawRmSync) };
+});
 
 const miB = 1024 * 1024;
 const now = Date.UTC(2026, 11, 6);
@@ -41,6 +47,8 @@ const release: ReleaseInfo = {
 const okResult = { from: currentVersion, to: targetVersion, ok: true, code: null, at: '2026-12-06T15:06:00.1234567Z' };
 
 beforeEach(() => {
+  vi.mocked(rawFs.rm).mockClear();
+  vi.mocked(rawRmSync).mockClear();
   vi.mocked(parseLatestRelease).mockReset().mockReturnValue({ kind: 'release', release });
   vi.mocked(parseSha256File).mockReset().mockImplementation((text, name) => text === checksum && name === WINDOWS_ASSET ? digest : null);
 });
@@ -318,14 +326,16 @@ it.each([
   if (code === 'checksum-mismatch') deps.sha256File.mockResolvedValue('b'.repeat(64));
   else if (code === 'antivirus-blocked') driver.launchApplyHelper.mockRejectedValue(new Error('synthetic spawn failure'));
   else driver.extractAndVerify.mockImplementation(async (_zip, staging) => {
-    await mkdir(staging);
-    await writeFile(join(staging, 'partial'), 'broken');
+    const resources = join(staging, 'resources');
+    await mkdir(resources, { recursive: true });
+    await writeFile(join(resources, 'app.asar'), 'synthetic asar');
     return code;
   });
   service.start();
   expect(await atPhase('error')).toMatchObject({ errorCode: code, message, canRetry: true, showDownloadPage: true });
   expect(driver.launchApplyHelper).toHaveBeenCalledTimes(code === 'antivirus-blocked' ? 1 : 0);
   expect(deps.quitForUpdate).not.toHaveBeenCalled();
+  expect(rawFs.rm).toHaveBeenCalledExactlyOnceWith(dirname(deps.downloadFile.mock.calls[0]![0].dest), { recursive: true, force: true });
   await expectClean();
 });
 
@@ -373,12 +383,15 @@ it.each(['checking', 'downloading', 'verifying', 'extracting'] as const)('%s 取
   service.cancel();
   expect(service.getState().phase).toBe(phase);
   expect(service.start().phase).toBe(phase);
+  expect(rawFs.rm).not.toHaveBeenCalled();
   done();
   expect(await atPhase('cancelled')).toMatchObject({
     errorCode: null, message: null, canRetry: true, showDownloadPage: true, cancelledAfterDownload: phase !== 'checking',
   });
   expect(deps.quitForUpdate).not.toHaveBeenCalled();
   expect(driver.launchApplyHelper).not.toHaveBeenCalled();
+  if (phase === 'checking') expect(rawFs.rm).not.toHaveBeenCalled();
+  else expect(rawFs.rm).toHaveBeenCalledExactlyOnceWith(dirname(deps.downloadFile.mock.calls[0]![0].dest), { recursive: true, force: true });
   await expectClean();
 });
 
@@ -412,8 +425,10 @@ it('普通退出中止下载并同步清理已有工作目录', async () => {
   expect(dirname(zip.dest)).not.toBe(deps.appDir);
   service.dispose();
   expect(zip.signal?.aborted).toBe(true);
+  expect(rawRmSync).toHaveBeenCalledExactlyOnceWith(dirname(zip.dest), { recursive: true, force: true });
   await expectClean();
   await atPhase('cancelled');
+  expect(rawFs.rm).not.toHaveBeenCalled();
 });
 
 it('成功结果支持 BOM，读后删除结果文件，状态快照彼此独立', async () => {
