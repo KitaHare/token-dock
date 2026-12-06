@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installClaudeQuotaPlugin, readClaudePluginState } from '../../src/main/claude-plugin';
 import { buildSnapshot } from '../../src/main/core-host/snapshot';
 import { fetchLatestRelease } from '../../src/main/net/update-transport';
@@ -51,10 +51,11 @@ class TestWindow extends EventEmitter {
 
 const app = Object.assign(new EventEmitter(), {
   isPackaged: false,
+  commandLine: { appendSwitch: vi.fn() },
   requestSingleInstanceLock: () => true,
   getPath: () => resolve('tests/fixtures/synthetic-home'),
   getVersion: () => 'synthetic-build',
-  whenReady: async () => {},
+  whenReady: vi.fn(async () => {}),
 });
 const core = Object.assign(new EventEmitter(), { postMessage: vi.fn() });
 type IpcListener = (event: { sender: TestWindow['webContents']; senderFrame: { url: string } | null }, ...args: unknown[]) => unknown;
@@ -145,6 +146,7 @@ afterEach(() => {
   core.removeAllListeners();
   delete (globalThis as Record<string, unknown>)['__tokendock'];
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -250,6 +252,45 @@ function expectFilteredSnapshot(snapshot: DockSnapshot): void {
     expect(win.webContents.send, view).toHaveBeenCalledWith(IPC.snapshot, filtered);
   }
 }
+
+describe('更新验收的远程调试', () => {
+  beforeEach(() => {
+    vi.stubEnv('TOKENDOCK_UPDATE_TEST_DEBUG_PORT', '9333');
+    vi.stubEnv('TOKENDOCK_UPDATE_TEST_URL', 'http://127.0.0.1:9123');
+    vi.stubEnv('TOKENDOCK_UPDATE_TEST_ASSET_URL', 'http://127.0.0.1:9124');
+  });
+
+  it('正式构建忽略远程调试环境变量', async () => {
+    await startMain(true);
+    expect(app.commandLine.appendSwitch).not.toHaveBeenCalled();
+  });
+
+  it.each(['9333', '1024', '65535'])('测试构建在 whenReady 前以端口 %s 启用本机远程调试', async (port) => {
+    vi.stubGlobal('__ENABLE_UPDATE_TEST_SERVER__', true);
+    vi.stubEnv('TOKENDOCK_UPDATE_TEST_DEBUG_PORT', port);
+    await startMain(true);
+    const appendSwitch = app.commandLine.appendSwitch;
+    expect(appendSwitch.mock.calls).toEqual([
+      ['remote-debugging-port', port],
+      ['remote-debugging-address', '127.0.0.1'],
+    ]);
+    expect(appendSwitch.mock.invocationCallOrder[1]).toBeLessThan(app.whenReady.mock.invocationCallOrder[0]!);
+  });
+
+  it.each([undefined, '933', '009333', '93a3', '1023', '65536'])('测试构建忽略不合格的调试端口 %s', async (port) => {
+    vi.stubGlobal('__ENABLE_UPDATE_TEST_SERVER__', true);
+    vi.stubEnv('TOKENDOCK_UPDATE_TEST_DEBUG_PORT', port);
+    await startMain(true);
+    expect(app.commandLine.appendSwitch).not.toHaveBeenCalled();
+  });
+
+  it.each(['TOKENDOCK_UPDATE_TEST_URL', 'TOKENDOCK_UPDATE_TEST_ASSET_URL'])('测试构建要求 %s 是本机测试地址', async (name) => {
+    vi.stubGlobal('__ENABLE_UPDATE_TEST_SERVER__', true);
+    vi.stubEnv(name, 'http://example.invalid:9123');
+    await startMain(true);
+    expect(app.commandLine.appendSwitch).not.toHaveBeenCalled();
+  });
+});
 
 it('测试接口即时过滤会话，新的套餐、额度和费用仍更新，关闭时恢复会话', async () => {
   const hook = await startTestHook();

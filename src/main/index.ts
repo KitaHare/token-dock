@@ -31,9 +31,17 @@ let home = app.getPath('home');
 if (__ENABLE_UPDATE_TEST_SERVER__) {
   const testData = process.env['TOKENDOCK_DATA_DIR'];
   const loopback = (url: string | undefined) => /^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(url ?? '');
-  if (testData && loopback(process.env['TOKENDOCK_UPDATE_TEST_URL']) && loopback(process.env['TOKENDOCK_UPDATE_TEST_ASSET_URL'])) {
+  const hasLoopbackUpdateUrls = loopback(process.env['TOKENDOCK_UPDATE_TEST_URL']) && loopback(process.env['TOKENDOCK_UPDATE_TEST_ASSET_URL']);
+  if (testData && hasLoopbackUpdateUrls) {
     // 真机核对用合成日志目录，即使带令牌重启也从同一目录读。
     home = join(testData, 'home');
+  }
+
+  // 验收时通过本机远程调试给程序窗口截图。
+  const debugPort = process.env['TOKENDOCK_UPDATE_TEST_DEBUG_PORT'];
+  if (debugPort && /^\d{4,5}$/.test(debugPort) && Number(debugPort) >= 1024 && Number(debugPort) <= 65535 && hasLoopbackUpdateUrls) {
+    app.commandLine.appendSwitch('remote-debugging-port', debugPort);
+    app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
   }
 }
 
