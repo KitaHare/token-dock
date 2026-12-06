@@ -28,6 +28,10 @@ export const AUTOHIDE_COLLAPSED_POLL_MS = 150;
 /** 仪表盘：默认 1080×720，最小 920×620，没有最大化（用户 1B）。 */
 const DASH_DEFAULT = { width: 1080, height: 720 };
 const DASH_MIN = { width: 920, height: 620 };
+/** macOS 收起且鼠标远离热区边缘静止超过 2 秒时的退避轮询间隔，减少主进程 CPU 唤醒；一动即回 150 ms。 */
+export const AUTOHIDE_IDLE_POLL_MS = 450;
+export const AUTOHIDE_NEAR_EDGE_PX = 160;
+export const AUTOHIDE_STILL_AFTER_MS = 2_000;
 
 export interface WindowManagerDeps {
   preload: string;
@@ -83,6 +87,9 @@ export class WindowManager {
   private autohideDelayMs = 0;
   private hotSince: number | null = null;
   private leaveSince: number | null = null;
+  private lastCursor: { x: number; y: number } | null = null;
+  private cursorStillSince: number | null = null;
+  private autohideIdle = false;
   private suspended = false;
   private screenLocked = false;
   private cachedDisplay: Electron.Display | null = null;
@@ -517,7 +524,14 @@ export class WindowManager {
   }
 
   private autohideDelay(): number {
-    return this.collapsed && this.hotSince === null ? AUTOHIDE_COLLAPSED_POLL_MS : AUTOHIDE_POLL_MS;
+    if (!this.collapsed || this.hotSince !== null) return AUTOHIDE_POLL_MS;
+    return this.autohideIdle ? AUTOHIDE_IDLE_POLL_MS : AUTOHIDE_COLLAPSED_POLL_MS;
+  }
+
+  private clearAutohideIdle(): void {
+    this.lastCursor = null;
+    this.cursorStillSince = null;
+    this.autohideIdle = false;
   }
 
   private startAutohide(): void {
@@ -540,6 +554,7 @@ export class WindowManager {
     this.autohideDelayMs = 0;
     this.hotSince = null;
     this.leaveSince = null;
+    this.clearAutohideIdle();
   }
 
   private stopAutohide(): void {
@@ -563,14 +578,30 @@ export class WindowManager {
     const now = Date.now();
     if (this.collapsed) {
       if (inHotZone(s.orientation, p, d.bounds, d.workArea)) {
+        this.clearAutohideIdle();
         this.hotSince ??= now;
         if (now - this.hotSince >= AUTOHIDE_SHOW_DELAY) this.expand();
       } else {
         this.hotSince = null;
+        if (IS_MAC) {
+          const dist = s.orientation === 'right'
+            ? Math.max(0, d.bounds.x + d.bounds.width - p.x)
+            : Math.max(0, p.y - d.bounds.y);
+          if (this.lastCursor && this.lastCursor.x === p.x && this.lastCursor.y === p.y) {
+            this.cursorStillSince ??= now;
+          } else {
+            this.lastCursor = { x: p.x, y: p.y };
+            this.cursorStillSince = null;
+          }
+          this.autohideIdle = dist >= AUTOHIDE_NEAR_EDGE_PX
+            && this.cursorStillSince !== null
+            && now - this.cursorStillSince >= AUTOHIDE_STILL_AFTER_MS;
+        }
       }
       this.startAutohide();
       return;
     }
+    this.clearAutohideIdle();
     if (!this.dockRect) {
       this.startAutohide();
       return;
