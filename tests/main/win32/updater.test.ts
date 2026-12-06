@@ -209,11 +209,11 @@ function applyConfig(root: string): ApplyConfig {
   };
 }
 
-it('启动绝对路径的 PowerShell，脚本带 BOM，参数无 BOM，出现 spawn 后才交接', async () => {
+it('从绝对路径启动 PowerShell 跳板，保留中文空格路径，成功退出后才交接', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
-  const { options, tempDir } = await setup(dir.path);
+  const tempDir = join(dir.path, '临时 目录');
+  await mkdir(tempDir);
   const child = new ChildProcess();
-  const unref = vi.spyOn(child, 'unref').mockImplementation(() => {});
   const spawn = vi.fn((_file: string, _args: string[], _options: SpawnOptions) => child);
   const filtered = [
     'ELECTRON_RUN_AS_NODE', 'electron_no_asar', 'NODE_OPTIONS', 'NODE_V8_COVERAGE',
@@ -221,24 +221,42 @@ it('启动绝对路径的 PowerShell，脚本带 BOM，参数无 BOM，出现 sp
   ];
   const extraEnv = Object.fromEntries(filtered.map((key) => [key, 'synthetic']));
   const keep = { TOKENDOCK_DATA_DIR: 'isolated-data', CLAUDE_CONFIG_DIR: 'isolated-claude', https_proxy: 'synthetic-proxy' };
-  const driver = createWin32UpdateDriver({ ...options, spawn, env: { ...env, ...extraEnv, ...keep } });
+  const driver = createWin32UpdateDriver({ home, tempDir, spawn, env: { ...env, ...extraEnv, ...keep } });
   const cfg = applyConfig(dir.path);
   const resolved = vi.fn();
   const launching = driver.launchApplyHelper(cfg).then(resolved);
   await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
   expect(resolved).not.toHaveBeenCalled();
-  expect(unref).not.toHaveBeenCalled();
   const [file, args, spawnOptions] = spawn.mock.calls[0]!;
+  expect(win32.isAbsolute(file)).toBe(true);
   expect(file).toBe(win32.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
-  const script = args[7]!;
-  const config = args[9]!;
-  expect(args).toEqual(['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, '-ConfigPath', config]);
-  expect(dirname(script)).toBe(dirname(config));
-  expect(dirname(dirname(script))).toBe(tempDir);
-  expect(basename(dirname(script))).toMatch(/^tokendock-updater-[0-9a-f]{12}$/);
-  expect(spawnOptions).toMatchObject({ detached: true, stdio: 'ignore', windowsHide: true, cwd: tempDir, env: { ...env, ...keep } });
+  expect(args.slice(0, -1)).toEqual(['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand']);
+  const command = Buffer.from(args[5]!, 'base64').toString('utf16le');
+  expect(command).toContain("$ErrorActionPreference = 'Stop'");
+  expect(command).toContain(`-File "' + $script + '" -ConfigPath "' + $config + '"'`);
+  const launcherEnv = ['TOKENDOCK_APPLY_POWERSHELL', 'TOKENDOCK_APPLY_SCRIPT', 'TOKENDOCK_APPLY_CONFIG'];
+  for (const name of launcherEnv) expect(command).toContain(`$env:${name}`);
+  const removeEnv = `Remove-Item ${launcherEnv.map((name) => `Env:${name}`).join(', ')}`;
+  const startProcess = 'Start-Process -FilePath $ps -ArgumentList $argsLine -WindowStyle Hidden';
+  expect(command).toContain(removeEnv);
+  expect(command).toContain(startProcess);
+  expect(command.indexOf(removeEnv)).toBeLessThan(command.indexOf(startProcess));
+  const [helperName] = await readdir(tempDir);
+  expect(helperName).toMatch(/^tokendock-updater-[0-9a-f]{12}$/);
+  const script = join(tempDir, helperName!, 'apply.ps1');
+  const config = join(tempDir, helperName!, 'config.json');
+  expect(spawnOptions).toMatchObject({
+    detached: false, stdio: 'ignore', windowsHide: true, cwd: tempDir,
+    env: {
+      ...env, ...keep,
+      TOKENDOCK_APPLY_POWERSHELL: file,
+      TOKENDOCK_APPLY_SCRIPT: script,
+      TOKENDOCK_APPLY_CONFIG: config,
+    },
+  });
   expect(spawnOptions.shell).toBeUndefined();
   for (const name of filtered) expect(Object.keys(spawnOptions.env ?? {})).not.toContain(name);
+  expect(spawnOptions.env?.NODE_V8_COVERAGE).toBeUndefined();
   const scriptBytes = await readFile(script);
   expect(scriptBytes.subarray(0, 3)).toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
   expect(scriptBytes.subarray(3).toString('utf8')).toBe(APPLY_PS1);
@@ -246,16 +264,17 @@ it('启动绝对路径的 PowerShell，脚本带 BOM，参数无 BOM，出现 sp
   expect(configText.startsWith('\uFEFF')).toBe(false);
   expect(JSON.parse(configText)).toEqual(cfg);
   child.emit('spawn');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(resolved).not.toHaveBeenCalled();
+  child.emit('exit', 0, null);
   await launching;
-  expect(unref).toHaveBeenCalledTimes(1);
   expect(resolved).toHaveBeenCalledTimes(1);
 });
 
-it('替换脚本不能启动时抛错并清理临时脚本文件', async () => {
+it('跳板发出 error 时抛错并清理临时目录', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
   const { options, tempDir } = await setup(dir.path);
   const child = new ChildProcess();
-  const unref = vi.spyOn(child, 'unref').mockImplementation(() => {});
   const spawn = vi.fn(() => child);
   const driver = createWin32UpdateDriver({ ...options, spawn });
   const error = new Error('synthetic spawn error');
@@ -263,8 +282,48 @@ it('替换脚本不能启动时抛错并清理临时脚本文件', async () => {
   await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
   child.emit('error', error);
   await rejected;
-  expect(unref).not.toHaveBeenCalled();
   expect(await readdir(tempDir)).toEqual([]);
+});
+
+it('跳板退出码非 0 时抛错并清理临时目录', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  const { options, tempDir } = await setup(dir.path);
+  const child = new ChildProcess();
+  const spawn = vi.fn(() => child);
+  const driver = createWin32UpdateDriver({ ...options, spawn });
+  const rejected = expect(driver.launchApplyHelper(applyConfig(dir.path))).rejects.toThrow('PowerShell 跳板异常退出（1）');
+  await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+  child.emit('exit', 1, null);
+  await rejected;
+  expect(await readdir(tempDir)).toEqual([]);
+});
+
+it('跳板 15 秒未退出时终止进程并清理临时目录', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  const { options, tempDir } = await setup(dir.path);
+  const child = new ChildProcess();
+  const kill = vi.spyOn(child, 'kill').mockReturnValue(true);
+  let onSpawn!: () => void;
+  const spawned = new Promise<void>((resolve) => { onSpawn = resolve; });
+  const spawn = vi.fn(() => {
+    onSpawn();
+    return child;
+  });
+  const driver = createWin32UpdateDriver({ ...options, spawn });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const launching = driver.launchApplyHelper(applyConfig(dir.path));
+    await Promise.race([spawned, launching]);
+    vi.advanceTimersByTime(14_999);
+    expect(kill).not.toHaveBeenCalled();
+    const rejected = expect(launching).rejects.toThrow('PowerShell 跳板启动超时');
+    vi.advanceTimersByTime(1);
+    await rejected;
+    expect(kill).toHaveBeenCalledTimes(1);
+    expect(await readdir(tempDir)).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('只清理超时残留，旧 exe 不在时保留备份', async () => {
