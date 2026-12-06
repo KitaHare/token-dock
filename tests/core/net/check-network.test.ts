@@ -5,8 +5,8 @@ import { text } from 'node:stream/consumers';
 import { Worker } from 'node:worker_threads';
 import { expect, it } from 'vitest';
 
-async function scan(root: string) {
-  const worker = new Worker(resolve('scripts/check-network.mjs'), { argv: [root], stdout: true, stderr: true });
+async function scan(root: string, env?: NodeJS.ProcessEnv) {
+  const worker = new Worker(resolve('scripts/check-network.mjs'), { argv: [root], stdout: true, stderr: true, env });
   const exit = new Promise<number>((done, reject) => {
     worker.once('exit', done);
     worker.once('error', reject);
@@ -156,4 +156,59 @@ it('联网入口文件只免联网检查，在里面启动其他程序照样报�
   expect(lines).toHaveLength(2);
   expect(result.stderr).toMatch(/raw-request\.ts:3 .*child_process/);
   expect(result.stderr).toMatch(/guarded-fetch\.ts:2 .*child_process/);
+});
+
+const releaseCall = "shell.openExternal('https://github.com/weit0529/token-dock/releases/latest')";
+
+it('下载页入口允许固定地址，联网白名单文件也不能打开外部地址', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-network-'));
+  await mkdir(join(dir.path, 'main', 'update'), { recursive: true });
+  await mkdir(join(dir.path, 'main', 'net'));
+  await writeFile(join(dir.path, 'main', 'update', 'open-release-page.ts'), `await ${releaseCall};\n`);
+  expect(await scan(dir.path)).toMatchObject({ status: 0, stderr: '' });
+
+  await writeFile(join(dir.path, 'main', 'net', 'other.ts'), `await ${releaseCall};\n`);
+  const result = await scan(dir.path);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(/main\/net\/other\.ts:1 .*openExternal/);
+});
+
+it.each([
+  ['调用两次', `await ${releaseCall};\nawait ${releaseCall};`],
+  ['用变量', "const url = 'https://github.com/weit0529/token-dock/releases/latest'; await shell.openExternal(url);"],
+  ['换字面量', "await shell.openExternal('https://example.invalid');"],
+  ['只写在注释', `// ${releaseCall}`],
+])('下载页入口%s会被拒绝', async (_description, source) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-network-'));
+  await mkdir(join(dir.path, 'main', 'update'), { recursive: true });
+  await writeFile(join(dir.path, 'main', 'update', 'open-release-page.ts'), source);
+  const result = await scan(dir.path);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(/open-release-page\.ts:\d+ openExternal/);
+});
+
+it('正式主进程的构建结果不能带更新测试开关，测试构建可以', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-network-'));
+  const src = join(dir.path, 'src');
+  const out = join(dir.path, 'out', 'main', 'chunks');
+  await mkdir(src);
+  await mkdir(out, { recursive: true });
+  await writeFile(join(out, 'update.js'), 'process.env.TOKENDOCK_UPDATE_TEST_URL;');
+  const production = await scan(src, { ...process.env, TOKENDOCK_UPDATE_TEST_BUILD: '0' });
+  expect(production.status).toBe(1);
+  expect(production.stderr).toMatch(/out\/main\/chunks\/update\.js 正式构建里有检查更新的测试开关/);
+  expect(await scan(src, { ...process.env, TOKENDOCK_UPDATE_TEST_BUILD: '1' })).toMatchObject({ status: 0, stderr: '' });
+});
+
+it('Windows 更新驱动可以启动替换脚本，更新服务不能启动其他程序', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-network-'));
+  await mkdir(join(dir.path, 'main', 'win32'), { recursive: true });
+  await mkdir(join(dir.path, 'main', 'update'));
+  const source = "import { spawn } from 'node:child_process';";
+  await writeFile(join(dir.path, 'main', 'win32', 'updater.ts'), source);
+  await writeFile(join(dir.path, 'main', 'update', 'service.ts'), source);
+  const result = await scan(dir.path);
+  expect(result.status).toBe(1);
+  expect(result.stderr.trim().split(/\r?\n/)).toHaveLength(1);
+  expect(result.stderr).toMatch(/main\/update\/service\.ts:1 .*child_process/);
 });
