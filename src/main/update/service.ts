@@ -1,6 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { rmSync } from 'node:fs';
-import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { compareVersions, parseLatestRelease, parseSha256File, parseVersion, type AssetInfo } from '../../core/update/release';
@@ -8,6 +6,7 @@ import { ZipError } from '../../core/update/zip-extract';
 import type { UpdateErrorCode, UpdatePhase, UpdateState } from '../../shared/contracts';
 import { TransportError, type TransportErrorCode } from '../net/update-transport';
 import type { ApplyConfig, PlatformUpdateDriver, PreflightFailure } from './driver';
+import { rawFs, rawRmSync } from './raw-fs';
 
 export interface UpdateServiceDeps {
   appVersion: string;
@@ -201,10 +200,10 @@ export class UpdateService {
     const readyFile = join(this.deps.dataDir, `update-ready-${token}.ok`);
     const temporary = `${readyFile}.tmp`;
     try {
-      await writeFile(temporary, JSON.stringify({ token, version: this.deps.appVersion, pid: process.pid }), 'utf8');
-      await rename(temporary, readyFile);
+      await rawFs.writeFile(temporary, JSON.stringify({ token, version: this.deps.appVersion, pid: process.pid }), 'utf8');
+      await rawFs.rename(temporary, readyFile);
     } catch (error) {
-      await unlink(temporary).catch(() => {});
+      await rawFs.unlink(temporary).catch(() => {});
       this.logException('ready', error);
       return;
     }
@@ -223,7 +222,7 @@ export class UpdateService {
     const run = this.run;
     if (!run?.workDir || this.state.phase === 'applying') return;
     try {
-      rmSync(run.workDir, { recursive: true, force: true });
+      rawRmSync(run.workDir, { recursive: true, force: true });
       run.workDir = null;
     } catch (error) {
       this.logException('cleanup', error);
@@ -247,7 +246,7 @@ export class UpdateService {
     }
 
     if (run.workDir) {
-      await rm(run.workDir, { recursive: true, force: true })
+      await rawFs.rm(run.workDir, { recursive: true, force: true })
         .catch((error: unknown) => this.logException('cleanup', error));
     }
     this.run = null;
@@ -294,13 +293,13 @@ export class UpdateService {
     const suffix = randomBytes(6).toString('hex');
     const parent = dirname(appDir);
     const workDir = join(parent, `.tokendock-update-work-${suffix}`);
-    await mkdir(workDir);
+    await rawFs.mkdir(workDir);
     run.workDir = workDir;
     signal.throwIfAborted();
     const checksumFile = join(workDir, 'package.zip.sha256');
     await this.download(release.sha256, release.tag, checksumFile, signal);
     signal.throwIfAborted();
-    const checksumText = await readFile(checksumFile, { encoding: 'utf8', signal });
+    const checksumText = await rawFs.readFile(checksumFile, { encoding: 'utf8', signal });
     signal.throwIfAborted();
     const checksum = parseSha256File(checksumText, release.zip.name);
     if (checksum === null) return { phase: 'error', errorCode: 'bad-release' };
@@ -414,8 +413,8 @@ export class UpdateService {
 
   private async readResult(): Promise<ApplyResult | null> {
     try {
-      const text = await readFile(this.resultFile, 'utf8');
-      await unlink(this.resultFile).catch((error: unknown) => this.logException('result', error));
+      const text = await rawFs.readFile(this.resultFile, 'utf8');
+      await rawFs.unlink(this.resultFile).catch((error: unknown) => this.logException('result', error));
       return parseResult(text);
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT' && !(error instanceof SyntaxError)) {

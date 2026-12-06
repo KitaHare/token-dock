@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { extractZip, ZipError, type ExtractOptions, type ZipErrorCode } from '../../../src/core/update/zip-extract';
 import { makeZip, type FixtureEntry } from './helpers/make-zip';
 
@@ -20,11 +20,12 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function extractBaseline(entries: FixtureEntry[], options?: ExtractOptions): Promise<void> {
+async function extractBaseline(entries: FixtureEntry[], options?: ExtractOptions): Promise<string> {
   const baseline = join(root, 'baseline');
   await mkdir(baseline);
   await writeFile(zipPath, makeZip(entries));
   await expect(extractZip(zipPath, baseline, options)).resolves.toBeUndefined();
+  return baseline;
 }
 
 async function expectRejected(zip: Buffer, code: ZipErrorCode, options?: ExtractOptions): Promise<ZipError> {
@@ -85,6 +86,27 @@ describe('解压 ZIP', () => {
     for (const [name, data] of Object.entries(files)) {
       expect(await readFile(join(staging, name))).toEqual(data);
     }
+  });
+
+  it('通过注入的文件系统创建目录、读 ZIP 和写条目，解压结果一致', async () => {
+    const baseline = await extractBaseline([
+      { name: 'empty/' },
+      { name: 'resources/app.asar', data: Buffer.from('synthetic asar'), method: 8 },
+    ]);
+    const fs = { mkdir, open };
+    const createDir = vi.spyOn(fs, 'mkdir');
+    const openFile = vi.spyOn(fs, 'open');
+    await extractZip(zipPath, staging, { fs });
+
+    const asar = join('resources', 'app.asar');
+    expect(createDir.mock.calls).toEqual([
+      [join(staging, 'empty'), { recursive: true }],
+      [join(staging, 'resources'), { recursive: true }],
+    ]);
+    expect(openFile.mock.calls).toEqual([[zipPath, 'r'], [join(staging, asar), 'wx']]);
+    expect((await readdir(staging)).sort()).toEqual((await readdir(baseline)).sort());
+    expect(await readdir(join(staging, 'empty'))).toEqual([]);
+    expect(await readFile(join(staging, asar))).toEqual(await readFile(join(baseline, asar)));
   });
 
   it.each([

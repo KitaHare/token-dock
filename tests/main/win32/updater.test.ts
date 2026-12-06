@@ -1,5 +1,5 @@
 import { ChildProcess, type SpawnOptions } from 'node:child_process';
-import { mkdir, mkdtempDisposable, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtempDisposable, open, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, win32 } from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -136,7 +136,7 @@ async function writeExtractedFiles(staging: string, emptyOrMissing?: string) {
   }
 }
 
-it('用空的暂存目录解压，转发进度和信号，核对 asar 版本', async () => {
+it('用注入的文件系统解压和检查暂存文件，转发信号和进度并核对版本', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
   const { options } = await setup(dir.path);
   const staging = join(dir.path, 'staging');
@@ -144,16 +144,24 @@ it('用空的暂存目录解压，转发进度和信号，核对 asar 版本', a
   const signal = new AbortController().signal;
   const onProgress = vi.fn();
   const readAsarVersion = vi.fn(async () => '0.4.0');
+  const files = { mkdir, open, stat };
+  vi.spyOn(files, 'mkdir');
+  vi.spyOn(files, 'open');
+  const statFile = vi.spyOn(files, 'stat');
   vi.mocked(extractZip).mockImplementation(async (_zip, dest, options) => {
     expect(await readdir(dest)).toEqual([]);
     await writeExtractedFiles(dest);
     options?.onProgress?.(100, 100);
   });
-  const driver = createWin32UpdateDriver({ ...options, readAsarVersion });
+  const driver = createWin32UpdateDriver({ ...options, fs: files, readAsarVersion });
   await expect(driver.extractAndVerify(zip, staging, '0.4.0', signal, onProgress)).resolves.toBeNull();
-  expect(extractZip).toHaveBeenCalledExactlyOnceWith(zip, staging, { signal, onProgress });
+  expect(extractZip).toHaveBeenCalledExactlyOnceWith(zip, staging, {
+    signal, onProgress, fs: expect.objectContaining({ mkdir: files.mkdir, open: files.open }),
+  });
+  const asar = join(staging, 'resources', 'app.asar');
+  expect(statFile.mock.calls).toEqual([[join(staging, exe)], [asar], [join(staging, koffi)]]);
   expect(onProgress).toHaveBeenCalledExactlyOnceWith(100, 100);
-  expect(readAsarVersion).toHaveBeenCalledExactlyOnceWith(join(staging, 'resources', 'app.asar'));
+  expect(readAsarVersion).toHaveBeenCalledExactlyOnceWith(asar);
 });
 
 it.each([exe, join('resources', 'app.asar'), koffi, 'version'])('包里 %s 不对时拒绝替换', async (invalid) => {
@@ -272,17 +280,25 @@ it('只清理超时残留，旧 exe 不在时保留备份', async () => {
   const age = (minutes: number) => new Date(Date.now() - minutes * 60_000);
   const setAge = (path: string, minutes: number) => utimes(path, age(minutes), age(minutes));
   await Promise.all([backup, work, fresh, helper, recentHelper].map((path) => mkdir(path)));
+  await Promise.all([backup, join(work, 'staging')].map(async (path) => {
+    const resources = join(path, 'resources');
+    await mkdir(resources, { recursive: true });
+    await writeFile(join(resources, 'app.asar'), 'synthetic asar');
+  }));
   await Promise.all([ready, recentReady].map((path) => writeFile(path, 'synthetic')));
   await Promise.all([
     setAge(backup, 11), setAge(work, 11), setAge(fresh, 9),
     setAge(helper, 61), setAge(recentHelper, 59), setAge(ready, 61), setAge(recentReady, 59),
   ]);
-  const driver = createWin32UpdateDriver(options);
+  const remove = vi.fn(rm);
+  const driver = createWin32UpdateDriver({ ...options, fs: { rm: remove } });
   await driver.cleanupStale(appDir, dataDir);
+  expect(remove).toHaveBeenCalledWith(work, { recursive: true, force: true });
   for (const path of [work, helper, ready]) await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
   expect((await stat(backup)).isDirectory()).toBe(true);
   await writeFile(join(appDir, exe), 'synthetic');
   await driver.cleanupStale(appDir, dataDir);
+  expect(remove).toHaveBeenCalledWith(backup, { recursive: true, force: true });
   await expect(stat(backup)).rejects.toMatchObject({ code: 'ENOENT' });
   expect((await stat(fresh)).isDirectory()).toBe(true);
   expect(await readdir(tempDir)).toEqual([basename(recentHelper)]);

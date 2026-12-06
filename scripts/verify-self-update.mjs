@@ -293,8 +293,8 @@ async function runScenario(test, oldVersion, getArchive) {
       const { stdout } = await ps('[Security.Principal.WindowsIdentity]::GetCurrent().User.Value');
       aclSid = '*' + stdout.trim();
       assert.match(aclSid, /^\*S-\d+(?:-\d+)+$/);
-      // 只拒绝对这个新建父目录写入，ACE 不向程序、数据、临时子目录继承。
-      await icacls([root, '/deny', aclSid + ':(W)']);
+      // 只拒绝在 root 创建文件和子目录，保留列目录权限。拒绝项不向子目录继承。
+      await icacls([root, '/deny', aclSid + ':(WD,AD)']);
     }
     await startOld(exe, dataDir, tempDir, urls);
     appStarted = true;

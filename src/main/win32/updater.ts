@@ -1,15 +1,17 @@
 import { spawn, type SpawnOptions } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import * as fs from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, win32 } from 'node:path';
 import { WINDOWS_ASSET } from '../../core/update/release';
 import { extractZip, ZipError } from '../../core/update/zip-extract';
 import type { PlatformUpdateDriver } from '../update/driver';
+import { rawFs } from '../update/raw-fs';
 import { APPLY_PS1 } from './apply-script';
 
 interface Win32UpdateOptions {
-  fs?: Partial<Pick<typeof fs, 'lstat' | 'mkdir' | 'readFile' | 'readdir' | 'realpath' | 'rm' | 'stat' | 'unlink' | 'writeFile'>>;
+  fs?: Partial<Pick<typeof rawFs,
+    'lstat' | 'mkdir' | 'open' | 'readFile' | 'readdir' | 'realpath' | 'rm' | 'stat' | 'unlink' | 'writeFile'>>;
   spawn?: (file: string, args: string[], options: SpawnOptions) => Pick<ReturnType<typeof spawn>, 'once' | 'unref'>;
   statfs?: (path: string) => Promise<{ bsize: number; bavail: number }>;
   readAsarVersion?: (asarPath: string) => Promise<string>;
@@ -39,15 +41,16 @@ function missing(error: unknown): boolean {
 }
 
 export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): PlatformUpdateDriver {
-  const files = { ...fs, ...opts.fs };
+  const files = { ...rawFs, ...opts.fs };
   const spawnHelper = opts.spawn ?? spawn;
-  const statfs = opts.statfs ?? fs.statfs;
+  const statfs = opts.statfs ?? rawFs.statfs;
   const env = opts.env ?? process.env;
   const home = opts.home ?? homedir();
   const tempDir = opts.tempDir ?? tmpdir();
+  const readAsarFile = opts.fs?.readFile ?? readFile;
   const readAsarVersion = opts.readAsarVersion ?? (async (asar: string) => {
-    // Electron 的 fs 会把 asar 当成目录。
-    const metadata = JSON.parse(await files.readFile(join(asar, 'package.json'), 'utf8'));
+    // 读取包内的 package.json 依赖 Electron 的 fs 把 app.asar 当成目录。
+    const metadata = JSON.parse(await readAsarFile(join(asar, 'package.json'), 'utf8'));
     return metadata.version;
   });
   const envValue = (name: string): string | undefined => {
@@ -138,7 +141,7 @@ export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): Platform
       try {
         await files.mkdir(stagingDir, { recursive: true });
         if ((await files.readdir(stagingDir)).length > 0) return 'extract-failed';
-        await extractZip(zip, stagingDir, { signal, onProgress });
+        await extractZip(zip, stagingDir, { signal, onProgress, fs: files });
       } catch (error) {
         if (error instanceof ZipError && error.code === 'aborted') throw error;
         return 'extract-failed';
