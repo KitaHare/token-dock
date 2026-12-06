@@ -12,7 +12,7 @@ import { APPLY_PS1 } from './apply-script';
 interface Win32UpdateOptions {
   fs?: Partial<Pick<typeof rawFs,
     'lstat' | 'mkdir' | 'open' | 'readFile' | 'readdir' | 'realpath' | 'rm' | 'stat' | 'unlink' | 'writeFile'>>;
-  spawn?: (file: string, args: string[], options: SpawnOptions) => Pick<ReturnType<typeof spawn>, 'once' | 'unref'>;
+  spawn?: (file: string, args: string[], options: SpawnOptions) => Pick<ReturnType<typeof spawn>, 'once' | 'kill'>;
   statfs?: (path: string) => Promise<{ bsize: number; bavail: number }>;
   readAsarVersion?: (asarPath: string) => Promise<string>;
   env?: NodeJS.ProcessEnv;
@@ -26,6 +26,15 @@ const FILTERED_ENV = new Set([
   'ELECTRON_RUN_AS_NODE', 'ELECTRON_NO_ASAR', 'NODE_OPTIONS', 'NODE_V8_COVERAGE',
   'TOKENDOCK_UPDATE_VERIFY_TOKEN', 'TOKENDOCK_UPDATE_TEST_AUTOSTART',
 ]);
+const APPLY_LAUNCHER_COMMAND = Buffer.from(`
+$ErrorActionPreference = 'Stop'
+$ps = $env:TOKENDOCK_APPLY_POWERSHELL
+$script = $env:TOKENDOCK_APPLY_SCRIPT
+$config = $env:TOKENDOCK_APPLY_CONFIG
+Remove-Item Env:TOKENDOCK_APPLY_POWERSHELL, Env:TOKENDOCK_APPLY_SCRIPT, Env:TOKENDOCK_APPLY_CONFIG
+$argsLine = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $script + '" -ConfigPath "' + $config + '"'
+Start-Process -FilePath $ps -ArgumentList $argsLine -WindowStyle Hidden -WorkingDirectory (Split-Path -Parent $script)
+`, 'utf16le').toString('base64');
 const MINUTE = 60_000;
 
 function normalizeDir(path: string): string {
@@ -170,17 +179,35 @@ export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): Platform
         const config = join(helperDir, 'config.json');
         await files.writeFile(script, `\uFEFF${APPLY_PS1}`, 'utf8');
         await files.writeFile(config, JSON.stringify(cfg), 'utf8');
-        const helperEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !FILTERED_ENV.has(name.toUpperCase())));
+        const helperEnv = {
+          ...Object.fromEntries(Object.entries(env).filter(([name]) => !FILTERED_ENV.has(name.toUpperCase()))),
+          TOKENDOCK_APPLY_POWERSHELL: powershell,
+          TOKENDOCK_APPLY_SCRIPT: script,
+          TOKENDOCK_APPLY_CONFIG: config,
+        };
         // Node 会自动把覆盖率目录加回显式传入的 env，除非 env 自己有这个属性。
         Object.defineProperty(helperEnv, 'NODE_V8_COVERAGE', { value: undefined });
+        // detached: true 会让 Windows PowerShell 5.1 因为缺少控制台而直接退出。
+        // 非 detached 的子进程随 libuv 的作业对象结束。该作业允许孙进程脱离，
+        // 因此跳板在独立隐藏控制台启动替换脚本，让它在 TokenDock 退出后继续运行。
         const child = spawnHelper(powershell, [
-          '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, '-ConfigPath', config,
-        ], { detached: true, stdio: 'ignore', windowsHide: true, cwd: tempDir, env: helperEnv });
+          '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', APPLY_LAUNCHER_COMMAND,
+        ], { detached: false, stdio: 'ignore', windowsHide: true, cwd: tempDir, env: helperEnv });
         await new Promise<void>((resolve, reject) => {
-          child.once('error', reject);
-          child.once('spawn', resolve);
+          const timeout = setTimeout(() => {
+            reject(new Error('PowerShell 跳板启动超时'));
+            child.kill();
+          }, 15_000);
+          child.once('error', (error) => {
+            clearTimeout(timeout);
+            reject(error);
+          });
+          child.once('exit', (code, signal) => {
+            clearTimeout(timeout);
+            if (code === 0) resolve();
+            else reject(new Error(`PowerShell 跳板异常退出（${code ?? signal}）`));
+          });
         });
-        child.unref();
       } catch (error) {
         await files.rm(helperDir, { recursive: true, force: true }).catch(() => {});
         throw error;
