@@ -7,12 +7,16 @@ import { claudeCodeEnv, findClaudeCode } from '../../src/main/claude-plugin';
 import { codexAppServerEnv, findCodexExe } from '../../src/main/core-host/codex-appserver';
 import { readDarwinDeepSeekKey } from '../../src/main/darwin/deepseek-key';
 import {
+  FULL_SCAN_INTERVAL_MS,
   isAntigravityCommandLine,
   isLanguageServerComm,
   listAntigravityServers,
+  parseLsofFieldOutput,
   parseLsofOutput,
   parsePsCommOutput,
   parsePsCommandOutput,
+  parsePsUidCommOutput,
+  resetAntigravityServerCache,
   type ProcessRunner,
 } from '../../src/main/darwin/processes';
 import { edgeLineRect, edgeWindowRect, inHotZone } from '../../src/main/geometry';
@@ -72,12 +76,88 @@ describe('macOS Antigravity 两步进程与端口解析', () => {
           '  456 /Applications/Other.app/Contents/MacOS/language_server --app_data_dir windsurf',
         ].join('\n');
       }
-      return 'language_  123   user    7u  IPv4 0x1234      0t0  TCP 127.0.0.1:64292 (LISTEN)\n';
+      return 'p123\nf7\ntIPv4\nn127.0.0.1:64292\n';
     });
     expect(await listAntigravityServers(run)).toEqual([{ pid: 123, listeningPorts: [64292] }]);
     expect(run).toHaveBeenCalledTimes(3);
     expect(run).toHaveBeenNthCalledWith(2, '/bin/ps', ['-ww', '-o', 'pid=,command=', '-p', '123,456']);
-    expect(run).toHaveBeenNthCalledWith(3, '/usr/sbin/lsof', ['-nP', '-i4TCP', '-sTCP:LISTEN', '-a', '-p', '123'], { allowExit1: true });
+    expect(run).toHaveBeenNthCalledWith(3, '/usr/sbin/lsof', ['-nP', '-l', '-F', 'ptn', '-i4TCP', '-sTCP:LISTEN', '-a', '-p', '123'], { allowExit1: true });
+  });
+
+  it('缓存 PID 命中时走定向并行校验（不再全表 ps -xo），进程变更或超时后自动退回全量扫描', async () => {
+    resetAntigravityServerCache();
+    let now = 1_000_000;
+    let activePid = 123;
+    const run = vi.fn<ProcessRunner>(async (file, args) => {
+      if (file === '/bin/ps' && args.includes('pid=,comm=')) {
+        return `  ${activePid} /Applications/Antigravity.app/Contents/Resources/bin/language_server\n`;
+      }
+      if (file === '/bin/ps' && args.includes('pid=,uid=,comm=')) {
+        const requested = args[args.length - 1] ?? '';
+        if (!requested.split(',').includes(String(activePid))) return '';
+        return `  ${activePid} 501 /Applications/Antigravity.app/Contents/Resources/bin/language_server\n`;
+      }
+      if (file === '/bin/ps' && args.includes('pid=,command=')) {
+        const requested = args[args.length - 1] ?? '';
+        if (!requested.split(',').includes(String(activePid))) return '';
+        return `  ${activePid} /Applications/Antigravity.app/Contents/Resources/bin/language_server --app_data_dir antigravity\n`;
+      }
+      if (file === '/usr/sbin/lsof') {
+        const requested = args[args.length - 1] ?? '';
+        if (!requested.split(',').includes(String(activePid))) return '';
+        return `p${activePid}\nf7\ntIPv4\nn127.0.0.1:64292\n`;
+      }
+      return '';
+    });
+
+    // 1) 首次全量扫描：发现 PID 123
+    expect(await listAntigravityServers(run, { useCache: true, now: () => now, currentUid: 501 }))
+      .toEqual([{ pid: 123, listeningPorts: [64292] }]);
+    expect(run.mock.calls.some(([f, a]) => f === '/bin/ps' && a.includes('-xo'))).toBe(true);
+
+    // 2) 20 秒后再次轮询：直接定向校验 PID 123，不再调用全表 ps -xo
+    run.mockClear();
+    now += 20_000;
+    expect(await listAntigravityServers(run, { useCache: true, now: () => now, currentUid: 501 }))
+      .toEqual([{ pid: 123, listeningPorts: [64292] }]);
+    expect(run.mock.calls.some(([f, a]) => f === '/bin/ps' && a.includes('-xo'))).toBe(false);
+    expect(run).toHaveBeenCalledWith('/bin/ps', ['-ww', '-o', 'pid=,uid=,comm=', '-p', '123']);
+
+    // 3) UID 不匹配时拒绝（防止 PID 复用被其他用户进程顶替），并退回全量扫描
+    run.mockClear();
+    now += 20_000;
+    expect(parsePsUidCommOutput('  123 0 /Applications/Antigravity.app/bin/language_server\n', 501)).toEqual([]);
+
+    // 4) Antigravity 重启换了新 PID 456：定向校验失效，同一次轮询立刻退回全量扫描并发现 456
+    activePid = 456;
+    expect(await listAntigravityServers(run, { useCache: true, now: () => now, currentUid: 501 }))
+      .toEqual([{ pid: 456, listeningPorts: [64292] }]);
+    expect(run.mock.calls.some(([f, a]) => f === '/bin/ps' && a.includes('-xo'))).toBe(true);
+
+    // 5) 超过 FULL_SCAN_INTERVAL_MS 后自动做一次全量兜底扫描
+    run.mockClear();
+    now += FULL_SCAN_INTERVAL_MS;
+    expect(await listAntigravityServers(run, { useCache: true, now: () => now, currentUid: 501 }))
+      .toEqual([{ pid: 456, listeningPorts: [64292] }]);
+    expect(run.mock.calls.some(([f, a]) => f === '/bin/ps' && a.includes('-xo'))).toBe(true);
+
+    resetAntigravityServerCache();
+  });
+
+  it('从 lsof -F ptn 字段输出里只解析 IPv4 的 127.0.0.1 / * 监听端口，拒绝 IPv6 与非回环地址', () => {
+    const fields = [
+      'p123',
+      'f7', 'tIPv4', 'n127.0.0.1:64292',
+      'f8', 'tIPv4', 'n127.0.0.1:64293',
+      'f9', 'tIPv6', 'n[::1]:64294',
+      'f10', 'tIPv4', 'n192.168.1.2:9999',
+      'p1024',
+      'f11', 'tIPv4', 'n*:5555',
+      'f12', 'tIPv6', 'n*:6666',
+    ].join('\n');
+    const ports = parseLsofFieldOutput(fields);
+    expect(ports.get(123)).toEqual([64292, 64293]);
+    expect(ports.get(1024)).toEqual([5555]);
   });
 
   it('从 lsof 输出里只解析 IPv4 的 127.0.0.1 / * 监听端口，拒绝 IPv6 [::1] 与非回环地址', () => {
