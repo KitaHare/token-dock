@@ -61,3 +61,35 @@ export interface Tip {
   rows: Array<{ label: string; value: string; color?: string }>;
 }
 export type ShowTip = (tip: Omit<Tip, 'x' | 'y'> | null, e?: { clientX: number; clientY: number }) => void;
+
+/**
+ * 热力图分档（0–4）：GitHub 风格——先按 Tukey 规则（Q3 + 1.5 × IQR）去掉极端离群天，
+ * 再用剩余天数的最大值做上限，把 (0, 上限] 等分成 4 档（0 是无用量，超过上限的离群天归入 4）。
+ * 活跃天不足 4 天或四分位距为 0（超过 75% 活跃天数值相同）时直接用最大值做上限，避免把普通天顶成满档。
+ */
+export function heatmapScale(values: readonly number[]): (v: number) => 0 | 1 | 2 | 3 | 4 {
+  const vals = values.filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+  if (vals.length === 0) return () => 0;
+
+  const max = vals[vals.length - 1]!;
+  let cap = max;
+  if (vals.length >= 4) {
+    const q25 = vals[Math.floor((vals.length - 1) * 0.25)]!;
+    const q75 = vals[Math.floor((vals.length - 1) * 0.75)]!;
+    const iqr = q75 - q25;
+    if (iqr > 0) {
+      const fence = q75 + 1.5 * iqr;
+      for (let i = vals.length - 1; i >= 0; i--) {
+        if (vals[i]! <= fence) {
+          cap = vals[i]!;
+          break;
+        }
+      }
+    }
+  }
+
+  const c1 = cap * 0.25;
+  const c2 = cap * 0.5;
+  const c3 = cap * 0.75;
+  return (v: number) => (!Number.isFinite(v) || v <= 0 ? 0 : v <= c1 ? 1 : v <= c2 ? 2 : v <= c3 ? 3 : 4);
+}

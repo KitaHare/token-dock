@@ -56,6 +56,7 @@ function isWindowSender(win: BrowserWindow | null | undefined, sender: WebConten
 
 export class WindowManager {
   private dock!: BrowserWindow;
+  private dockSnapshotDirty = false;
   private card: BrowserWindow | null = null;
   private cardIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private cardSnapshotDirty = false;
@@ -370,6 +371,7 @@ export class WindowManager {
       this.collapsed = false;
       this.leaveSince = null;
       this.hideHover();
+      this.flushDockSnapshot();
       this.layout();
       this.refreshGlass('换显示方式');
     } else if (prev.glassMode !== next.glassMode) {
@@ -385,13 +387,21 @@ export class WindowManager {
 
   applySnapshot(s: DockSnapshot): void {
     this.snapshot = s;
-    const targets: ViewName[] = ['dock'];
+    const targets: ViewName[] = [];
+    if (this.collapsed) this.dockSnapshotDirty = true;
+    else targets.push('dock');
     if (this.card && !this.card.isDestroyed()) {
       if (this.hover !== null) targets.push('card');
       else this.cardSnapshotDirty = true;
     }
     this.broadcast(IPC.snapshot, s, targets);
     if (this.hover && this.hover.id !== 'sessions' && !s.providers.some((p) => p.id === this.hover?.id)) this.hideHover();
+  }
+
+  private flushDockSnapshot(): void {
+    if (!this.dockSnapshotDirty || !this.snapshot || !this.dock || this.dock.isDestroyed()) return;
+    this.dockSnapshotDirty = false;
+    this.dock.webContents.send(IPC.snapshot, this.snapshot);
   }
 
   // ---------- 摆放 ----------
@@ -654,6 +664,7 @@ export class WindowManager {
     this.collapsed = false;
     this.hotSince = null;
     this.leaveSince = null;
+    this.flushDockSnapshot();
     this.layout();
   }
 

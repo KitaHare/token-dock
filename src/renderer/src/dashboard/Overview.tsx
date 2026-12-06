@@ -3,7 +3,7 @@ import { useState } from 'react';
 import type { BreakdownItem, OverviewData } from '@shared/contracts';
 import { formatTokens, formatUsd, formatUsdShort } from '@shared/format';
 import { Seg } from './Seg';
-import { TOOL_COLORS, TOOL_NAMES, costTitle, localDay, md, modelColors, modelLabel, weekday, type ShowTip } from './shared';
+import { TOOL_COLORS, TOOL_NAMES, costTitle, heatmapScale, localDay, md, modelColors, modelLabel, weekday, type ShowTip } from './shared';
 
 function Stat({ value, label, note }: { value: React.ReactNode; label: string; note?: string }) {
   return (
@@ -60,11 +60,8 @@ function Share({ title, items, label, colors }: { title: string; items: Breakdow
 export function Overview({ data, onTip, feeNote }: { data: OverviewData; onTip: ShowTip; feeNote: (unpriced: string[], unknownTokens: number) => React.ReactNode }) {
   const [heat, setHeat] = useState<'tokens' | 'cost'>('tokens');
   const mins = data.activeMinutes;
-  // 热力图：按非零值的四分位分 4 档，0 是最暗的底
-  const vals = data.heatmap.map((c) => (heat === 'tokens' ? c.tokens : c.costUsd ?? 0)).filter((v) => v > 0).sort((a, b) => a - b);
-  const q = (p: number) => vals[Math.floor((vals.length - 1) * p)] ?? 0;
-  const cuts = [q(0.25), q(0.5), q(0.75)];
-  const level = (v: number) => (!v ? 0 : v <= cuts[0]! ? 1 : v <= cuts[1]! ? 2 : v <= cuts[2]! ? 3 : 4);
+  // 热力图：GitHub 风格（Tukey 去极值后按数值等分 4 档），0 是最暗的底
+  const level = heatmapScale(data.heatmap.map((c) => (heat === 'tokens' ? c.tokens : c.costUsd ?? 0)));
   // 补齐本周剩下的几天（空格），整张图是完整的 53 周
   const cells: Array<(typeof data.heatmap)[number] | null> = [...data.heatmap];
   while (cells.length % 7 !== 0) cells.push(null);
