@@ -1,5 +1,6 @@
 // 设置窗口（R-006、R-007、R-013）：位置、显示方式、玻璃透明度、显示哪几家和顺序、DeepSeek 刷新频率、开机自启。改动立即生效。
 // 第二期：分「常规」「模型价格」两页（R-010、R-011；设计稿 draft-8 p1–p7），方向键切换。
+// 第 13 轮：「常规」页最下面加「检查更新」（UpdateRow.tsx，R-035 至 R-038）。
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, CircleAlert, X } from 'lucide-react';
 import { DEEPSEEK_INTERVALS, type ClaudeCodeKind, type ClaudePluginState, type DeepSeekInterval, type GlassStatus, type ProviderId, type Settings, type SettingsTab } from '@shared/contracts';
@@ -7,6 +8,7 @@ import { GLASS_MAX, GLASS_MIN, GLASS_STEP } from '@shared/glass';
 import { Logo } from './components';
 import { PricingPage } from './PricingPage';
 import { api } from './state';
+import { UpdateRow } from './UpdateRow';
 import { FALLBACK_TEXT, INTERVAL_LABEL, NAMES, SETTING_NAMES } from './text';
 
 const LAYERS: Array<{ value: Settings['layer']; label: string; hint: string }> = [
@@ -305,6 +307,7 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
             </button>
           </div>
         </section>
+        <UpdateRow onLive={setLive} />
         </>}
       </div>
       <footer>
