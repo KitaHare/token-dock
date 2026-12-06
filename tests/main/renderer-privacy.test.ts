@@ -109,9 +109,13 @@ vi.mock('../../src/main/win32/updater', async () => {
     }),
   };
 });
-vi.mock('../../src/main/net/update-transport', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../src/main/net/update-transport')>(),
+// 不加载真模块：它在文件顶上引入 electron，会在 `app` 初始化前触发上面的 electron 模拟。
+vi.mock('../../src/main/net/update-transport', () => ({
+  TransportError: class TransportError extends Error {
+    constructor(readonly code: string, message: string, readonly resetAt: number | null = null) { super(message); }
+  },
   fetchLatestRelease: vi.fn(async () => ({ kind: 'not-found' })),
+  downloadFile: vi.fn(async () => {}),
 }));
 
 const processEvents = ['exit', 'uncaughtException'] as const;
