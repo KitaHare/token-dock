@@ -9,6 +9,10 @@ import { canonicalModel } from '../../shared/models';
 
 export const SEEN_MAX_AGE_MS = 10 * 60_000;
 export const WAKE_GAP_MS = 2 * 60_000;
+/** 超过这么久没变化且未标为运行中的对话库转入冷分层，减少闲置期每 5 秒对几百个旧库的 stat 开销。 */
+export const ANTIGRAVITY_HOT_WINDOW_MS = 30 * 60_000;
+/** 冷对话库抽查间隔（与 IngestEngine 保持一致，45 秒内兜底拾起无摘要变化的旧会话续写）。 */
+export const ANTIGRAVITY_COLD_CHECK_MS = 45_000;
 export const IN_PROGRESS_STATUS: ReadonlySet<number> = new Set([1, 2, 8]);
 
 export interface AntigravityIngestOptions {
@@ -77,6 +81,8 @@ interface CommittedConversation { fingerprint: string; maxIdx?: bigint; modelNam
 interface ConversationState {
   observedFingerprint: string;
   committed?: CommittedConversation;
+  /** 逻辑时间（now）：超过此时刻且已提交、未标记运行中的对话库转为冷文件，改为按冷检查间隔抽查。 */
+  hotUntil: number;
 }
 
 function readCursorState(state: string | null | undefined): CommittedConversation | undefined {
@@ -291,6 +297,7 @@ export class AntigravityIngest {
   private firstAttemptAt?: number;
   private lastAttemptAt?: number;
   private wakeCatchUpPending = false;
+  private coldCheckDueAt = -Infinity;
   private readonly conversations = new Map<string, ConversationState>();
   private readonly pendingCatchUp = new Map<string, CatchUp>();
   private seenOutput: SeenOutput[] = [];
@@ -298,12 +305,13 @@ export class AntigravityIngest {
   constructor(private readonly options: AntigravityIngestOptions) {}
 
   /** Serialize timer and manual polls so each sees the cursor committed by the previous poll. */
-  poll(): Promise<AntigravityPollResult> {
+  poll(options?: { force?: boolean }): Promise<AntigravityPollResult> {
     const attemptAt = this.options.now?.() ?? Date.now();
     const wokeSinceAttempt = this.lastAttemptAt !== undefined && attemptAt - this.lastAttemptAt > WAKE_GAP_MS;
     this.firstAttemptAt ??= attemptAt;
     this.lastAttemptAt = attemptAt;
-    const scan = () => this.scan(wokeSinceAttempt);
+    const force = options?.force === true;
+    const scan = () => this.scan(wokeSinceAttempt, force);
     this.lastPoll = this.lastPoll ? this.lastPoll.then(scan) : scan();
     return this.lastPoll;
   }
@@ -327,7 +335,7 @@ export class AntigravityIngest {
     return bySession;
   }
 
-  private async scan(wokeSinceAttempt: boolean): Promise<AntigravityPollResult> {
+  private async scan(wokeSinceAttempt: boolean, force: boolean): Promise<AntigravityPollResult> {
     const result: AntigravityPollResult = { inserted: 0, opened: 0, skipped: 0, activityChanged: false };
     const now = this.options.now?.() ?? Date.now();
     this.wakeCatchUpPending ||= wokeSinceAttempt;
@@ -360,9 +368,27 @@ export class AntigravityIngest {
       this.wakeCatchUpPending = false;
     }
 
+    const present = new Set(files.map((file) => file.path));
+    for (const path of this.conversations.keys()) if (!present.has(path)) this.conversations.delete(path);
+
+    const checkCold = force || Boolean(catchUp) || now >= this.coldCheckDueAt;
+    if (checkCold) this.coldCheckDueAt = now + ANTIGRAVITY_COLD_CHECK_MS;
+
     for (const { path, sessionId } of files) {
+      const remembered = this.conversations.get(path);
+      const pendingCatchUp = this.pendingCatchUp.get(path);
+      if (
+        !checkCold
+        && !pendingCatchUp
+        && remembered?.committed !== undefined
+        && remembered.observedFingerprint === remembered.committed.fingerprint
+        && remembered.hotUntil <= now
+        && this.options.conversationIdle?.(sessionId) !== false
+      ) {
+        continue;
+      }
       try {
-        const completed = await this.importFile(path, sessionId, now, this.pendingCatchUp.get(path), result);
+        const completed = await this.importFile(path, sessionId, now, pendingCatchUp, result);
         if (completed) this.pendingCatchUp.delete(path);
       } catch {
         result.skipped++;
@@ -386,23 +412,37 @@ export class AntigravityIngest {
     const fingerprint = await antigravityFingerprint(path);
     if (!fingerprint) return false;
     const fingerprintJson = JSON.stringify(fingerprint);
+    const fileMtime = Math.max(fingerprint.db.mtimeMs, fingerprint.wal?.mtimeMs ?? 0);
+    const nextHotUntil = fileMtime >= now - ANTIGRAVITY_HOT_WINDOW_MS
+      ? (fileMtime > now ? now : fileMtime) + ANTIGRAVITY_HOT_WINDOW_MS
+      : 0;
     const remembered = this.conversations.get(path);
-    if (remembered?.observedFingerprint === fingerprintJson && remembered.committed?.fingerprint === fingerprintJson) return true;
+    if (remembered?.observedFingerprint === fingerprintJson && remembered.committed?.fingerprint === fingerprintJson) {
+      remembered.hotUntil = Math.max(remembered.hotUntil, nextHotUntil);
+      return true;
+    }
     const { store, conversationIdle } = this.options;
     const cursor = store.getCursor(path);
     const previous = remembered?.committed ?? readCursorState(cursor?.state);
     const previouslyObserved = remembered?.observedFingerprint ?? previous?.fingerprint;
     const changed = previouslyObserved !== undefined && previouslyObserved !== fingerprintJson;
     // 指纹观测独立于导入事务，重试同一个指纹时仍可读库，但不会重复计为变化。
+    const lastTs = cursor?.lastEventTs ?? -Infinity;
+    const initialHotUntil = Math.max(
+      nextHotUntil,
+      lastTs >= now - ANTIGRAVITY_HOT_WINDOW_MS ? lastTs + ANTIGRAVITY_HOT_WINDOW_MS : 0,
+    );
     const conversation: ConversationState = {
       observedFingerprint: fingerprintJson,
       committed: previous,
+      hotUntil: remembered?.hotUntil ?? initialHotUntil,
     };
     this.conversations.set(path, conversation);
     if (previous?.fingerprint === fingerprintJson) return true;
     // 空文件（刚建还没建表，或编辑器留下的空库）没有可读的，不算出错，也不每次重开；写进东西后指纹会变，再读
     if (fingerprint.db.size === 0 && !fingerprint.wal?.size) {
       conversation.committed = { fingerprint: fingerprintJson };
+      conversation.hotUntil = now + ANTIGRAVITY_HOT_WINDOW_MS;
       return true;
     }
 
@@ -472,6 +512,7 @@ export class AntigravityIngest {
     });
     for (const entry of seen) this.seenOutput.push(entry);
     conversation.committed = { fingerprint: fingerprintJson, maxIdx: batch.maxIdx ?? -1n, modelNames: names };
+    conversation.hotUntil = now + ANTIGRAVITY_HOT_WINDOW_MS;
     result.inserted += inserted;
     result.activityChanged ||= movedToNow || inserted > 0;
     return true;

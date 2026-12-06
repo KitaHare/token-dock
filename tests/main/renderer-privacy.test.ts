@@ -145,6 +145,11 @@ function openFrom(win: TestWindow, channel: typeof IPC.openSettings | typeof IPC
   listener({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
 }
 
+function hoverFrom(dock: TestWindow): void {
+  const listener = on.mock.calls.find(([name]) => name === IPC.hoverEnter)![1];
+  listener({ sender: dock.webContents, senderFrame: dock.webContents.mainFrame }, 'claude', { x: 4, y: 100, width: 80, height: 70 });
+}
+
 function setLayer(dock: TestWindow, layer: Settings['layer']): void {
   const update = handle.mock.calls.find(([name]) => name === IPC.updateSettings)![1];
   const report = on.mock.calls.find(([name]) => name === IPC.reportContentSize)![1];
@@ -223,6 +228,7 @@ function expectFilteredSnapshot(snapshot: DockSnapshot): void {
 it('测试接口即时过滤会话，新的套餐、额度和费用仍更新，关闭时恢复会话', async () => {
   const hook = await startTestHook();
   const dock = windowFor('dock');
+  hoverFrom(dock);
   const current = snapshotWithSessions(null, 88);
   core.emit('message', { type: 'snapshot', snapshot: current });
   expect(getInitial(dock).snapshot).toEqual(current);
@@ -263,6 +269,7 @@ it('测试接口即时过滤会话，新的套餐、额度和费用仍更新，�
 it('固定快照优先，取消固定后会话过滤继续作用于核心快照', async () => {
   const hook = await startTestHook();
   const dock = windowFor('dock');
+  hoverFrom(dock);
   const fixed = snapshotWithSessions('Synthetic Fixed', 100);
   hook.setFixedSnapshot(fixed);
   hook.setSessionFilter(true);
@@ -348,11 +355,12 @@ it('打包版拒绝来自其他页面、子帧或其他窗口的 IPC', async () 
   const foreignWindow = new TestWindow();
   foreignWindow.webContents.mainFrame.url = renderer;
   expect(() => getInitial(foreignWindow)).toThrow('拒绝');
+  const before = windows.length;
   for (const url of [devUrl, new URL('other.html', renderer).href]) {
     frame.url = url;
     expect(() => getInitial(dock)).toThrow('拒绝');
     openFrom(dock, IPC.openSettings);
-    expect(windows).toHaveLength(3);
+    expect(windows).toHaveLength(before);
   }
 });
 
@@ -370,6 +378,7 @@ it('Claude 插件状态和安装的 IPC 只接受设置窗口的主帧', async (
   await startMain(true);
   const dock = windowFor('dock');
   setLayer(dock, 'autohide');
+  hoverFrom(dock);
   openFrom(dock, IPC.openSettings);
   openFrom(dock, IPC.openDashboard);
   const settings = windowFor('settings');
@@ -401,6 +410,7 @@ it('getInitial 只给小条和悬停卡会话明细，其余三个窗口仍能�
   await startMain(true);
   const dock = windowFor('dock');
   setLayer(dock, 'autohide');
+  hoverFrom(dock);
   openFrom(dock, IPC.openSettings);
   openFrom(dock, IPC.openDashboard);
   const snapshot = snapshotWithSessions(null, 88);
@@ -428,6 +438,7 @@ it('getInitial 只给小条和悬停卡会话明细，其余三个窗口仍能�
 it('E-4 running 为 null 时：其余窗口拿到 null，打开会话过滤后小条和悬停卡也是 null', async () => {
   const hook = await startTestHook();
   const dock = windowFor('dock');
+  hoverFrom(dock);
   openFrom(dock, IPC.openSettings);
   openFrom(dock, IPC.openDashboard);
   const empty = buildSnapshot({ now: Date.UTC(2026, 11, 5), settings: DEFAULT_SETTINGS, states: [], metrics: null, backfillPercent: null });
@@ -442,6 +453,7 @@ it('E-4 running 为 null 时：其余窗口拿到 null，打开会话过滤后�
 it('E-5 会话过滤打开再关上：小条和悬停卡恢复完整列表，设置和仪表盘仍只拿个数', async () => {
   const hook = await startTestHook();
   const dock = windowFor('dock');
+  hoverFrom(dock);
   openFrom(dock, IPC.openSettings);
   openFrom(dock, IPC.openDashboard);
   const snapshot = snapshotWithSessions(null, 88);
