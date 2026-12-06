@@ -8,6 +8,8 @@ const slowWindowsCi = process.env['GITHUB_ACTIONS'] === 'true' && process.platfo
 
 export default defineConfig({
   resolve: { alias: { '@shared': resolve('src/shared') } },
+  // 和正式构建一样关着；要测「连假 GitHub」那段的测试用依赖注入，不靠这个开关
+  define: { __ENABLE_UPDATE_TEST_SERVER__: 'false' },
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',
