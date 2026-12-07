@@ -12,6 +12,7 @@ import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promi
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { createPackageWithOptions, extractAll, extractFile, listPackage, uncache } from '@electron/asar';
@@ -43,6 +44,12 @@ const settings = JSON.stringify({
   orientation: 'top', glassTransparency: 75,
   shown: { claude: true, codex: false, gemini: false, deepseek: false },
 }, null, 2);
+const syntheticUsage = {
+  tool: 'claude', key: 'SYNTH-self-update-event', sessionId: 'SYNTH-self-update-session',
+  ts: Date.UTC(2026, 0, 2, 3, 4, 5), model: 'SYNTH-self-update-model',
+  uncachedInput: 123, cacheWrite5m: 11, cacheWrite1h: 7, cacheRead: 35, output: 97, reasoning: 13,
+};
+const usageColumns = Object.keys(syntheticUsage);
 const exec = promisify(execFile);
 
 function ps(script, env = {}, timeout = 20_000) {
@@ -222,7 +229,20 @@ async function waitForLog(file, predicate, timeout) {
   throw new Error('等待更新结果超时，请查看场景日志');
 }
 
-async function startOld(exe, dataDir, tempDir, urls) {
+function seedUsage(dataDir) {
+  using db = new DatabaseSync(join(dataDir, 'tokendock.db'), { timeout: 1_000 });
+  db.prepare(`INSERT INTO usage_events (${usageColumns.join(', ')})
+    VALUES (${usageColumns.map((column) => `:${column}`).join(', ')})`).run(syntheticUsage);
+}
+
+function assertUsageRetained(dataDir) {
+  using db = new DatabaseSync(join(dataDir, 'tokendock.db'), { readOnly: true, timeout: 1_000 });
+  const row = db.prepare(`SELECT ${usageColumns.join(', ')} FROM usage_events WHERE tool = ? AND key = ?`)
+    .get(syntheticUsage.tool, syntheticUsage.key);
+  assert.deepEqual({ ...row }, syntheticUsage, '升级后合成用量记录应原样保留');
+}
+
+async function startOld(exe, dataDir, tempDir, urls, { autostart = true } = {}) {
   const home = join(dataDir, 'home');
   const localAppData = join(home, 'AppData', 'Local');
   const roamingAppData = join(home, 'AppData', 'Roaming');
@@ -239,12 +259,13 @@ async function startOld(exe, dataDir, tempDir, urls) {
     TOKENDOCK_DATA_DIR: dataDir,
     TOKENDOCK_UPDATE_TEST_URL: urls.apiUrl,
     TOKENDOCK_UPDATE_TEST_ASSET_URL: urls.assetUrl,
-    TOKENDOCK_UPDATE_TEST_AUTOSTART: '1',
+    TOKENDOCK_UPDATE_TEST_AUTOSTART: autostart ? '1' : '0',
   };
   Object.defineProperty(env, 'NODE_V8_COVERAGE', { value: undefined });
   const child = spawn(exe, [], { cwd: dirname(exe), env, windowsHide: true, stdio: 'ignore' });
   await once(child, 'spawn');
   child.unref();
+  return child;
 }
 
 function stopApps(appDir) {
@@ -303,6 +324,17 @@ async function runScenario(test, oldVersion, getArchive) {
       // 只拒绝在 root 创建文件和子目录，保留列目录权限。拒绝项不向子目录继承。
       await icacls([root, '/deny', aclSid + ':(WD,AD)']);
     }
+    if (test === 'upgrade') {
+      // 由旧版建好库，再预置一条只存在于库里的合成记录。
+      const initializer = await startOld(exe, dataDir, tempDir, urls, { autostart: false });
+      appStarted = true;
+      await waitForLog(logFile, (log) => log.includes('数据核心：近两天日志导入完成'), 30_000);
+      const exited = initializer.exitCode === null && initializer.signalCode === null
+        ? once(initializer, 'exit', { signal: AbortSignal.timeout(20_000) })
+        : undefined;
+      await Promise.all([stopApps(appDir), exited]);
+      seedUsage(dataDir);
+    }
     await startOld(exe, dataDir, tempDir, urls);
     appStarted = true;
     const error = errors[test];
@@ -329,6 +361,7 @@ async function runScenario(test, oldVersion, getArchive) {
     const installed = await appManifest(appDir);
     hashes = { before, after: hashApp(installed) };
     if (test === 'upgrade') {
+      assertUsageRetained(dataDir);
       assert.deepEqual(installed, await appManifest(artifact.stage), '升级后程序文件夹的文件清单或内容与新版样本不一致');
     } else {
       assert.equal(hashes.after, hashes.before, '旧版程序文件夹的哈希改变了');

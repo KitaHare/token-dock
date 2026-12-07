@@ -145,7 +145,7 @@ export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): Platform
     await files.unlink(probe);
   }
 
-  async function removeStale(dir: string, match: RegExp, kind: 'dir' | 'file', before: number, keepMarker?: string): Promise<void> {
+  async function removeStale(dir: string, match: RegExp, kind: 'dir' | 'file', before: number, requiredMarker?: string): Promise<void> {
     const entries = await files.readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
       if (missing(error)) return [];
       throw error;
@@ -156,12 +156,7 @@ export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): Platform
       const path = join(dir, entry.name);
       try {
         if ((await files.lstat(path)).mtimeMs >= before) continue;
-        if (keepMarker) {
-          const marker = await files.lstat(join(path, keepMarker)).catch((error: unknown) => {
-            if (!missing(error)) throw error;
-          });
-          if (marker) continue;
-        }
+        if (requiredMarker && !(await files.lstat(join(path, requiredMarker))).isFile()) continue;
         await files.rm(path, { recursive: kind === 'dir', force: true });
       } catch (error) {
         if (!missing(error)) firstError ??= error;
@@ -291,14 +286,7 @@ export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): Platform
       const now = Date.now();
       const results = await Promise.allSettled([
         removeStale(parent, /^\.tokendock-update-work-.+$/i, 'dir', now - 10 * MINUTE),
-        (async () => {
-          const exe = await files.stat(join(appDir, 'TokenDock.exe')).catch((error: unknown) => {
-            if (!missing(error)) throw error;
-          });
-          if (exe?.isFile()) {
-            await removeStale(parent, /^\.tokendock-update-backup-.+$/i, 'dir', now - 10 * MINUTE, '.tokendock-keep');
-          }
-        })(),
+        removeStale(parent, /^\.tokendock-update-backup-.+$/i, 'dir', now - 10 * MINUTE, '.tokendock-done'),
         removeStale(tempDir, /^tokendock-updater-.+$/i, 'dir', now - 60 * MINUTE),
         removeStale(dataDir, /^update-ready-.+\.ok$/i, 'file', now - 60 * MINUTE),
       ]);

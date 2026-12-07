@@ -448,6 +448,23 @@ it.each(['swap-failed', 'launch-failed'])('%s 后回滚失败时共用保留备�
   expect(rollback).toContain("Finish-Failure 'rollback-failed' $false");
 });
 
+it('退出等待后先检查配置是否已撤回，再处理超时或改名', () => {
+  const flow = APPLY_PS1.slice(APPLY_PS1.indexOf('$appPrefix ='));
+  const wait = flow.indexOf('Wait-AppExit $cfg.waitExitTimeoutMs $cfg.parentPid');
+  const guard = flow.indexOf('if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { return }');
+  expect(wait).toBeGreaterThanOrEqual(0);
+  expect(guard).toBeGreaterThan(wait);
+  expect(flow.indexOf("Finish-Failure 'swap-failed'")).toBeGreaterThan(guard);
+  expect(flow.indexOf('Move-WithRetry')).toBeGreaterThan(guard);
+});
+
+it('新版就绪后先写成功标记，再尝试删除备份', () => {
+  const success = APPLY_PS1.slice(APPLY_PS1.indexOf('if ($ready) {'), APPLY_PS1.indexOf('if ($child -and'));
+  const marker = success.indexOf("[IO.File]::WriteAllText([IO.Path]::Combine($cfg.backupDir, '.tokendock-done'), '')");
+  expect(marker).toBeGreaterThanOrEqual(0);
+  expect(success.indexOf('Remove-Temporary $cfg.backupDir')).toBeGreaterThan(marker);
+});
+
 it('跳板发出 error 时抛错并清理临时目录', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
   const { options, tempDir } = await setup(dir.path);
@@ -503,11 +520,13 @@ it('跳板 15 秒未退出时终止进程并清理临时目录', async () => {
   }
 });
 
-it('只清理超时残留，保留带标记的备份和原路径下没有 exe 时的备份', async () => {
+it('只清理过期的成功备份及其他过期残留', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
   const { options, appDir, dataDir, tempDir } = await setup(dir.path);
-  const backup = join(dir.path, '.tokendock-update-backup-old');
+  const unmarkedBackup = join(dir.path, '.tokendock-update-backup-unmarked');
   const keptBackup = join(dir.path, '.tokendock-update-backup-kept');
+  const doneBackup = join(dir.path, '.tokendock-update-backup-done');
+  const recentBackup = join(dir.path, '.tokendock-update-backup-new');
   const keepMarker = join(keptBackup, '.tokendock-keep');
   const work = join(dir.path, '.tokendock-update-work-old');
   const fresh = join(dir.path, '.tokendock-update-work-new');
@@ -517,29 +536,32 @@ it('只清理超时残留，保留带标记的备份和原路径下没有 exe �
   const recentReady = join(dataDir, 'update-ready-new.ok');
   const age = (minutes: number) => new Date(Date.now() - minutes * 60_000);
   const setAge = (path: string, minutes: number) => utimes(path, age(minutes), age(minutes));
-  await Promise.all([backup, keptBackup, work, fresh, helper, recentHelper].map((path) => mkdir(path)));
-  await writeFile(keepMarker, '');
-  await Promise.all([backup, join(work, 'staging')].map(async (path) => {
+  await Promise.all([unmarkedBackup, keptBackup, doneBackup, recentBackup, work, fresh, helper, recentHelper].map((path) => mkdir(path)));
+  await Promise.all([keepMarker, join(doneBackup, '.tokendock-done'), join(recentBackup, '.tokendock-done')]
+    .map((path) => writeFile(path, '')));
+  await Promise.all([unmarkedBackup, join(work, 'staging')].map(async (path) => {
     const resources = join(path, 'resources');
     await mkdir(resources, { recursive: true });
     await writeFile(join(resources, 'app.asar'), 'synthetic asar');
   }));
   await Promise.all([ready, recentReady].map((path) => writeFile(path, 'synthetic')));
   await Promise.all([
-    setAge(backup, 11), setAge(keptBackup, 24 * 60), setAge(work, 11), setAge(fresh, 9),
+    setAge(unmarkedBackup, 11), setAge(keptBackup, 24 * 60), setAge(doneBackup, 11), setAge(recentBackup, 9),
+    setAge(work, 11), setAge(fresh, 9),
     setAge(helper, 61), setAge(recentHelper, 59), setAge(ready, 61), setAge(recentReady, 59),
   ]);
   const remove = vi.fn(rm);
   const driver = createWin32UpdateDriver({ ...options, fs: { rm: remove } });
   await driver.cleanupStale(appDir, dataDir);
   expect(remove).toHaveBeenCalledWith(work, { recursive: true, force: true });
-  for (const path of [work, helper, ready]) await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
-  expect((await stat(backup)).isDirectory()).toBe(true);
+  expect(remove).toHaveBeenCalledWith(doneBackup, { recursive: true, force: true });
+  for (const path of [doneBackup, work, helper, ready]) await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
   await writeFile(join(appDir, exe), 'synthetic');
   await driver.cleanupStale(appDir, dataDir);
-  expect(remove).toHaveBeenCalledWith(backup, { recursive: true, force: true });
-  await expect(stat(backup)).rejects.toMatchObject({ code: 'ENOENT' });
-  expect(remove).not.toHaveBeenCalledWith(keptBackup, expect.anything());
+  for (const path of [unmarkedBackup, keptBackup, recentBackup]) {
+    expect(remove).not.toHaveBeenCalledWith(path, expect.anything());
+    expect((await stat(path)).isDirectory()).toBe(true);
+  }
   expect(await readFile(keepMarker, 'utf8')).toBe('');
   expect((await stat(fresh)).isDirectory()).toBe(true);
   expect(await readdir(tempDir)).toEqual([basename(recentHelper)]);
