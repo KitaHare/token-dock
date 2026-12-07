@@ -1,5 +1,5 @@
 import { ChildProcess, type SpawnOptions } from 'node:child_process';
-import { mkdir, mkdtempDisposable, open, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtempDisposable, open, readFile, readdir, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, win32 } from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -75,6 +75,7 @@ it.each([
 it.each([
   { description: '真实打包清单', files: packageFiles },
   { description: '发布 zip 清单', files: [...packageFiles, 'TokenDock-LICENSE.txt', 'TokenDock-README.md'] },
+  { description: '带资源管理器隐藏文件的清单', files: [...packageFiles, 'DeSkToP.iNi', 'tHuMbS.Db'] },
 ])('$description 通过纯净度检查，写入探针不残留', async ({ files }) => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
   const { appDir, options, context } = await setup(dir.path);
@@ -162,6 +163,71 @@ it('用注入的文件系统解压和检查暂存文件，转发信号和进度�
   expect(statFile.mock.calls).toEqual([[join(staging, exe)], [asar], [join(staging, koffi)]]);
   expect(onProgress).toHaveBeenCalledExactlyOnceWith(100, 100);
   expect(readAsarVersion).toHaveBeenCalledExactlyOnceWith(asar);
+  expect(files.open).not.toHaveBeenCalled();
+});
+
+const asarVersion = '0.4.0';
+const asarMetadata = Buffer.from(JSON.stringify({ name: '测试程序', version: asarVersion }), 'utf8');
+const packageEntry = { size: asarMetadata.length, offset: '0' };
+
+function makeAsar(header: string | object = { files: { 'package.json': packageEntry } }, payload = asarMetadata): Buffer {
+  const json = Buffer.from(typeof header === 'string' ? header : JSON.stringify(header), 'utf8');
+  const paddedSize = Math.ceil(json.length / 4) * 4;
+  const prefix = Buffer.alloc(16 + paddedSize);
+  prefix.writeUInt32LE(4, 0);
+  prefix.writeUInt32LE(8 + paddedSize, 4);
+  prefix.writeUInt32LE(4 + paddedSize, 8);
+  prefix.writeUInt32LE(json.length, 12);
+  json.copy(prefix, 16);
+  return Buffer.concat([prefix, payload]);
+}
+
+async function verifyAsar(root: string, archive: Buffer) {
+  const { options } = await setup(root);
+  const staging = join(root, 'staging');
+  const asar = join(staging, 'resources', 'app.asar');
+  vi.mocked(extractZip).mockImplementation(async (_zip, dest) => {
+    await writeExtractedFiles(dest);
+    await writeFile(asar, archive);
+  });
+  const openFile = vi.fn(open);
+  const driver = createWin32UpdateDriver({ ...options, fs: { open: openFile } });
+  const result = await driver.extractAndVerify(join(root, 'package.zip'), staging, asarVersion, new AbortController().signal);
+  expect(openFile).toHaveBeenCalledExactlyOnceWith(asar, 'r');
+  expect((await openFile.mock.results[0]!.value).fd).toBe(-1);
+  await unlink(asar);
+  return result;
+}
+
+it.each([0, 5])('默认读取 asar 里的版本（偏移 %i），并立即关闭句柄', async (offset) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  const precedingFiles = offset ? { '说明.txt': { size: offset, offset: '0' } } : {};
+  const archive = makeAsar({ files: { ...precedingFiles, 'package.json': { ...packageEntry, offset: String(offset) } } },
+    Buffer.concat([Buffer.alloc(offset), asarMetadata]));
+  await expect(verifyAsar(dir.path, archive)).resolves.toBeNull();
+});
+
+it.each([
+  ['固定头部截断', () => Buffer.alloc(15)],
+  ['头部长度越界', () => {
+    const archive = makeAsar();
+    archive.writeUInt32LE(archive.length, 4);
+    return archive;
+  }],
+  ['JSON 长度超过头部', () => {
+    const archive = makeAsar();
+    archive.writeUInt32LE(archive.readUInt32LE(4) + 1, 12);
+    return archive;
+  }],
+  ['头部 JSON 损坏', () => makeAsar('{')],
+  ['缺少 package.json', () => makeAsar({ files: {} })],
+  ['package.json 未打包', () => makeAsar({ files: { 'package.json': { ...packageEntry, unpacked: true } } })],
+  ['package.json 偏移越界', () => makeAsar({ files: { 'package.json': { ...packageEntry, offset: String(asarMetadata.length + 1) } } })],
+  ['package.json 长度越界', () => makeAsar({ files: { 'package.json': { ...packageEntry, size: asarMetadata.length + 1 } } })],
+  ['package.json 内容损坏', () => makeAsar({ files: { 'package.json': { ...packageEntry, size: 1 } } }, Buffer.from('{'))],
+] as const)('asar %s 时返回 bad-package 并关闭句柄', async (_description, archive) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  await expect(verifyAsar(dir.path, archive())).resolves.toBe('bad-package');
 });
 
 it.each([exe, join('resources', 'app.asar'), koffi, 'version'])('包里 %s 不对时拒绝替换', async (invalid) => {

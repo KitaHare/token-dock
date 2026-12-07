@@ -137,6 +137,22 @@ it.each([
   expect(driver.preflight).not.toHaveBeenCalled();
 });
 
+it.each([
+  { code: 'no-asset', version: currentVersion },
+  { code: 'no-asset', version: '0.2.9' },
+  { code: 'bad-release', version: currentVersion },
+  { code: 'bad-release', version: '0.2.9' },
+] as const)('远端 $version 返回 $code 时仍算已是最新，不下载', async ({ code, version }) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, driver, atPhase, expectClean } = await setup(dir.path);
+  vi.mocked(parseLatestRelease).mockReturnValue({ kind: 'error', code, version });
+  service.start();
+  expect(await atPhase('up-to-date')).toMatchObject({ remoteVersion: version, targetVersion: null, message: null });
+  expect(deps.downloadFile).not.toHaveBeenCalled();
+  expect(driver.preflight).not.toHaveBeenCalled();
+  await expectClean();
+});
+
 it.each([release.zip.size, miB])('验证、解压并交接替换脚本，zip %d 字节', async (size) => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
   const { service, deps, driver, advanceTime } = await setup(dir.path);
@@ -256,13 +272,15 @@ it.each(transportCases)('传输 $code 映射到 $mapped，删掉下载到一半�
 
 it.each([
   { code: 'bad-release' as const, version: null, message: badReleaseMessage },
+  { code: 'bad-release' as const, version: targetVersion, message: badReleaseMessage },
+  { code: 'bad-release' as const, version: currentVersion, message: badReleaseMessage, appVersion: 'invalid' },
   {
     code: 'no-asset' as const, version: targetVersion,
     message: 'GitHub 上有新版本 0.4.0，但还没有 Windows 安装包（可能还在上传）。过一会儿点「重试」，或点「打开下载页面」手动更新。',
   },
-])('版本解析返回 $code 时不下载，显示指定文案', async ({ code, version, message }) => {
+])('版本解析返回 $code（远端 $version）时不下载，显示指定文案', async ({ code, version, message, appVersion }) => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
-  const { service, deps, atPhase, expectClean } = await setup(dir.path);
+  const { service, deps, atPhase, expectClean } = await setup(dir.path, appVersion);
   vi.mocked(parseLatestRelease).mockReturnValue({ kind: 'error', code, version });
   service.start();
   expect(await atPhase('error')).toMatchObject({ errorCode: code, targetVersion: version, message, showDownloadPage: true, canRetry: true });
@@ -316,7 +334,7 @@ it('校验文件格式错误时不下载 zip，清理工作目录并报 bad-rele
 });
 
 it.each([
-  ['checksum-mismatch', '下载的文件不完整或损坏（和校验值对不上），已删掉。可以点「重试」重新下载，或点「打开下载页面」手动更新。'],
+  ['checksum-mismatch', '下载的文件不完整或损坏（和校验值对不上），已删掉。可以点「重试」，或点「打开下载页面」手动更新。'],
   ['extract-failed', '解压新版本失败，临时文件已删掉。可以点「重试」，或点「打开下载页面」手动更新。'],
   ['bad-package', '解出来的新版本缺文件（可能被杀毒软件删了），已删掉。可以点「重试」，或点「打开下载页面」手动更新。'],
   ['antivirus-blocked', '更新脚本没能启动，可能被杀毒软件拦下了。在杀毒软件里放行后点「重试」，或点「打开下载页面」手动更新。'],

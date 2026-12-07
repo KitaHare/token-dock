@@ -73,7 +73,7 @@ function errorMessage(
     case 'stalled':
       return '下载中断了：60 秒没有收到数据。可以点「重试」重新下载，或点「打开下载页面」手动更新。';
     case 'checksum-mismatch':
-      return '下载的文件不完整或损坏（和校验值对不上），已删掉。可以点「重试」重新下载，或点「打开下载页面」手动更新。';
+      return '下载的文件不完整或损坏（和校验值对不上），已删掉。可以点「重试」，或点「打开下载页面」手动更新。';
     case 'extract-failed':
       return '解压新版本失败，临时文件已删掉。可以点「重试」，或点「打开下载页面」手动更新。';
     case 'bad-package':
@@ -273,16 +273,20 @@ export class UpdateService {
     if (response.kind === 'not-found') return { phase: 'up-to-date', remoteVersion: null };
     const parsed = parseLatestRelease(response.json, driver.assetName);
     if (parsed.kind === 'none') return { phase: 'up-to-date', remoteVersion: null };
+
+    const version = parsed.kind === 'release' ? parsed.release.version : parsed.version;
+    const current = parseVersion(appVersion);
+    const remote = version === null ? null : parseVersion(version);
+    if (current && remote && compareVersions(remote, current) <= 0) {
+      return { phase: 'up-to-date', remoteVersion: version };
+    }
     if (parsed.kind === 'error') {
       this.state.targetVersion = parsed.version;
       return { phase: 'error', errorCode: parsed.code };
     }
+    if (!current || !remote) return { phase: 'error', errorCode: 'bad-release' };
 
     const { release } = parsed;
-    const current = parseVersion(appVersion);
-    const remote = parseVersion(release.version);
-    if (!current || !remote) return { phase: 'error', errorCode: 'bad-release' };
-    if (compareVersions(remote, current) <= 0) return { phase: 'up-to-date', remoteVersion: release.version };
     this.state.targetVersion = release.version;
 
     const needBytes = Math.max(4 * release.zip.size, 650 * MIB);
