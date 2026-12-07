@@ -2,7 +2,7 @@ import { mkdir, mkdtempDisposable, readFile, readdir, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { ASSET_DOWNLOAD_PREFIX, WINDOWS_ASSET, parseLatestRelease, parseSha256File, type ReleaseInfo, type Version } from '../../../src/core/update/release';
+import { ASSET_DOWNLOAD_PREFIX, MAC_ARM64_ASSET, WINDOWS_ASSET, parseLatestRelease, parseSha256File, type ReleaseInfo, type Version } from '../../../src/core/update/release';
 import { ZipError } from '../../../src/core/update/zip-extract';
 import { TransportError, type TransportErrorCode } from '../../../src/main/net/update-transport';
 import type { PlatformUpdateDriver, PreflightFailure } from '../../../src/main/update/driver';
@@ -543,4 +543,20 @@ it('带令牌启动不清理备份，只在合法令牌下写一次就绪文件�
   } finally {
     service.dispose();
   }
+});
+
+it('macOS 驱动缺包时文案提示 macOS 安装包', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, driver, atPhase, expectClean } = await setup(dir.path);
+  driver.assetName = MAC_ARM64_ASSET;
+  vi.mocked(parseLatestRelease).mockReturnValue({ kind: 'error', code: 'no-asset', version: targetVersion });
+  service.start();
+  expect(await atPhase('error')).toMatchObject({
+    errorCode: 'no-asset',
+    targetVersion,
+    message: `GitHub 上有新版本 ${targetVersion}，但还没有 macOS 安装包（可能还在上传）。过一会儿点「重试」，或点「打开下载页面」手动更新。`,
+    showDownloadPage: true,
+    canRetry: true,
+  });
+  await expectClean();
 });

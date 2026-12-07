@@ -100,16 +100,20 @@ vi.mock('../../src/main/win32/registry', () => ({ deepSeekKeyInjectedAtStartup: 
 vi.mock('../../src/main/win32/ffi', () => ({ win32: vi.fn(), hwndOf: vi.fn(() => 1) }));
 vi.mock('../../src/main/win32/glass', () => ({ disableFrosted: vi.fn(), enableFrosted: vi.fn(() => true), isEnergySaverOn: vi.fn(() => false), setCorners: vi.fn() }));
 vi.mock('../../src/main/win32/window-pos', () => ({ setWindowRectPx: vi.fn() }));
-vi.mock('../../src/main/win32/updater', async () => {
-  const { createDarwinUpdateDriver } = await import('../../src/main/darwin/updater');
-  return {
-    createWin32UpdateDriver: () => unsupportedUpdates ? createDarwinUpdateDriver() : ({
-      supported: true,
-      assetName: 'TokenDock-win-x64.zip',
-      cleanupStale: async () => {},
-    }),
-  };
-});
+vi.mock('../../src/main/win32/updater', () => ({
+  createWin32UpdateDriver: () => ({
+    supported: !unsupportedUpdates,
+    assetName: 'TokenDock-win-x64.zip',
+    cleanupStale: async () => {},
+  }),
+}));
+vi.mock('../../src/main/darwin/updater', () => ({
+  createDarwinUpdateDriver: () => ({
+    supported: !unsupportedUpdates && process.arch === 'arm64',
+    assetName: 'TokenDock-mac-arm64.zip',
+    cleanupStale: async () => {},
+  }),
+}));
 // 不加载真模块：它在文件顶上引入 electron，会在 `app` 初始化前触发上面的 electron 模拟。
 vi.mock('../../src/main/net/update-transport', () => ({
   TransportError: class TransportError extends Error {
@@ -486,7 +490,8 @@ it('四个检查更新的 IPC 只接受设置窗口主帧，状态只推给设�
   expect(fetchLatestRelease).not.toHaveBeenCalled();
   expect(openExternal).not.toHaveBeenCalled();
   const state = invoke(IPC.getUpdateState, settings) as { supported: boolean };
-  expect(state).toMatchObject({ supported: process.platform === 'win32', phase: 'idle' });
+  const expectedSupported = process.platform === 'win32' || (process.platform === 'darwin' && process.arch === 'arm64');
+  expect(state).toMatchObject({ supported: expectedSupported, phase: 'idle' });
   await expect(invoke(IPC.openReleasePage, settings)).resolves.toEqual({ ok: true });
 
   if (state.supported) {
@@ -498,7 +503,7 @@ it('四个检查更新的 IPC 只接受设置窗口主帧，状态只推给设�
   }
 });
 
-it('Mac 占位驱动仍返回状态，设置窗口也不能开始或取消检查', async () => {
+it('不支持自动更新的平台仍返回状态，设置窗口也不能开始或取消检查', async () => {
   unsupportedUpdates = true;
   await startMain(true);
   openFrom(windowFor('dock'), IPC.openSettings);

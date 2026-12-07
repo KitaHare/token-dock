@@ -44,7 +44,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 - **费用**：
   - 按 LiteLLM 的公开价格表折算成美元，价格表每天更新一次；
   - 这是按 API 价格算的，不是订阅的实际花费。
-- **设置**：位置和显示方式、玻璃透明度、显示哪几家、模型单价、开机自动启动、检查更新（目前只有 Windows）。
+- **设置**：位置和显示方式、玻璃透明度、显示哪几家、模型单价、开机自动启动、检查更新（Windows 与 Apple 芯片 macOS）。
 
 ## 安装
 
@@ -238,11 +238,18 @@ Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带�
 - **单独放、可写、留空间**：一键更新会换掉整个程序文件夹，所以要把 TokenDock 单独放在一个文件夹里（比如 `D:\Apps\TokenDock` 或 `%LOCALAPPDATA%\Programs\TokenDock`），不要直接解压在盘根目录、用户文件夹、桌面、下载、文档、`Program Files`、`Windows` 或临时文件夹里，也不要往程序文件夹里放自己的文件。程序文件夹和它的上一级都要能写入，所在的盘至少留出安装包 4 倍（不少于 650 MB）的空间。不满足时 TokenDock 会说明原因，不会动程序文件夹。
 - **出问题会退回**：网络断开、校验不一致、文件被占用、被杀毒软件拦下时，会显示原因和「打开下载页面」按钮，可以去 GitHub 手动下载。新版本启动不起来时，会自动换回旧版本，并打开设置说明原因。
 
-**macOS**：这一版还不能一键更新（设置里没有「检查更新」），请按[方法一](#方法一交给你的-agent-安装最快)或[方法二](#方法二下载解压直接用)手动更新。
+**macOS（Apple 芯片）**：
+
+1. 从菜单栏图标的菜单里选「设置…」（或在小条上右键 →「设置…」），在「常规」页最下面点「检查更新」。同样**只有点了才联网**。
+2. 有新正式版时，TokenDock 会自动下载 `TokenDock-mac-arm64.zip`、核对 `.sha256` 校验值、用系统 `ditto` 解压并校验 `.app` 内部签名/符号链接与版本号，然后退出、替换 `TokenDock.app` 并自动重启。`~/.token-dock` 里的用量记录和设置不动。
+3. 需满足：`TokenDock.app` 放在当前用户有写权限的目录（例如 `/Applications`），且不在系统随机化路径（App Translocation）或只读磁盘映像内，所在磁盘至少留出安装包 4 倍（不少于 650 MB）空间；不要在 `TokenDock.app` 顶层混放其他文件。
+4. Intel 芯片的 Mac 不支持端内一键更新（设置里不显示「检查更新」），请按[方法三](#方法三从命令行安装从源码构建)从源码构建。
 
 ### 更新出问题怎么手动改回旧版
 
-新版本起不来时 TokenDock 会自己换回旧版本。只有在换文件夹的那一瞬间断电、死机，才可能出现原来的程序文件夹不见了或打不开、而备份还在的情况。这时按下面做（Windows）：
+新版本起不来时 TokenDock 会自己换回旧版本。只有在换文件夹的那一瞬间断电、死机，才可能出现原来的程序文件夹不见了或打不开、而备份还在的情况。这时按下面做：
+
+**Windows**：
 
 1. 在任务管理器里确认没有在运行的 `TokenDock.exe`，有就先结束它。
 2. 打开**程序文件夹的上一级**（比如原来放在 `D:\Apps\TokenDock`，就打开 `D:\Apps`）。
@@ -251,7 +258,14 @@ Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带�
 5. 把 `.tokendock-update-backup-…` 改名成原来的程序文件夹名（比如 `TokenDock`），再双击里面的 `TokenDock.exe`。
 6. 旁边还有 `.tokendock-update-work-…` 文件夹的，可以删掉；不删的话，TokenDock 下次启动时会清掉放了超过 10 分钟的。
 
-用量记录和设置在 `%USERPROFILE%\.token-dock` 里，不受影响。连备份文件夹也没有的，到 [Releases 页面](https://github.com/weit0529/token-dock/releases/latest)重新下载，解压到原来的文件夹。
+**macOS**：
+
+1. 在活动监视器里确认没有在运行的 `TokenDock` 进程，有就先退出。
+2. 打开 `TokenDock.app` 所在的上一级文件夹（比如 `/Applications`），按 `Command + Shift + .` 显示隐藏文件。
+3. 找到 `.tokendock-update-backup-` 开头的文件夹（后面是 12 位字母数字），把损坏的 `TokenDock.app` 移走后，把该备份文件夹改名为 `TokenDock.app` 即可重新打开。
+4. 旁边的 `.tokendock-update-work-…` 可删掉，或等下次启动自动清理。
+
+用量记录和设置在 `%USERPROFILE%\.token-dock`（macOS 为 `~/.token-dock`）里，不受影响。连备份文件夹也没有的，到 [Releases 页面](https://github.com/weit0529/token-dock/releases/latest)重新下载。
 
 ## 卸载
 
@@ -289,7 +303,7 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 | `api.github.com`、`github.com` 和 GitHub 的附件服务器（只认本仓库 `weit0529/token-dock`） | **只有你在设置里点「检查更新」时才连**，启动和后台都不查。查最新正式版，下载本平台的安装包和 `.sha256` 校验文件；走系统代理。下载跳转只放行 4 个固定的 HTTPS 附件域名：`release-assets.githubusercontent.com`、`objects.githubusercontent.com`、`objects-origin.githubusercontent.com`、`github-releases.githubusercontent.com` |
 | `127.0.0.1`（本机，不出网） | 问本机的 Antigravity 服务要 Gemini 的额度和套餐名 |
 
-- **检查更新还会做的两件事**：失败或取消后点「打开下载页面」，只用默认浏览器打开固定地址 `https://github.com/weit0529/token-dock/releases/latest`；Windows 上换程序文件夹时，会启动系统自带的 PowerShell 跑一段替换脚本（换文件夹、重新打开、失败时换回）。
+- **检查更新还会做的两件事**：失败或取消后点「打开下载页面」，只用默认浏览器打开固定地址 `https://github.com/weit0529/token-dock/releases/latest`；换程序目录时，Windows 会启动系统自带的 PowerShell 跑替换脚本，macOS 会调用系统自带的 `ditto` 解压并用 `/bin/sh` 跑替换脚本（换包、重新打开、失败时换回）。
 - **重置卡**：重置卡张数是 TokenDock 启动本机 Codex 应用自带的 `codex app-server` 问到的。登录和联网都由 Codex 自己做（它会连 OpenAI），TokenDock 不读 Codex 的登录文件。
 - **Claude 额度插件**：
   - 打开设置时，TokenDock 会运行一次本机 Claude Code 的 `claude plugin list`，看插件装没装；

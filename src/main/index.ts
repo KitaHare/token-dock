@@ -18,6 +18,17 @@ import { UpdateService } from './update/service';
 import { createWin32UpdateDriver } from './win32/updater';
 import { WindowManager } from './window-manager';
 
+const testDataDir = __ENABLE_UPDATE_TEST_SERVER__ ? process.env['TOKENDOCK_DATA_DIR'] : undefined;
+const hasLoopbackUpdateUrls = __ENABLE_UPDATE_TEST_SERVER__
+  && /^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(process.env['TOKENDOCK_UPDATE_TEST_URL'] ?? '')
+  && /^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(process.env['TOKENDOCK_UPDATE_TEST_ASSET_URL'] ?? '');
+
+if (__ENABLE_UPDATE_TEST_SERVER__ && testDataDir && hasLoopbackUpdateUrls && process.platform === 'darwin') {
+  // macOS 上 Chromium 单实例锁默认落在 NSHomeDirectory()/Library/Application Support/TokenDock（不读 $HOME），
+  // 真机核对测试包改到独立 userData，避免与本机正在运行的 TokenDock 冲突。
+  app.setPath?.('userData', join(resolve(testDataDir), 'user-data'));
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
   process.exit(0);
@@ -29,12 +40,9 @@ if (process.platform === 'win32' && !app.isReady?.()) app.disableHardwareAcceler
 
 let home = app.getPath('home');
 if (__ENABLE_UPDATE_TEST_SERVER__) {
-  const testData = process.env['TOKENDOCK_DATA_DIR'];
-  const loopback = (url: string | undefined) => /^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(url ?? '');
-  const hasLoopbackUpdateUrls = loopback(process.env['TOKENDOCK_UPDATE_TEST_URL']) && loopback(process.env['TOKENDOCK_UPDATE_TEST_ASSET_URL']);
-  if (testData && hasLoopbackUpdateUrls) {
+  if (testDataDir && hasLoopbackUpdateUrls) {
     // 真机核对用合成日志目录，即使带令牌重启也从同一目录读。
-    home = join(testData, 'home');
+    home = join(resolve(testDataDir), 'home');
   }
 
   // 验收时通过本机远程调试给程序窗口截图。
@@ -279,10 +287,14 @@ const wm = new WindowManager({
 });
 
 const updateDriver = process.platform === 'win32' ? createWin32UpdateDriver() : createDarwinUpdateDriver();
+// macOS 打包后 process.execPath 位于 TokenDock.app/Contents/MacOS/TokenDock，需要替换的是整包目录 TokenDock.app
+const updateAppDir = process.platform === 'darwin' && app.isPackaged
+  ? resolve(process.execPath, '../../..')
+  : dirname(process.execPath);
 const updater = new UpdateService({
   appVersion: app.getVersion(),
   isPackaged: app.isPackaged,
-  appDir: dirname(process.execPath),
+  appDir: updateAppDir,
   dataDir,
   driver: updateDriver,
   fetchLatestRelease,

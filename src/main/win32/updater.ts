@@ -5,6 +5,7 @@ import { dirname, join, resolve, win32 } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WINDOWS_ASSET } from '../../core/update/release';
 import { extractZip, ZipError } from '../../core/update/zip-extract';
+import { readPackedAsarVersion } from '../update/asar-version';
 import type { PlatformUpdateDriver } from '../update/driver';
 import { rawFs } from '../update/raw-fs';
 import { APPLY_PS1 } from './apply-script';
@@ -23,8 +24,6 @@ interface Win32UpdateOptions {
 
 const APP_FILES = /^(?:.*\.(?:dll|pak|bin|dat)|LICENSE.*|TokenDock.*|version|vk_swiftshader_icd\.json|debug\.log|desktop\.ini|Thumbs\.db|\.tokendock-keep)$/i;
 const APP_DIRS = /^(?:locales|resources)$/i;
-const MAX_ASAR_JSON_BYTES = 16 * 1024 * 1024;
-const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
 const FILTERED_ENV = new Set([
   'ELECTRON_RUN_AS_NODE', 'ELECTRON_NO_ASAR', 'NODE_OPTIONS', 'NODE_V8_COVERAGE',
   'TOKENDOCK_UPDATE_VERIFY_TOKEN', 'TOKENDOCK_UPDATE_TEST_AUTOSTART',
@@ -56,48 +55,6 @@ function driveLetter(path: string): string | undefined {
 
 function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
-}
-
-async function readPackedAsarVersion(asar: string, openFile: typeof rawFs.open): Promise<string | null> {
-  // Electron 的 fs 会缓存 asar 句柄，导致 Windows 上删不掉暂存目录；用 rawFs 直接读取并关闭。
-  const handle = await openFile(asar, 'r');
-  try {
-    const prefixSize = 16;
-    const { size: fileSize } = await handle.stat();
-    if (!Number.isSafeInteger(fileSize) || fileSize < prefixSize) return null;
-
-    const readBytes = async (size: number, position: number): Promise<Buffer> => {
-      const bytes = Buffer.alloc(size);
-      const { bytesRead } = await handle.read(bytes, 0, size, position);
-      if (bytesRead !== size) throw new Error('asar 文件读取不完整');
-      return bytes;
-    };
-
-    const prefix = await readBytes(prefixSize, 0);
-    const headerPickleSize = prefix.readUInt32LE(4);
-    const payloadSize = prefix.readUInt32LE(8);
-    const jsonSize = prefix.readUInt32LE(12);
-    const dataStart = 8 + headerPickleSize;
-    // 两个 Pickle 分别存放头部长度，以及四字节对齐的 JSON 头。
-    if (prefix.readUInt32LE(0) !== 4 || headerPickleSize % 4 !== 0 || payloadSize !== headerPickleSize - 4 ||
-        dataStart > fileSize || jsonSize === 0 || jsonSize > MAX_ASAR_JSON_BYTES || jsonSize + 4 > payloadSize) return null;
-
-    const header = JSON.parse((await readBytes(jsonSize, prefixSize)).toString('utf8')) as {
-      files?: Record<string, { size?: unknown; offset?: unknown; unpacked?: unknown }>;
-    } | null;
-    const entry = header?.files?.['package.json'];
-    if (!entry || entry.unpacked === true) return null;
-    const { size, offset: offsetText } = entry;
-    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0 || size > MAX_PACKAGE_JSON_BYTES ||
-        typeof offsetText !== 'string' || !/^\d+$/.test(offsetText)) return null;
-    const offset = Number(offsetText);
-    if (!Number.isSafeInteger(offset) || offset > fileSize - dataStart - size) return null;
-
-    const metadata = JSON.parse((await readBytes(size, dataStart + offset)).toString('utf8')) as { version?: unknown } | null;
-    return typeof metadata?.version === 'string' ? metadata.version : null;
-  } finally {
-    await handle.close();
-  }
 }
 
 export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): PlatformUpdateDriver {

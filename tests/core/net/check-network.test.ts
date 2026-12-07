@@ -129,9 +129,12 @@ it('启动其他程序（child_process）只许在白名单文件里（第 05 �
   await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-network-'));
   await mkdir(join(dir.path, 'main', 'core-host'), { recursive: true });
   await mkdir(join(dir.path, 'main', 'darwin'), { recursive: true });
+  await mkdir(join(dir.path, 'main', 'win32'), { recursive: true });
   await writeFile(join(dir.path, 'main', 'core-host', 'codex-appserver.ts'), "import { spawn } from 'node:child_process';\n");
   await writeFile(join(dir.path, 'main', 'claude-plugin.ts'), "import { spawn } from 'node:child_process';\n");
   await writeFile(join(dir.path, 'main', 'darwin', 'processes.ts'), "import { execFile } from 'node:child_process';\n");
+  await writeFile(join(dir.path, 'main', 'win32', 'updater.ts'), "import { spawn } from 'node:child_process';\n");
+  await writeFile(join(dir.path, 'main', 'darwin', 'updater.ts'), "import { spawn } from 'node:child_process';\n");
   await writeFile(join(dir.path, 'other.ts'), ["import { exec } from 'child_process';", "const cp = require('node:child_process');"].join('\n'));
 
   const result = await scan(dir.path);
@@ -141,6 +144,8 @@ it('启动其他程序（child_process）只许在白名单文件里（第 05 �
   expect(result.stderr).not.toContain('codex-appserver');
   expect(result.stderr).not.toContain('claude-plugin');
   expect(result.stderr).not.toContain('darwin/processes');
+  expect(result.stderr).not.toContain('win32/updater');
+  expect(result.stderr).not.toContain('darwin/updater');
 });
 
 it('联网入口文件只免联网检查，在里面启动其他程序照样报出来（审查第 2 轮第 7 条）', async () => {
