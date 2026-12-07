@@ -120,9 +120,13 @@ export function UpdateRow({ onLive }: { onLive: (text: string) => void }) {
   const busy = s.phase === 'checking' || s.phase === 'downloading' || s.phase === 'verifying' || s.phase === 'extracting';
   const errorLayout = s.phase === 'error' || (s.phase === 'cancelled' && s.cancelledAfterDownload);
 
-  // 「检查更新」和「取消」在同一个位置：点完检查更新 0.6 秒内的点击不算取消，双击不会把刚开始的检查取消掉
+  // 「检查更新」和「取消」在同一个位置：离上一次点击不到 0.6 秒的点击算连点、不算取消，
+  // 每次被忽略的点击都重新计时，所以一串连点不会把刚开始的检查取消掉；停一下再点「取消」才生效
   const cancel = () => {
-    if (Date.now() - startedAt.current < CANCEL_GUARD_MS) return;
+    const now = Date.now();
+    const previous = startedAt.current;
+    startedAt.current = now;
+    if (now - previous < CANCEL_GUARD_MS) return;
     setCancelling(true);
     void api.cancelUpdate().then(setS, () => setCancelling(false));
   };
