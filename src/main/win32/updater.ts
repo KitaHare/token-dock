@@ -1,7 +1,8 @@
 import { spawn, type SpawnOptions } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, win32 } from 'node:path';
+import { dirname, join, resolve, win32 } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { WINDOWS_ASSET } from '../../core/update/release';
 import { extractZip, ZipError } from '../../core/update/zip-extract';
 import type { PlatformUpdateDriver } from '../update/driver';
@@ -10,13 +11,14 @@ import { APPLY_PS1 } from './apply-script';
 
 interface Win32UpdateOptions {
   fs?: Partial<Pick<typeof rawFs,
-    'lstat' | 'mkdir' | 'open' | 'readdir' | 'realpath' | 'rm' | 'stat' | 'unlink' | 'writeFile'>>;
+    'lstat' | 'mkdir' | 'open' | 'readFile' | 'readdir' | 'realpath' | 'rm' | 'stat' | 'unlink' | 'writeFile'>>;
   spawn?: (file: string, args: string[], options: SpawnOptions) => Pick<ReturnType<typeof spawn>, 'once' | 'kill'>;
   statfs?: (path: string) => Promise<{ bsize: number; bavail: number }>;
   readAsarVersion?: (asarPath: string) => Promise<string>;
   env?: NodeJS.ProcessEnv;
   home?: string;
   tempDir?: string;
+  acceptTimeoutMs?: number;
 }
 
 const APP_FILES = /^(?:.*\.(?:dll|pak|bin|dat)|LICENSE.*|TokenDock.*|version|vk_swiftshader_icd\.json|debug\.log|desktop\.ini|Thumbs\.db)$/i;
@@ -40,6 +42,12 @@ const MINUTE = 60_000;
 
 function normalizeDir(path: string): string {
   return win32.normalize(path).replace(/\\+$/, '').toLowerCase();
+}
+
+function containsDir(parent: string, child: string): boolean {
+  const root = normalizeDir(parent);
+  const dir = normalizeDir(child);
+  return dir === root || dir.startsWith(root + '\\');
 }
 
 function driveLetter(path: string): string | undefined {
@@ -67,10 +75,12 @@ async function readPackedAsarVersion(asar: string, openFile: typeof rawFs.open):
 
     const prefix = await readBytes(prefixSize, 0);
     const headerPickleSize = prefix.readUInt32LE(4);
+    const payloadSize = prefix.readUInt32LE(8);
     const jsonSize = prefix.readUInt32LE(12);
     const dataStart = 8 + headerPickleSize;
-    if (dataStart > fileSize || jsonSize === 0 || jsonSize > MAX_ASAR_JSON_BYTES ||
-        prefixSize + jsonSize > dataStart) return null;
+    // 两个 Pickle 分别存放头部长度，以及四字节对齐的 JSON 头。
+    if (prefix.readUInt32LE(0) !== 4 || headerPickleSize % 4 !== 0 || payloadSize !== headerPickleSize - 4 ||
+        dataStart > fileSize || jsonSize === 0 || jsonSize > MAX_ASAR_JSON_BYTES || jsonSize + 4 > payloadSize) return null;
 
     const header = JSON.parse((await readBytes(jsonSize, prefixSize)).toString('utf8')) as {
       files?: Record<string, { size?: unknown; offset?: unknown; unpacked?: unknown }>;
@@ -135,7 +145,7 @@ export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): Platform
     await files.unlink(probe);
   }
 
-  async function removeStale(dir: string, match: RegExp, kind: 'dir' | 'file', before: number): Promise<void> {
+  async function removeStale(dir: string, match: RegExp, kind: 'dir' | 'file', before: number, keepMarker?: string): Promise<void> {
     const entries = await files.readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
       if (missing(error)) return [];
       throw error;
@@ -145,9 +155,14 @@ export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): Platform
       if (!match.test(entry.name) || (kind === 'dir' ? !entry.isDirectory() : !entry.isFile())) continue;
       const path = join(dir, entry.name);
       try {
-        if ((await files.lstat(path)).mtimeMs < before) {
-          await files.rm(path, { recursive: kind === 'dir', force: true });
+        if ((await files.lstat(path)).mtimeMs >= before) continue;
+        if (keepMarker) {
+          const marker = await files.lstat(join(path, keepMarker)).catch((error: unknown) => {
+            if (!missing(error)) throw error;
+          });
+          if (marker) continue;
         }
+        await files.rm(path, { recursive: kind === 'dir', force: true });
       } catch (error) {
         if (!missing(error)) firstError ??= error;
       }
@@ -158,15 +173,24 @@ export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): Platform
   return {
     supported: true,
     assetName: WINDOWS_ASSET,
-    async preflight({ appDir, needBytes, isPackaged }) {
+    async preflight({ appDir, dataDir, needBytes, isPackaged }) {
       if (!isPackaged) return { code: 'dev-mode' };
       let placeName = unsafePlace(appDir);
       if (placeName) return { code: 'unsafe-dir', unsafeKind: 'system', placeName };
       const parent = dirname(appDir);
       try {
-        placeName = unsafePlace(await files.realpath(appDir));
+        const realAppDir = await files.realpath(appDir);
+        placeName = unsafePlace(realAppDir);
         if (placeName) return { code: 'unsafe-dir', unsafeKind: 'system', placeName };
         if (!(await files.lstat(appDir)).isDirectory()) return { code: 'unsafe-dir', unsafeKind: 'mixed' };
+        const realDataDir = await files.realpath(dataDir).catch((error: unknown) => {
+          if (missing(error)) return resolve(dataDir);
+          throw error;
+        });
+        // 配置路径在程序目录内的联接也会随程序目录被替换。
+        if (containsDir(realAppDir, realDataDir) || containsDir(appDir, dataDir)) {
+          return { code: 'unsafe-dir', unsafeKind: 'mixed' };
+        }
         const entries = await files.readdir(appDir, { withFileTypes: true });
         if (entries.some((entry) => !(entry.isFile() && APP_FILES.test(entry.name)) &&
                                     !(entry.isDirectory() && APP_DIRS.test(entry.name)))) {
@@ -210,9 +234,9 @@ export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): Platform
       const powershell = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       const helperDir = join(tempDir, `tokendock-updater-${randomBytes(6).toString('hex')}`);
       await files.mkdir(helperDir);
+      const config = join(helperDir, 'config.json');
       try {
         const script = join(helperDir, 'apply.ps1');
-        const config = join(helperDir, 'config.json');
         await files.writeFile(script, `\uFEFF${APPLY_PS1}`, 'utf8');
         await files.writeFile(config, JSON.stringify(cfg), 'utf8');
         const helperEnv = {
@@ -244,7 +268,21 @@ export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): Platform
             else reject(new Error(`PowerShell 跳板异常退出（${code ?? signal}）`));
           });
         });
+
+        const deadline = performance.now() + (opts.acceptTimeoutMs ?? 15_000);
+        while (performance.now() < deadline) {
+          const accepted = await files.readFile(cfg.acceptedFile, 'utf8').catch((error: unknown) => {
+            if (!missing(error)) throw error;
+          });
+          const remaining = deadline - performance.now();
+          if (remaining <= 0) break;
+          if (accepted === cfg.readyToken) return;
+          await delay(Math.min(100, remaining));
+        }
+        throw new Error('替换脚本确认接手超时');
       } catch (error) {
+        // 先撤回配置，晚启动的替换脚本读不到参数就会退出。
+        await files.unlink(config).catch(() => {});
         await files.rm(helperDir, { recursive: true, force: true }).catch(() => {});
         throw error;
       }
@@ -258,7 +296,9 @@ export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): Platform
           const exe = await files.stat(join(appDir, 'TokenDock.exe')).catch((error: unknown) => {
             if (!missing(error)) throw error;
           });
-          if (exe?.isFile()) await removeStale(parent, /^\.tokendock-update-backup-.+$/i, 'dir', now - 10 * MINUTE);
+          if (exe?.isFile()) {
+            await removeStale(parent, /^\.tokendock-update-backup-.+$/i, 'dir', now - 10 * MINUTE, '.tokendock-keep');
+          }
         })(),
         removeStale(tempDir, /^tokendock-updater-.+$/i, 'dir', now - 60 * MINUTE),
         removeStale(dataDir, /^update-ready-.+\.ok$/i, 'file', now - 60 * MINUTE),

@@ -73,6 +73,19 @@ function Finish-Failure([string]$Code, [bool]$CanStartOld = $true) {
     }
 }
 
+function Finish-Rollback([string]$RecoveredCode, [bool]$Restored) {
+    if ($Restored) {
+        Finish-Failure $RecoveredCode
+        return
+    }
+    try {
+        [IO.File]::WriteAllText([IO.Path]::Combine($cfg.backupDir, '.tokendock-keep'), '')
+    } catch {
+        # 标记写不进去时也要报告回滚失败。
+    }
+    Finish-Failure 'rollback-failed' $false
+}
+
 function Wait-NewAppReady($Child) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ($clock.ElapsedMilliseconds -lt $cfg.launchReadyTimeoutMs) {
@@ -93,7 +106,30 @@ function Wait-NewAppReady($Child) {
 }
 
 try {
-    $cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    try {
+        $text = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8
+        if (-not $text.TrimStart().StartsWith('{')) { return }
+        $cfg = ConvertFrom-Json -InputObject $text
+        if ($cfg -isnot [pscustomobject]) { return }
+        foreach ($name in @('appDir', 'stagingDir', 'workDir', 'backupDir', 'exeName', 'readyToken',
+                            'readyFile', 'resultFile', 'acceptedFile', 'fromVersion', 'toVersion')) {
+            $value = $cfg.$name
+            if ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value)) { return }
+        }
+        foreach ($name in @('parentPid', 'waitExitTimeoutMs', 'swapRetryTimeoutMs', 'launchReadyTimeoutMs', 'stableGraceMs')) {
+            $value = $cfg.$name
+            if (($value -isnot [int] -and $value -isnot [long]) -or $value -lt 0 -or $value -gt [int]::MaxValue) { return }
+        }
+        if ($cfg.parentPid -eq 0) { return }
+
+        $temporary = $cfg.acceptedFile + '.tmp'
+        [IO.File]::WriteAllText($temporary, $cfg.readyToken, (New-Object Text.UTF8Encoding $false))
+        [IO.File]::Move($temporary, $cfg.acceptedFile)
+    } catch {
+        # 由仍在运行的旧版报告接手超时。
+        return
+    }
+
     $appPrefix = [IO.Path]::GetFullPath($cfg.appDir).TrimEnd([char]'\') + '\'
     $exe = [IO.Path]::Combine($cfg.appDir, $cfg.exeName)
     if (-not (Wait-AppExit $cfg.waitExitTimeoutMs $cfg.parentPid)) {
@@ -108,7 +144,7 @@ try {
     }
     if (-not (Move-WithRetry $cfg.stagingDir $cfg.appDir)) {
         $restored = Move-WithRetry $cfg.backupDir $cfg.appDir
-        Finish-Failure 'swap-failed' $restored
+        Finish-Rollback 'swap-failed' $restored
         return
     }
 
@@ -138,7 +174,7 @@ try {
         Remove-Temporary $failed
         $restored = Move-WithRetry $cfg.backupDir $cfg.appDir
     }
-    Finish-Failure 'launch-failed' $restored
+    Finish-Rollback 'launch-failed' $restored
 } finally {
     Remove-Temporary $PSScriptRoot
 }

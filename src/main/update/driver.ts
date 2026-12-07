@@ -6,6 +6,8 @@ import type { UpdateErrorCode } from '../../shared/contracts';
 export interface PreflightContext {
   /** 程序文件夹（Windows：dirname(process.execPath)）。 */
   appDir: string;
+  /** 数据目录的绝对路径。 */
+  dataDir: string;
   /** 需要的剩余空间：max(4 × zip 大小, 650 MiB)。 */
   needBytes: number;
   isPackaged: boolean;
@@ -34,6 +36,8 @@ export interface ApplyConfig {
   exeName: string;
   /** 主进程用 crypto.randomBytes(12) 生成的 24 位十六进制（不用 UUID：check-privacy --runtime 会拦）。 */
   readyToken: string;
+  /** `<工作目录>/apply-accepted`，由替换脚本确认接手时写入令牌。 */
+  acceptedFile: string;
   /** `<数据目录>/update-ready-<readyToken>.ok` */
   readyFile: string;
   /** `<数据目录>/update-result.json` */
@@ -60,7 +64,7 @@ export interface PlatformUpdateDriver {
     signal: AbortSignal,
     onProgress?: (doneBytes: number, totalBytes: number) => void,
   ): Promise<Extract<UpdateErrorCode, 'extract-failed' | 'bad-package'> | null>;
-  /** 写好脚本和参数、启动替换脚本后返回；启动失败抛错（service 报 antivirus-blocked，程序不退出）。 */
+  /** 写好脚本和参数，等替换脚本确认接手后返回；失败抛错（service 报 antivirus-blocked，程序不退出）。 */
   launchApplyHelper(cfg: ApplyConfig): Promise<void>;
   /** 启动时清理残留的工作目录、备份（超过 10 分钟）和临时脚本目录（超过 1 小时）；带 TOKENDOCK_UPDATE_VERIFY_TOKEN 启动时不调用。 */
   cleanupStale(appDir: string, dataDir: string): Promise<void>;

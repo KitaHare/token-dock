@@ -143,6 +143,27 @@ describe('解压 ZIP', () => {
     expect(await readdir(staging)).toEqual([]);
   });
 
+  it('拒绝中央目录的 20001 个条目', async () => {
+    const entries = Array.from({ length: 20_001 }, (_, index) => ({ name: 'file-' + index }));
+    const zip = makeZip(entries);
+    const end = zip.subarray(zip.length - 22);
+    const directoryOffset = end.readUInt32LE(16);
+    end.writeUInt32LE(0, 16);
+    // 只保留中央目录和结束记录，测试无需解压真实文件。
+    await expectRejected(zip.subarray(directoryOffset), 'too-large');
+    expect(await readdir(staging)).toEqual([]);
+  });
+
+  it('拒绝超过 8 MiB 一个字节的中央目录', async () => {
+    const size = 8 * 1024 ** 2 + 1;
+    const zip = Buffer.alloc(size + 22);
+    const end = zip.subarray(size);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt32LE(size, 12);
+    await expectRejected(zip, 'too-large');
+    expect(await readdir(staging)).toEqual([]);
+  });
+
   it('拒绝重复的文件路径', async () => {
     const first = { name: 'nested/item', data: Buffer.from('first') };
     const second = { name: 'nested/item', data: Buffer.from('second') };

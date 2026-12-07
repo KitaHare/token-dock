@@ -24,7 +24,7 @@ export interface UpdateServiceDeps {
 }
 
 type ApplyResult = { from: string; to: string } & (
-  { ok: true; code: null } | { ok: false; code: 'swap-failed' | 'launch-failed' }
+  { ok: true; code: null } | { ok: false; code: 'swap-failed' | 'launch-failed' | 'rollback-failed' }
 );
 type Outcome = { phase: 'up-to-date'; remoteVersion: string | null } | {
   phase: 'error';
@@ -39,7 +39,7 @@ interface UpdateRun {
 
 const STARTABLE = new Set<UpdatePhase>(['idle', 'up-to-date', 'cancelled', 'error']);
 const CANCELLABLE = new Set<UpdatePhase>(['checking', 'downloading', 'verifying', 'extracting']);
-const NO_RETRY = new Set<UpdateErrorCode>(['unsafe-dir', 'not-writable', 'redirect-blocked', 'dev-mode']);
+const NO_RETRY = new Set<UpdateErrorCode>(['unsafe-dir', 'not-writable', 'redirect-blocked', 'dev-mode', 'rollback-failed']);
 const TRANSPORT_ERRORS: Record<Exclude<TransportErrorCode, 'aborted'>, UpdateErrorCode> = {
   network: 'network',
   stalled: 'stalled',
@@ -101,6 +101,8 @@ function errorMessage(
       return `程序文件被别的程序占用，没换成新版本，还在用 ${current}。关掉打开着这个文件夹的窗口后点「重试」，或点「打开下载页面」手动更新。`;
     case 'launch-failed':
       return `新版本 ${target} 没能启动，已换回 ${current}。可以过一会儿点「重试」，或点「打开下载页面」手动更新。`;
+    case 'rollback-failed':
+      return `新版本 ${target} 没能启动，也没能自动换回 ${current}。旧版本还在程序文件夹旁边的「.tokendock-update-backup-…」文件夹里，照说明把它改回原来的名字就能用；或点「打开下载页面」重新下载。`;
     case 'dev-mode':
       return `GitHub 上有新版本 ${target}。开发模式下不能自动更新，请点「打开下载页面」。`;
     case 'unsupported':
@@ -116,7 +118,7 @@ function parseResult(text: string): ApplyResult | null {
       typeof at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(at) ||
       !Number.isFinite(Date.parse(at))) return null;
   if (ok === true && code === null) return { from, to, ok, code };
-  if (ok === false && (code === 'swap-failed' || code === 'launch-failed')) return { from, to, ok, code };
+  if (ok === false && (code === 'swap-failed' || code === 'launch-failed' || code === 'rollback-failed')) return { from, to, ok, code };
   return null;
 }
 
@@ -265,7 +267,7 @@ export class UpdateService {
   }
 
   private async prepareAndLaunch(run: UpdateRun): Promise<Outcome | undefined> {
-    const { appDir, appVersion, isPackaged, driver } = this.deps;
+    const { appDir, appVersion, dataDir, isPackaged, driver } = this.deps;
     const { signal } = run.controller;
     signal.throwIfAborted();
     const response = await this.deps.fetchLatestRelease(appVersion, signal);
@@ -290,7 +292,8 @@ export class UpdateService {
     this.state.targetVersion = release.version;
 
     const needBytes = Math.max(4 * release.zip.size, 650 * MIB);
-    const failure = await driver.preflight({ appDir, needBytes, isPackaged });
+    const preflight = { appDir, dataDir, needBytes, isPackaged };
+    const failure = await driver.preflight(preflight);
     signal.throwIfAborted();
     if (failure) return { phase: 'error', errorCode: failure.code, details: failure };
 
@@ -329,6 +332,11 @@ export class UpdateService {
     signal.throwIfAborted();
     if (extraction) return { phase: 'error', errorCode: extraction };
 
+    // 复查下载解压期间的目录变化，接受从这里到替换脚本改名之间仍有几秒窗口。
+    const finalFailure = await driver.preflight(preflight);
+    signal.throwIfAborted();
+    if (finalFailure) return { phase: 'error', errorCode: finalFailure.code, details: finalFailure };
+
     this.transition('applying');
     const readyToken = randomBytes(12).toString('hex');
     const cfg: ApplyConfig = {
@@ -339,7 +347,8 @@ export class UpdateService {
       backupDir: join(parent, `.tokendock-update-backup-${suffix}`),
       exeName: basename(process.execPath),
       readyToken,
-      readyFile: join(this.deps.dataDir, `update-ready-${readyToken}.ok`),
+      acceptedFile: join(workDir, 'apply-accepted'),
+      readyFile: join(dataDir, `update-ready-${readyToken}.ok`),
       resultFile: this.resultFile,
       fromVersion: appVersion,
       toVersion: release.version,

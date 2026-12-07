@@ -75,23 +75,29 @@ async function sha256(file) {
   return hash.digest('hex');
 }
 
-async function hashApp(appDir) {
-  const hash = createHash('sha256');
+async function appManifest(appDir) {
+  const manifest = [];
   async function walk(dir, prefix) {
     const entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const file = join(dir, entry.name);
       const name = prefix + entry.name;
       if (entry.isDirectory()) {
-        hash.update(JSON.stringify(['dir', name]));
+        manifest.push(['dir', name]);
         await walk(file, name + '/');
       } else {
         assert(entry.isFile(), '程序文件夹出现了非常规文件');
-        hash.update(JSON.stringify(['file', name, await sha256(file)]));
+        manifest.push(['file', name, await sha256(file)]);
       }
     }
   }
   await walk(appDir, '');
+  return manifest;
+}
+
+function hashApp(manifest) {
+  const hash = createHash('sha256');
+  for (const entry of manifest) hash.update(JSON.stringify(entry));
   return hash.digest('hex');
 }
 
@@ -111,6 +117,7 @@ async function buildArchive(root, broken) {
     await writeFile(entry, 'process.exit(3);\n' + await readFile(entry, 'utf8'), 'utf8');
   }
   await createPackageWithOptions(unpacked, archive, { unpack: '**/*.node' });
+  if (!broken) await writeFile(join(stage, 'resources', 'verify-new-build.txt'), `TokenDock ${targetVersion}\n`, 'utf8');
 
   const zip = join(bundle, assetName);
   await ps(String.raw`
@@ -122,7 +129,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
   const sum = await sha256(zip);
   const checksum = `${sum}  ${assetName}\n`;
   await writeFile(join(bundle, checksumName), checksum, 'utf8');
-  return { zip, size: (await stat(zip)).size, checksum };
+  return { zip, size: (await stat(zip)).size, checksum, stage };
 }
 
 async function listen(server) {
@@ -287,7 +294,7 @@ async function runScenario(test, oldVersion, getArchive) {
       schemaVersion: 1, fetchedAt: Date.now(), models: { synthetic: price },
     }));
     if (test === 'mixed') await writeFile(join(appDir, 'notes.txt'), 'synthetic notes', 'utf8');
-    const before = await hashApp(appDir);
+    const before = hashApp(await appManifest(appDir));
     urls = await serve(test, oldVersion, artifact, requests);
     if (test === 'readonly') {
       const { stdout } = await ps('[Security.Principal.WindowsIdentity]::GetCurrent().User.Value');
@@ -319,8 +326,13 @@ async function runScenario(test, oldVersion, getArchive) {
       assert.equal(starts.length, test === 'upgrade' ? 1 : 2, '重启次数不符');
       await assert.rejects(stat(join(dataDir, 'update-result.json')), { code: 'ENOENT' }, '启动后未消费结果文件');
     }
-    hashes = { before, after: await hashApp(appDir) };
-    if (test !== 'upgrade') assert.equal(hashes.after, hashes.before, '旧版程序文件夹的哈希改变了');
+    const installed = await appManifest(appDir);
+    hashes = { before, after: hashApp(installed) };
+    if (test === 'upgrade') {
+      assert.deepEqual(installed, await appManifest(artifact.stage), '升级后程序文件夹的文件清单或内容与新版样本不一致');
+    } else {
+      assert.equal(hashes.after, hashes.before, '旧版程序文件夹的哈希改变了');
+    }
     const residue = (await readdir(root)).filter((name) => name.startsWith('.tokendock-update-'));
     assert.deepEqual(residue, [], '程序文件夹上一级有更新残留目录');
   } catch (error) {

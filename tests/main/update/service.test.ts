@@ -158,6 +158,10 @@ it.each([release.zip.size, miB])('验证、解压并交接替换脚本，zip %d 
   const { service, deps, driver, advanceTime } = await setup(dir.path);
   vi.mocked(parseLatestRelease).mockReturnValue({ kind: 'release', release: { ...release, zip: { ...release.zip, size } } });
   const sequence: string[] = [];
+  driver.preflight.mockImplementation(async () => {
+    sequence.push('preflight');
+    return null;
+  });
   deps.downloadFile.mockImplementation(async ({ dest, name, onProgress }) => {
     sequence.push(name);
     await writeFile(dest, name === release.sha256.name ? checksum : zipBytes, 'utf8');
@@ -183,7 +187,7 @@ it.each([release.zip.size, miB])('验证、解压并交接替换脚本，zip %d 
 
   service.start();
   await vi.waitFor(() => expect(deps.quitForUpdate).toHaveBeenCalledTimes(1));
-  expect(sequence).toEqual([release.sha256.name, WINDOWS_ASSET, 'hash', 'extract', 'launch', 'quit']);
+  expect(sequence).toEqual(['preflight', release.sha256.name, WINDOWS_ASSET, 'hash', 'extract', 'preflight', 'launch', 'quit']);
   const states = deps.send.mock.calls.map(([state]) => state);
   expect([...new Set(states.map(({ phase }) => phase))]).toEqual(['checking', 'downloading', 'verifying', 'extracting', 'applying']);
   expect(states.every(({ message }) => message === null)).toBe(true);
@@ -194,7 +198,8 @@ it.each([release.zip.size, miB])('验证、解压并交接替换脚本，zip %d 
   expect(extractStates.map(({ progress }) => progress)).toEqual([null, { receivedBytes: 1_000, totalBytes: 50_000 }]);
   expect(states.find(({ phase }) => phase === 'verifying')?.progress).toEqual({ receivedBytes: size, totalBytes: size });
   expect(deps.log.mock.calls).toHaveLength(5);
-  expect(driver.preflight).toHaveBeenCalledExactlyOnceWith({ appDir: deps.appDir, isPackaged: true, needBytes: Math.max(4 * size, 650 * miB) });
+  const preflight = { appDir: deps.appDir, dataDir: deps.dataDir, isPackaged: true, needBytes: Math.max(4 * size, 650 * miB) };
+  expect(driver.preflight.mock.calls).toEqual([[preflight], [preflight]]);
 
   const cfg = driver.launchApplyHelper.mock.calls[0]![0];
   const suffix = basename(cfg.workDir).replace(/^\.tokendock-update-work-/, '');
@@ -204,6 +209,7 @@ it.each([release.zip.size, miB])('验证、解压并交接替换脚本，zip %d 
     parentPid: process.pid, appDir: deps.appDir, workDir: join(dir.path, `.tokendock-update-work-${suffix}`),
     stagingDir: join(cfg.workDir, 'staging'), backupDir: join(dir.path, `.tokendock-update-backup-${suffix}`),
     exeName: basename(process.execPath), readyToken: cfg.readyToken,
+    acceptedFile: join(cfg.workDir, 'apply-accepted'),
     readyFile: join(deps.dataDir, `update-ready-${cfg.readyToken}.ok`), resultFile: join(deps.dataDir, 'update-result.json'),
     fromVersion: currentVersion, toVersion: targetVersion, waitExitTimeoutMs: 15_000, swapRetryTimeoutMs: 10_000,
     launchReadyTimeoutMs: 60_000, stableGraceMs: 3_000,
@@ -318,6 +324,20 @@ it.each(preflightCases)('预检 $failure.code $failure.placeName 失败时保留
     errorCode: failure.code, message, canRetry: canRetry ?? false, showDownloadPage: true, targetVersion,
   });
   expect(deps.downloadFile).not.toHaveBeenCalled();
+  await expectClean();
+});
+
+it('解压后复查预检失败时清理工作目录，不启动替换脚本也不退出', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, driver, atPhase, expectClean } = await setup(dir.path);
+  driver.preflight.mockResolvedValueOnce(null).mockResolvedValueOnce({ code: 'unsafe-dir', unsafeKind: 'mixed' });
+  service.start();
+  expect(await atPhase('error')).toMatchObject({ errorCode: 'unsafe-dir', canRetry: false, showDownloadPage: true });
+  expect(driver.preflight).toHaveBeenCalledTimes(2);
+  expect(driver.extractAndVerify).toHaveBeenCalledTimes(1);
+  expect(deps.send.mock.calls.some(([state]) => state.phase === 'applying')).toBe(false);
+  expect(driver.launchApplyHelper).not.toHaveBeenCalled();
+  expect(deps.quitForUpdate).not.toHaveBeenCalled();
   await expectClean();
 });
 
@@ -465,15 +485,16 @@ it('成功结果支持 BOM，读后删除结果文件，状态快照彼此独立
 });
 
 it.each([
-  ['swap-failed', '程序文件被别的程序占用，没换成新版本，还在用 0.3.1。关掉打开着这个文件夹的窗口后点「重试」，或点「打开下载页面」手动更新。'],
-  ['launch-failed', '新版本 0.4.0 没能启动，已换回 0.3.1。可以过一会儿点「重试」，或点「打开下载页面」手动更新。'],
-])('启动读到 %s，设置首次打开时显示失败状态', async (code, message) => {
+  ['swap-failed', '程序文件被别的程序占用，没换成新版本，还在用 0.3.1。关掉打开着这个文件夹的窗口后点「重试」，或点「打开下载页面」手动更新。', true],
+  ['launch-failed', '新版本 0.4.0 没能启动，已换回 0.3.1。可以过一会儿点「重试」，或点「打开下载页面」手动更新。', true],
+  ['rollback-failed', '新版本 0.4.0 没能启动，也没能自动换回 0.3.1。旧版本还在程序文件夹旁边的「.tokendock-update-backup-…」文件夹里，照说明把它改回原来的名字就能用；或点「打开下载页面」重新下载。', false],
+] as const)('启动读到 %s，设置首次打开时显示失败状态', async (code, message, canRetry) => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
-  const { service, resultFile } = await setup(dir.path);
+  const { service, resultFile } = await setup(dir.path, code === 'rollback-failed' ? targetVersion : currentVersion);
   await writeFile(resultFile, JSON.stringify({ ...okResult, ok: false, code }));
   expect(await service.onStartup({})).toBe(true);
   expect(service.getState()).toMatchObject({
-    phase: 'error', errorCode: code, message, showDownloadPage: true, canRetry: true, openedForFailure: true,
+    phase: 'error', errorCode: code, message, showDownloadPage: true, canRetry, openedForFailure: true,
     lastResult: { from: currentVersion, to: targetVersion, ok: false, code },
   });
   service.acknowledgeOpenedForFailure();

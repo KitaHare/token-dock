@@ -82,9 +82,8 @@ export function parseLatestRelease(json: unknown, assetName: string): ParsedRele
   }
   if (draft || prerelease) return { kind: 'none' };
 
-  const parsed = parseVersion(tag);
-  if (!parsed) return badRelease;
-  const version = parsed.join('.');
+  const version = parseVersion(tag)?.join('.') ?? null;
+  if (version === null || !/^v\d+\.\d+\.\d+$/.test(tag)) return { ...badRelease, version };
   const sha256Name = `${assetName}.sha256`;
   const zipAsset = assets.find((asset: unknown) => isRecord(asset) && asset.name === assetName);
   const sha256Asset = assets.find((asset: unknown) => isRecord(asset) && asset.name === sha256Name);
