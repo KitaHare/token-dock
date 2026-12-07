@@ -132,11 +132,14 @@ try {
 
     $appPrefix = [IO.Path]::GetFullPath($cfg.appDir).TrimEnd([char]'\') + '\'
     $exe = [IO.Path]::Combine($cfg.appDir, $cfg.exeName)
-    if (-not (Wait-AppExit $cfg.waitExitTimeoutMs $cfg.parentPid)) {
+    $appExited = Wait-AppExit $cfg.waitExitTimeoutMs $cfg.parentPid
+    if ($appExited) { Start-Sleep -Milliseconds 300 }
+    # 主进程等接手确认超时时会删除配置，撤回这次更新。
+    if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { return }
+    if (-not $appExited) {
         Finish-Failure 'swap-failed'
         return
     }
-    Start-Sleep -Milliseconds 300
 
     if (-not (Move-WithRetry $cfg.appDir $cfg.backupDir)) {
         Finish-Failure 'swap-failed'
@@ -159,6 +162,11 @@ try {
     }
     if ($ready) {
         Remove-Temporary $cfg.readyFile
+        try {
+            [IO.File]::WriteAllText([IO.Path]::Combine($cfg.backupDir, '.tokendock-done'), '')
+        } catch {
+            # 标记写不进去时仍尝试删除备份。
+        }
         Remove-Temporary $cfg.backupDir
         Remove-Temporary $cfg.workDir
         Write-UpdateResult $true $null
