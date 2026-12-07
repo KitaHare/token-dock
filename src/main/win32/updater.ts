@@ -1,6 +1,5 @@
 import { spawn, type SpawnOptions } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, win32 } from 'node:path';
 import { WINDOWS_ASSET } from '../../core/update/release';
@@ -11,7 +10,7 @@ import { APPLY_PS1 } from './apply-script';
 
 interface Win32UpdateOptions {
   fs?: Partial<Pick<typeof rawFs,
-    'lstat' | 'mkdir' | 'open' | 'readFile' | 'readdir' | 'realpath' | 'rm' | 'stat' | 'unlink' | 'writeFile'>>;
+    'lstat' | 'mkdir' | 'open' | 'readdir' | 'realpath' | 'rm' | 'stat' | 'unlink' | 'writeFile'>>;
   spawn?: (file: string, args: string[], options: SpawnOptions) => Pick<ReturnType<typeof spawn>, 'once' | 'kill'>;
   statfs?: (path: string) => Promise<{ bsize: number; bavail: number }>;
   readAsarVersion?: (asarPath: string) => Promise<string>;
@@ -20,8 +19,10 @@ interface Win32UpdateOptions {
   tempDir?: string;
 }
 
-const APP_FILES = /^(?:.*\.(?:dll|pak|bin|dat)|LICENSE.*|TokenDock.*|version|vk_swiftshader_icd\.json|debug\.log)$/i;
+const APP_FILES = /^(?:.*\.(?:dll|pak|bin|dat)|LICENSE.*|TokenDock.*|version|vk_swiftshader_icd\.json|debug\.log|desktop\.ini|Thumbs\.db)$/i;
 const APP_DIRS = /^(?:locales|resources)$/i;
+const MAX_ASAR_JSON_BYTES = 16 * 1024 * 1024;
+const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
 const FILTERED_ENV = new Set([
   'ELECTRON_RUN_AS_NODE', 'ELECTRON_NO_ASAR', 'NODE_OPTIONS', 'NODE_V8_COVERAGE',
   'TOKENDOCK_UPDATE_VERIFY_TOKEN', 'TOKENDOCK_UPDATE_TEST_AUTOSTART',
@@ -49,6 +50,46 @@ function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
 }
 
+async function readPackedAsarVersion(asar: string, openFile: typeof rawFs.open): Promise<string | null> {
+  // Electron 的 fs 会缓存 asar 句柄，导致 Windows 上删不掉暂存目录；用 rawFs 直接读取并关闭。
+  const handle = await openFile(asar, 'r');
+  try {
+    const prefixSize = 16;
+    const { size: fileSize } = await handle.stat();
+    if (!Number.isSafeInteger(fileSize) || fileSize < prefixSize) return null;
+
+    const readBytes = async (size: number, position: number): Promise<Buffer> => {
+      const bytes = Buffer.alloc(size);
+      const { bytesRead } = await handle.read(bytes, 0, size, position);
+      if (bytesRead !== size) throw new Error('asar 文件读取不完整');
+      return bytes;
+    };
+
+    const prefix = await readBytes(prefixSize, 0);
+    const headerPickleSize = prefix.readUInt32LE(4);
+    const jsonSize = prefix.readUInt32LE(12);
+    const dataStart = 8 + headerPickleSize;
+    if (dataStart > fileSize || jsonSize === 0 || jsonSize > MAX_ASAR_JSON_BYTES ||
+        prefixSize + jsonSize > dataStart) return null;
+
+    const header = JSON.parse((await readBytes(jsonSize, prefixSize)).toString('utf8')) as {
+      files?: Record<string, { size?: unknown; offset?: unknown; unpacked?: unknown }>;
+    } | null;
+    const entry = header?.files?.['package.json'];
+    if (!entry || entry.unpacked === true) return null;
+    const { size, offset: offsetText } = entry;
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0 || size > MAX_PACKAGE_JSON_BYTES ||
+        typeof offsetText !== 'string' || !/^\d+$/.test(offsetText)) return null;
+    const offset = Number(offsetText);
+    if (!Number.isSafeInteger(offset) || offset > fileSize - dataStart - size) return null;
+
+    const metadata = JSON.parse((await readBytes(size, dataStart + offset)).toString('utf8')) as { version?: unknown } | null;
+    return typeof metadata?.version === 'string' ? metadata.version : null;
+  } finally {
+    await handle.close();
+  }
+}
+
 export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): PlatformUpdateDriver {
   const files = { ...rawFs, ...opts.fs };
   const spawnHelper = opts.spawn ?? spawn;
@@ -56,12 +97,7 @@ export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): Platform
   const env = opts.env ?? process.env;
   const home = opts.home ?? homedir();
   const tempDir = opts.tempDir ?? tmpdir();
-  const readAsarFile = opts.fs?.readFile ?? readFile;
-  const readAsarVersion = opts.readAsarVersion ?? (async (asar: string) => {
-    // 读取包内的 package.json 依赖 Electron 的 fs 把 app.asar 当成目录。
-    const metadata = JSON.parse(await readAsarFile(join(asar, 'package.json'), 'utf8'));
-    return metadata.version;
-  });
+  const readAsarVersion = opts.readAsarVersion ?? ((asar: string) => readPackedAsarVersion(asar, files.open));
   const envValue = (name: string): string | undefined => {
     const key = Object.keys(env).find((key) => key.toUpperCase() === name);
     return key === undefined ? undefined : env[key];
