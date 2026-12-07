@@ -1008,6 +1008,10 @@ export class WindowManager {
 
   // ---------- 广播、退出 ----------
 
+  sendToSettings(channel: string, payload: unknown): void {
+    this.broadcast(channel, payload, ['settings']);
+  }
+
   private broadcast(channel: string, payload: unknown, only?: ViewName[]): void {
     const targets: Array<[ViewName, BrowserWindow | null]> = [
       ['dock', this.dock],

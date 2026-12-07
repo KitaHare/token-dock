@@ -298,6 +298,41 @@ export type ClaudePluginInstallResult =
   | { ok: false; reason: 'no-claude' | 'failed' | 'timeout'; detail: string };
 
 /** 预加载脚本暴露给界面的 window.tokendock。 */
+// ---------- 检查更新（第 13 轮 13-self-update，plan/13-self-update/PLAN.md 2.3） ----------
+/** 检查更新走到哪一步。只有用户在设置里点了「检查更新」才会离开 idle（C-014、N-016）。 */
+export type UpdatePhase = 'idle' | 'checking' | 'up-to-date' | 'downloading' | 'verifying' | 'extracting' | 'applying' | 'cancelled' | 'error';
+export type UpdateErrorCode =
+  | 'unsupported' | 'dev-mode' | 'network' | 'stalled' | 'rate-limited' | 'http-error' | 'bad-release' | 'no-asset'
+  | 'redirect-blocked' | 'checksum-mismatch' | 'not-writable' | 'unsafe-dir' | 'disk-full' | 'extract-failed' | 'bad-package'
+  | 'antivirus-blocked' | 'swap-failed' | 'launch-failed' | 'rollback-failed';
+export interface UpdateState {
+  /** 这个平台支不支持：Windows 为 true（开发模式也是 true，只在预检时报 dev-mode）；macOS 这一轮为 false，界面整行不显示。 */
+  supported: boolean;
+  /** 本机版本（app.getVersion()，不带 v）。 */
+  currentVersion: string;
+  phase: UpdatePhase;
+  /** 查到的新版本（不带 v）；没查到或已是最新时为 null。 */
+  targetVersion: string | null;
+  /** 已是最新时 GitHub 上的正式版版本号（没有正式版为 null），界面据此区分「版本相同 / 本机更新 / 还没有正式版」。 */
+  remoteVersion: string | null;
+  /** 下载 zip、解压时的进度；totalBytes 下载时取 Release JSON 里 zip 的 size，解压时是解压总字节数。其余阶段为 null。 */
+  progress: { receivedBytes: number; totalBytes: number } | null;
+  /** phase 为 error 时的错误码。 */
+  errorCode: UpdateErrorCode | null;
+  /** 给用户看的中文说明（已脱敏，不含用户名、跳转地址参数）；文案见 design/13-self-update/draft-2。 */
+  message: string | null;
+  /** 是否显示「打开下载页面」（error、cancelled 时为 true，R-037）。 */
+  showDownloadPage: boolean;
+  /** 「重试」在这次运行里有没有用（unsafe-dir、not-writable、redirect-blocked、dev-mode 为 false，只给下载页按钮）。 */
+  canRetry: boolean;
+  /** 取消是在下载开始之前（检查阶段）还是之后，用来选「已取消。」还是「已取消，下了一半的文件已删掉。」。 */
+  cancelledAfterDownload: boolean;
+  /** 上次更新的结果，读一次后由主进程清掉；成功时界面显示「已从 x 更新到 y」，失败时 phase 已是 error。 */
+  lastResult: { from: string; to: string; ok: boolean; code: UpdateErrorCode | null } | null;
+  /** 这次设置窗口是不是因为更新失败自动打开的（界面据此滚到这一行、把焦点放上去、念出原因）。 */
+  openedForFailure: boolean;
+}
+
 export interface TokenDockApi {
   view: ViewName;
   platform?: string;
@@ -336,6 +371,16 @@ export interface TokenDockApi {
   getClaudePlugin(): Promise<ClaudePluginState>;
   /** 只给设置窗口用：用找到的 Claude Code 安装 tokendock-quota（由 Claude Code 自己去 GitHub 下载，可能要一两分钟）。 */
   installClaudePlugin(): Promise<ClaudePluginInstallResult>;
+  /** 只给设置窗口用：检查更新的当前状态（Mac 上也照常返回 supported: false）。 */
+  getUpdateState(): Promise<UpdateState>;
+  /** 只给设置窗口用：点「检查更新」或「重试」，一键到底；已经在进行中就原样返回当前状态。Mac 上拒收。 */
+  startUpdate(): Promise<UpdateState>;
+  /** 只给设置窗口用：checking / downloading / verifying / extracting 时取消。Mac 上拒收。 */
+  cancelUpdate(): Promise<UpdateState>;
+  /** 只给设置窗口用：用浏览器打开本仓库最新 Release 页（主进程里写死地址，不接收参数）。 */
+  openReleasePage(): Promise<{ ok: boolean }>;
+  /** 检查更新的状态变了（阶段切换、下载进度节流推送）。 */
+  onUpdateState(cb: (s: UpdateState) => void): () => void;
   hoverEnter(id: HoverId, rect: AnchorRect): void;
   hoverLeave(): void;
   togglePin(id: HoverId, rect: AnchorRect): void;
@@ -378,4 +423,9 @@ export const IPC = {
   settingsTab: 'settings:tab',
   getClaudePlugin: 'claudePlugin:get',
   installClaudePlugin: 'claudePlugin:install',
+  getUpdateState: 'update:getState',
+  startUpdate: 'update:start',
+  cancelUpdate: 'update:cancel',
+  openReleasePage: 'update:openReleasePage',
+  updateState: 'update:state',
 } as const;

@@ -13,9 +13,11 @@ const forbidden = [
   ['EventSource'],
 ];
 const networkModule = /^(['"`])(?:node:)?(?:https?|net)\1$/;
-// 允许启动其他程序的文件：问本机 Codex 要重置卡、用本机 Claude Code 查/装 Claude 额度插件（issue #1，C-011），以及 macOS 下用固定路径 /bin/ps、/usr/sbin/lsof 核对 Antigravity 本机端口
+// 允许启动其他程序的文件：Codex 重置卡、Claude 额度插件（C-011）、macOS 核对 Antigravity 端口、Windows 替换脚本（C-014）。
 const processModule = /^(['"`])(?:node:)?child_process\1$/;
-const PROCESS_ENTRIES = new Set(['main/core-host/codex-appserver.ts', 'main/claude-plugin.ts', 'main/darwin/processes.ts']);
+const PROCESS_ENTRIES = new Set(['main/core-host/codex-appserver.ts', 'main/claude-plugin.ts', 'main/darwin/processes.ts', 'main/win32/updater.ts']);
+const RELEASE_PAGE_ENTRY = 'main/update/open-release-page.ts';
+const RELEASE_PAGE_CALL = "shell.openExternal('https://github.com/weit0529/token-dock/releases/latest')";
 
 /** 联网白名单入口：只免联网检查；「启动其他程序」的检查照样做（审查第 2 轮第 7 条）。 */
 const isNetworkEntry = (name) => name === 'core/net/guarded-fetch.ts' || name.startsWith('main/net/');
@@ -155,12 +157,10 @@ for (const [dir, exts] of scans) {
   }
 }
 
-// 用系统浏览器打开外部链接也算联网出口（隐私审计「网络」一行）：整个 src/ 不许出现
-for (const file of sourceFiles(sourceRoot)) {
-  const text = readFileSync(file, 'utf8');
-  for (const m of text.matchAll(/\bopenExternal\b/g)) {
-    const line = text.slice(0, m.index).split(/\r\n|[\r\n]/).length;
-    console.error(relative(process.cwd(), file).split(sep).join('/') + ':' + line + ' 发现 openExternal（会用系统浏览器联网）');
+if (process.env.TOKENDOCK_UPDATE_TEST_BUILD !== '1') {
+  for (const file of resourceFiles(resolve(sourceRoot, '..', 'out', 'main'), /\.js$/i)) {
+    if (!readFileSync(file, 'utf8').includes('TOKENDOCK_UPDATE_TEST_URL')) continue;
+    console.error(relative(process.cwd(), file).split(sep).join('/') + ' 正式构建里有检查更新的测试开关');
     passed = false;
   }
 }
@@ -169,6 +169,21 @@ for (const file of sourceFiles(sourceRoot)) {
   const source = readFileSync(file, 'utf8');
   const name = relative(sourceRoot, file).split(sep).join('/');
   const found = new Map();
+  // 用系统浏览器联网只放行这个文件里的固定调用（C-014）。
+  const externalCalls = [...source.matchAll(/\bopenExternal\b/g)];
+  if (name === RELEASE_PAGE_ENTRY && externalCalls.length === 1) {
+    const index = externalCalls[0].index;
+    const start = index - 'shell.'.length;
+    const tokens = [...codeTokens(source)];
+    const shell = tokens.findIndex((token) => token.index === start && token.value === 'shell');
+    if (shell < 0 || tokens[shell - 1]?.value === '.' || tokens[shell + 2]?.index !== index ||
+        !source.startsWith(RELEASE_PAGE_CALL, start)) {
+      found.set(index, 'openExternal 只许用固定的 Release 页地址字面量');
+    }
+  } else if (name === RELEASE_PAGE_ENTRY || externalCalls.length > 0) {
+    found.set(externalCalls[0]?.index ?? 0, 'openExternal 只许在更新下载页入口出现一次');
+    for (const { index } of externalCalls.slice(1)) found.set(index, 'openExternal 只许在更新下载页入口出现一次');
+  }
   const networkEntry = isNetworkEntry(name);
   for (const v of violations(source, PROCESS_ENTRIES.has(name))) {
     if (typeof v !== 'number') found.set(v.index, '发现白名单入口外启动其他程序的代码（child_process）');

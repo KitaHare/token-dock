@@ -77,9 +77,14 @@ if (isMac) {
 }
 // 主进程的构建结果不能在文件顶上 import koffi：那样 macOS 包一启动就找不到模块。
 // 构建结果以后要是压缩成一行，import 前面是分号，也要认出来
-const topLevelKoffi = files.filter((f) => /^\/out\/main\/.*\.js$/.test(f)
-  && /(?:^|;)\s*import\b[^;]*['"]koffi['"]/m.test(readFile(asarPath, f.slice(1).split('/').join(sep)).toString('utf8')));
+const mainScripts = files.filter((f) => /^\/out\/main\/.*\.js$/.test(f))
+  .map((file) => ({ file, source: readFile(asarPath, file.slice(1).split('/').join(sep)).toString('utf8') }));
+const topLevelKoffi = mainScripts.filter(({ source }) => /(?:^|;)\s*import\b[^;]*['"]koffi['"]/m.test(source)).map(({ file }) => file);
 if (topLevelKoffi.length > 0) problems.push(`主进程在文件顶上 import 了 koffi：${topLevelKoffi.join('、')}`);
+if (mainScripts.some(({ source }) => source.includes('TOKENDOCK_UPDATE_TEST_URL'))) {
+  if (process.env.TOKENDOCK_UPDATE_TEST_BUILD === '1') console.warn('这是检查更新的测试包，不能发布');
+  else problems.push('正式构建里有检查更新的测试开关');
+}
 const check = spawnSync(exePath, [join(appDir, 'scripts', 'check-package.mjs'), asarPath], {
   env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
   encoding: 'utf8',

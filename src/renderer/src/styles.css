@@ -268,6 +268,11 @@ select option { background: var(--surface); }
 .btn.small { padding: 3px 12px; font-size: var(--fs-s); white-space: nowrap; flex: none; }
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn.primary { background: #4f7fe0; border-color: #4f7fe0; color: #fff; }
+/* 设置里的「检查更新」（第 13 轮，design/13-self-update/draft-2）：进度条不加颜色、不加动画；出错时两个按钮并排放在说明下面 */
+.upd .line > span { min-width: 0; }
+.upd .meter { height: 4px; margin-top: 8px; border-radius: 2px; background: var(--track); overflow: hidden; }
+.upd .meter i { display: block; height: 100%; background: var(--text-2); }
+.upd .more { display: flex; gap: 8px; margin-top: 8px; }
 .btn.primary:hover { background: #5d8af0; }
 .mlist { list-style: none; margin: 0; padding: 0; }
 .mlist li { padding: 8px 0; }

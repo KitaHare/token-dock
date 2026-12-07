@@ -1,14 +1,21 @@
 // Electron 主进程入口：只允许开一个；建窗口、托盘、数据核心进程；转发界面和数据核心之间的消息。
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Menu, Tray, app, ipcMain, powerMonitor, session, utilityProcess, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type UtilityProcess } from 'electron';
 import { HOVER_IDS, IPC, type AnchorRect, type HoverId, type ModelPriceRow, type ResizeEdge, type Settings, type TrendsQuery, type ViewName } from '../shared/contracts';
 import { installClaudeQuotaPlugin, readClaudePluginState } from './claude-plugin';
 import type { CorePaths, CoreQuery, CoreQueryResult, FromCore, ToCore } from './core-host/protocol';
+import { createDarwinUpdateDriver } from './darwin/updater';
 import { initLog, log } from './log';
+import { downloadFile, fetchLatestRelease } from './net/update-transport';
 import { deepSeekKeyInjectedAtStartup } from './win32/registry';
 import { SettingsStore } from './settings-store';
 import { trayIcon } from './tray-icon';
+import { openReleasePage } from './update/open-release-page';
+import { UpdateService } from './update/service';
+import { createWin32UpdateDriver } from './win32/updater';
 import { WindowManager } from './window-manager';
 
 if (!app.requestSingleInstanceLock()) {
@@ -20,7 +27,23 @@ if (!app.requestSingleInstanceLock()) {
 // macOS 的 vibrancy 依赖系统 GPU 合成，仅对 Windows 关闭；脚本在 ready 后动态 import 主入口时跳过。
 if (process.platform === 'win32' && !app.isReady?.()) app.disableHardwareAcceleration?.();
 
-const home = app.getPath('home');
+let home = app.getPath('home');
+if (__ENABLE_UPDATE_TEST_SERVER__) {
+  const testData = process.env['TOKENDOCK_DATA_DIR'];
+  const loopback = (url: string | undefined) => /^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(url ?? '');
+  const hasLoopbackUpdateUrls = loopback(process.env['TOKENDOCK_UPDATE_TEST_URL']) && loopback(process.env['TOKENDOCK_UPDATE_TEST_ASSET_URL']);
+  if (testData && hasLoopbackUpdateUrls) {
+    // 真机核对用合成日志目录，即使带令牌重启也从同一目录读。
+    home = join(testData, 'home');
+  }
+
+  // 验收时通过本机远程调试给程序窗口截图。
+  const debugPort = process.env['TOKENDOCK_UPDATE_TEST_DEBUG_PORT'];
+  if (debugPort && /^\d{4,5}$/.test(debugPort) && Number(debugPort) >= 1024 && Number(debugPort) <= 65535 && hasLoopbackUpdateUrls) {
+    app.commandLine.appendSwitch('remote-debugging-port', debugPort);
+    app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
+  }
+}
 
 /** Zed 的数据目录：Windows 在 %LOCALAPPDATA%\Zed，macOS 在 ~/Library/Application Support/Zed，Linux 在 $XDG_DATA_HOME/zed。 */
 function zedThreadsFile(): string {
@@ -32,7 +55,9 @@ function zedThreadsFile(): string {
   return join(dataDir, 'threads', 'threads.db');
 }
 // 核对脚本（scripts/verify-glass.mjs）用单独的数据目录，不碰用户自己的设置
-const dataDir = process.env['TOKENDOCK_DATA_DIR'] || join(home, '.token-dock');
+const dataDirOverride = process.env['TOKENDOCK_DATA_DIR'];
+const dataDir = dataDirOverride ? resolve(dataDirOverride) : join(home, '.token-dock');
+if (dataDirOverride) process.env['TOKENDOCK_DATA_DIR'] = dataDir;
 initLog(join(dataDir, 'app.log'));
 const claudeHome = process.env['CLAUDE_CONFIG_DIR'] || join(home, '.claude');
 const codexHome = process.env['CODEX_HOME'] || join(home, '.codex');
@@ -66,17 +91,23 @@ let refreshSeq = 0;
 const pendingRefresh = new Map<number, (r: { ok: boolean }) => void>();
 let querySeq = 0;
 const pendingQuery = new Map<number, { resolve: (r: CoreQueryResult) => void; reject: (e: Error) => void }>();
+let firstCoreSnapshot = true;
 
 function toCore(msg: ToCore): void {
   core?.postMessage(msg);
 }
 
 function startCore(): void {
+  if (quitting) return;
   const child = utilityProcess.fork(join(__dirname, 'core-host.js'), [], { serviceName: 'TokenDock 数据核心' });
   core = child;
   child.on('message', (msg: FromCore) => {
     if (msg.type === 'snapshot') {
       applyCoreSnapshot(msg.snapshot);
+      if (firstCoreSnapshot) {
+        firstCoreSnapshot = false;
+        void markUpdateReady();
+      }
     }
     else if (msg.type === 'refreshDone') {
       pendingRefresh.get(msg.id)?.({ ok: msg.ok });
@@ -106,6 +137,33 @@ function startCore(): void {
   });
   child.postMessage({ type: 'init', settings: store.get(), paths, deepseekKeyInjected } satisfies ToCore);
   if (systemSuspended || screenLocked) child.postMessage({ type: 'power', active: false } satisfies ToCore);
+}
+
+async function shutdownCoreGracefully(): Promise<void> {
+  const child = core;
+  if (!child) return;
+  await new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timeout);
+      child.removeListener('exit', finish);
+      resolve();
+    };
+    const timeout = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        log('更新退出时未能结束数据核心');
+      } finally {
+        finish();
+      }
+    }, 3_000);
+    child.once('exit', finish);
+    try {
+      child.postMessage({ type: 'shutdown' } satisfies ToCore);
+    } catch {
+      log('更新退出时未能通知数据核心');
+    }
+  });
 }
 
 // 锁屏、睡眠时让数据核心停下定时器；唤醒时屏幕往往还锁着，两样都恢复了才接着走
@@ -219,6 +277,47 @@ const wm = new WindowManager({
   log,
   onMenuChanged: () => tray?.setContextMenu(Menu.buildFromTemplate(wm.menuTemplate())),
 });
+
+const updateDriver = process.platform === 'win32' ? createWin32UpdateDriver() : createDarwinUpdateDriver();
+const updater = new UpdateService({
+  appVersion: app.getVersion(),
+  isPackaged: app.isPackaged,
+  appDir: dirname(process.execPath),
+  dataDir,
+  driver: updateDriver,
+  fetchLatestRelease,
+  downloadFile,
+  async sha256File(path, signal) {
+    const hash = createHash('sha256');
+    const stream = createReadStream(path, { signal });
+    const closed = new Promise<void>((resolve) => { stream.once('close', resolve); });
+    try {
+      for await (const chunk of stream) hash.update(chunk);
+      return hash.digest('hex');
+    } finally {
+      stream.destroy();
+      await closed;
+    }
+  },
+  send: (state) => wm.sendToSettings(IPC.updateState, state),
+  async quitForUpdate() {
+    quitting = true;
+    wm.dispose();
+    tray?.destroy();
+    await shutdownCoreGracefully();
+    app.exit(0);
+  },
+  log,
+});
+
+async function markUpdateReady(): Promise<void> {
+  await updater.markReady(process.env);
+  if (__ENABLE_UPDATE_TEST_SERVER__) {
+    if (process.env['TOKENDOCK_UPDATE_TEST_AUTOSTART'] === '1') {
+      setTimeout(() => { if (!quitting) updater.start(); }, 2_000).unref();
+    }
+  }
+}
 
 type Snapshot = Parameters<WindowManager['applySnapshot']>[0];
 let applyCoreSnapshot = (snapshot: Snapshot): void => wm.applySnapshot(snapshot);
@@ -336,6 +435,24 @@ handle(IPC.installClaudePlugin, (e) => {
   if (!wm.isSettingsSender(e.sender)) throw new Error('拒绝');
   return installClaudeQuotaPlugin();
 });
+handle(IPC.getUpdateState, (e) => {
+  if (!wm.isSettingsSender(e.sender)) throw new Error('拒绝');
+  const state = updater.getState();
+  updater.acknowledgeOpenedForFailure();
+  return state;
+});
+handle(IPC.startUpdate, (e) => {
+  if (!wm.isSettingsSender(e.sender) || !updateDriver.supported) throw new Error('拒绝');
+  return updater.start();
+});
+handle(IPC.cancelUpdate, (e) => {
+  if (!wm.isSettingsSender(e.sender) || !updateDriver.supported) throw new Error('拒绝');
+  return updater.cancel();
+});
+handle(IPC.openReleasePage, (e) => {
+  if (!wm.isSettingsSender(e.sender)) throw new Error('拒绝');
+  return openReleasePage().then((ok) => ({ ok }));
+});
 on(IPC.previewSettings, (_e, patch) => wm.previewSettings(cleanPatch(patch)));
 on(IPC.reportContentSize, (e, size) => {
   const s = size as { width: unknown; height: unknown; key?: unknown };
@@ -378,7 +495,7 @@ app.on('activate', () => {
   if (readyForActivate) wm.openSettings();
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   log(`启动 TokenDock ${app.getVersion()}`);
   if (process.platform === 'darwin') app.dock?.hide();
   // 界面进程一律不许联网（C-002）：只放行本地页面和开发时的本机服务
@@ -386,6 +503,9 @@ app.whenReady().then(() => {
     callback({ cancel: !isRendererRequestAllowed(details.url, devRendererUrl) });
   });
   wm.create();
+  const openForFailure = await updater.onStartup(process.env);
+  if (quitting) return;
+  if (openForFailure) wm.openSettings();
   watchPower();
   startCore();
   tray = new Tray(trayIcon());
@@ -401,6 +521,7 @@ app.on('window-all-closed', () => {});
 
 app.on('before-quit', () => {
   quitting = true;
+  updater.dispose();
   wm.dispose();
   toCore({ type: 'shutdown' });
   const c = core;
