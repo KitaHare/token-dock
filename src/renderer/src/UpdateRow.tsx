@@ -7,7 +7,8 @@ import type { UpdateState } from '@shared/contracts';
 import { api } from './state';
 
 const PAGE_FAILED = '没能打开浏览器。请自己打开 github.com/weit0529/token-dock/releases 下载。';
-const IDLE_HINT = '点「检查更新」才会联网查 GitHub 上的正式版，有新版就自动下载并重启。';
+const CANCEL_GUARD_MS = 600;
+const IDLE_HINT ='点「检查更新」才会联网查 GitHub 上的正式版，有新版就自动下载并重启。';
 
 const mb = (bytes: number) => (bytes / 1048576).toFixed(1);
 const pct = (done: number, total: number) => (total > 0 ? Math.min(100, Math.floor((done / total) * 100)) : 0);
@@ -65,6 +66,7 @@ export function UpdateRow({ onLive }: { onLive: (text: string) => void }) {
   const rowRef = useRef<HTMLElement | null>(null);
   const lastPhase = useRef<string>('');
   const lastMilestone = useRef(0);
+  const startedAt = useRef(0);
 
   useEffect(() => {
     let alive = true;
@@ -118,10 +120,20 @@ export function UpdateRow({ onLive }: { onLive: (text: string) => void }) {
   const busy = s.phase === 'checking' || s.phase === 'downloading' || s.phase === 'verifying' || s.phase === 'extracting';
   const errorLayout = s.phase === 'error' || (s.phase === 'cancelled' && s.cancelledAfterDownload);
 
+  // 「检查更新」和「取消」在同一个位置：点完检查更新 0.6 秒内的点击不算取消，双击不会把刚开始的检查取消掉
+  const cancel = () => {
+    if (Date.now() - startedAt.current < CANCEL_GUARD_MS) return;
+    setCancelling(true);
+    void api.cancelUpdate().then(setS, () => setCancelling(false));
+  };
+  const start = () => {
+    startedAt.current = Date.now();
+    void api.startUpdate().then(setS, () => undefined);
+  };
   let right: { label: string; disabled?: boolean; onClick?: () => void } | null = null;
-  if (busy) right = cancelling ? { label: '正在取消…', disabled: true } : { label: '取消', onClick: () => { setCancelling(true); void api.cancelUpdate().then(setS, () => setCancelling(false)); } };
+  if (busy) right = cancelling ? { label: '正在取消…', disabled: true } : { label: '取消', onClick: cancel };
   else if (s.phase === 'applying') right = { label: '正在重启…', disabled: true };
-  else if (!errorLayout) right = { label: '检查更新', onClick: () => void api.startUpdate().then(setS, () => undefined) };
+  else if (!errorLayout) right = { label: '检查更新', onClick: start };
 
   const retry = errorLayout && (s.phase === 'cancelled' || s.canRetry);
   const openPage = () => void api.openReleasePage().then((r) => setPageFailed(!r.ok), () => setPageFailed(true));
@@ -131,8 +143,9 @@ export function UpdateRow({ onLive }: { onLive: (text: string) => void }) {
     const v = pct(s.progress.receivedBytes, s.progress.totalBytes);
     bar = { value: v, text: `${v}%，已下载 ${mb(s.progress.receivedBytes)} MB，共 ${mb(s.progress.totalBytes)} MB` };
   } else if (s.phase === 'verifying') bar = { value: 100, text: '下载完成，正在核对' };
-  else if (s.phase === 'extracting' && s.progress) {
-    const v = pct(s.progress.receivedBytes, s.progress.totalBytes);
+  else if (s.phase === 'extracting') {
+    // 刚进解压还没有进度时按 0% 显示，进度条不消失再出现
+    const v = s.progress ? pct(s.progress.receivedBytes, s.progress.totalBytes) : 0;
     bar = { value: v, text: `解压 ${v}%` };
   }
 
