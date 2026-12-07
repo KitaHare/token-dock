@@ -1,7 +1,7 @@
 {
   "name": "token-dock",
   "productName": "TokenDock",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "license": "MIT",
   "description": "屏幕边上的透明玻璃小条：各家 AI 的 5 小时和周额度、token 用量。只在本机使用。",
