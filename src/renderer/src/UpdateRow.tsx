@@ -140,6 +140,8 @@ export function UpdateRow({ onLive }: { onLive: (text: string) => void }) {
   else if (!errorLayout) right = { label: '检查更新', onClick: start };
 
   const retry = errorLayout && (s.phase === 'cancelled' || s.canRetry);
+  // 检查阶段取消：右边仍是「检查更新」，下面照样给「打开下载页面」（R-037，审查第 1 轮第 8 条）
+  const more = errorLayout || (s.phase === 'cancelled' && s.showDownloadPage);
   const openPage = () => void api.openReleasePage().then((r) => setPageFailed(!r.ok), () => setPageFailed(true));
 
   let bar: { value: number; text: string } | null = null;
@@ -166,7 +168,7 @@ export function UpdateRow({ onLive }: { onLive: (text: string) => void }) {
           <i style={{ width: `${bar.value}%` }} />
         </div>
       )}
-      {errorLayout && (
+      {more && (
         <div className="more">
           {retry && <button className="btn small" onClick={() => void api.startUpdate().then(setS, () => undefined)}>重试</button>}
           <button className="btn small" aria-label="打开下载页面（用浏览器打开）" onClick={openPage}>打开下载页面</button>
