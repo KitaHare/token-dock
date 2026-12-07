@@ -21,7 +21,7 @@ interface Win32UpdateOptions {
   acceptTimeoutMs?: number;
 }
 
-const APP_FILES = /^(?:.*\.(?:dll|pak|bin|dat)|LICENSE.*|TokenDock.*|version|vk_swiftshader_icd\.json|debug\.log|desktop\.ini|Thumbs\.db)$/i;
+const APP_FILES = /^(?:.*\.(?:dll|pak|bin|dat)|LICENSE.*|TokenDock.*|version|vk_swiftshader_icd\.json|debug\.log|desktop\.ini|Thumbs\.db|\.tokendock-keep)$/i;
 const APP_DIRS = /^(?:locales|resources)$/i;
 const MAX_ASAR_JSON_BYTES = 16 * 1024 * 1024;
 const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
@@ -271,12 +271,11 @@ export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): Platform
 
         const deadline = performance.now() + (opts.acceptTimeoutMs ?? 15_000);
         while (performance.now() < deadline) {
-          const accepted = await files.readFile(cfg.acceptedFile, 'utf8').catch((error: unknown) => {
-            if (!missing(error)) throw error;
-          });
+          // 读不到（还没写、正被写入或杀毒扫描短暂占用）都当作还没确认，到点为止
+          const accepted = await files.readFile(cfg.acceptedFile, 'utf8').catch(() => undefined);
+          if (accepted === cfg.readyToken) return;
           const remaining = deadline - performance.now();
           if (remaining <= 0) break;
-          if (accepted === cfg.readyToken) return;
           await delay(Math.min(100, remaining));
         }
         throw new Error('替换脚本确认接手超时');

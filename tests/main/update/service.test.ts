@@ -199,7 +199,7 @@ it.each([release.zip.size, miB])('验证、解压并交接替换脚本，zip %d 
   expect(states.find(({ phase }) => phase === 'verifying')?.progress).toEqual({ receivedBytes: size, totalBytes: size });
   expect(deps.log.mock.calls).toHaveLength(5);
   const preflight = { appDir: deps.appDir, dataDir: deps.dataDir, isPackaged: true, needBytes: Math.max(4 * size, 650 * miB) };
-  expect(driver.preflight.mock.calls).toEqual([[preflight], [preflight]]);
+  expect(driver.preflight.mock.calls).toEqual([[preflight], [{ ...preflight, needBytes: 0 }]]);
 
   const cfg = driver.launchApplyHelper.mock.calls[0]![0];
   const suffix = basename(cfg.workDir).replace(/^\.tokendock-update-work-/, '');

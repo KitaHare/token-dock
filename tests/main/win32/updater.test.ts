@@ -101,6 +101,13 @@ it('混入 notes.txt 时拒绝整个文件夹，原文件仍在', async () => {
   expect(await readFile(notes, 'utf8')).toBe('synthetic notes');
 });
 
+it('照说明把回滚失败的备份改回原名后（里面有 .tokendock-keep），预检照常通过', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-driver-'));
+  const { appDir, options, context } = await setup(dir.path);
+  await writeFile(join(appDir, '.tokendock-keep'), '');
+  await expect(createWin32UpdateDriver(options).preflight(context)).resolves.toBeNull();
+});
+
 it.each([
   ['与程序目录相同', (appDir: string) => appDir, true],
   ['在 resources 下多层嵌套', (appDir: string) => join(appDir, 'resources', 'portable-data'), true],

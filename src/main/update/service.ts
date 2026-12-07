@@ -333,7 +333,8 @@ export class UpdateService {
     if (extraction) return { phase: 'error', errorCode: extraction };
 
     // 复查下载解压期间的目录变化，接受从这里到替换脚本改名之间仍有几秒窗口。
-    const finalFailure = await driver.preflight(preflight);
+    // 换文件夹是同盘改名，不再要空间；下载和解压的文件还占着盘，再按 needBytes 算会误报 disk-full
+    const finalFailure = await driver.preflight({ ...preflight, needBytes: 0 });
     signal.throwIfAborted();
     if (finalFailure) return { phase: 'error', errorCode: finalFailure.code, details: finalFailure };
 
