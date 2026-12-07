@@ -304,7 +304,7 @@ export type UpdatePhase = 'idle' | 'checking' | 'up-to-date' | 'downloading' | '
 export type UpdateErrorCode =
   | 'unsupported' | 'dev-mode' | 'network' | 'stalled' | 'rate-limited' | 'http-error' | 'bad-release' | 'no-asset'
   | 'redirect-blocked' | 'checksum-mismatch' | 'not-writable' | 'unsafe-dir' | 'disk-full' | 'extract-failed' | 'bad-package'
-  | 'antivirus-blocked' | 'swap-failed' | 'launch-failed';
+  | 'antivirus-blocked' | 'swap-failed' | 'launch-failed' | 'rollback-failed';
 export interface UpdateState {
   /** 这个平台支不支持：Windows 为 true（开发模式也是 true，只在预检时报 dev-mode）；macOS 这一轮为 false，界面整行不显示。 */
   supported: boolean;

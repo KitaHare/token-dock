@@ -1,7 +1,7 @@
 // Electron 主进程入口：只允许开一个；建窗口、托盘、数据核心进程；转发界面和数据核心之间的消息。
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Menu, Tray, app, ipcMain, powerMonitor, session, utilityProcess, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type UtilityProcess } from 'electron';
 import { HOVER_IDS, IPC, type AnchorRect, type HoverId, type ModelPriceRow, type ResizeEdge, type Settings, type TrendsQuery, type ViewName } from '../shared/contracts';
@@ -55,7 +55,9 @@ function zedThreadsFile(): string {
   return join(dataDir, 'threads', 'threads.db');
 }
 // 核对脚本（scripts/verify-glass.mjs）用单独的数据目录，不碰用户自己的设置
-const dataDir = process.env['TOKENDOCK_DATA_DIR'] || join(home, '.token-dock');
+const dataDirOverride = process.env['TOKENDOCK_DATA_DIR'];
+const dataDir = dataDirOverride ? resolve(dataDirOverride) : join(home, '.token-dock');
+if (dataDirOverride) process.env['TOKENDOCK_DATA_DIR'] = dataDir;
 initLog(join(dataDir, 'app.log'));
 const claudeHome = process.env['CLAUDE_CONFIG_DIR'] || join(home, '.claude');
 const codexHome = process.env['CODEX_HOME'] || join(home, '.codex');

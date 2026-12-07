@@ -14,7 +14,7 @@ export type ZipErrorCode =
   | 'unsafe-path'
   /** 符号链接、加密条目、不支持的压缩方式（只支持 Store 和 Deflate） */
   | 'unsupported-entry'
-  /** 超过单个文件或总大小上限 */
+  /** 超过中央目录大小、条目数或解压大小上限 */
   | 'too-large'
   /** 被取消 */
   | 'aborted'
@@ -53,6 +53,9 @@ const UTF8_FLAG = 1 << 11;
 const DATA_DESCRIPTOR_FLAG = 1 << 3;
 const DEFAULT_ENTRY_LIMIT = 1024 ** 3;
 const DEFAULT_TOTAL_LIMIT = 2 * DEFAULT_ENTRY_LIMIT;
+// Windows 发布包约 80 个文件，限制中央目录和条目数，避免解析时占满主进程内存。
+const MAX_CENTRAL_DIRECTORY_BYTES = 8 * 1024 ** 2;
+const MAX_ENTRY_COUNT = 20_000;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const CP437_HIGH = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐'
   + '└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0';
@@ -144,6 +147,9 @@ async function readDirectory(archive: FileHandle, fileSize: number): Promise<Dir
     };
   }
 
+  if (directory.size > MAX_CENTRAL_DIRECTORY_BYTES || directory.entries > MAX_ENTRY_COUNT) {
+    throw new ZipError('too-large', 'ZIP 中央目录大小或条目数超过上限');
+  }
   if (directory.size > boundary - directory.offset || directory.entries > directory.size / CENTRAL_HEADER_BYTES) throw corrupt();
   return directory;
 }

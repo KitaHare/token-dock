@@ -11,14 +11,14 @@ function assetUrl(releaseTag: string, name: string): string {
   return `${ASSET_DOWNLOAD_PREFIX}${encodeURIComponent(releaseTag)}/${encodeURIComponent(name)}`;
 }
 
-function releaseJson() {
+function releaseJson(releaseTag = tag) {
   return {
-    tag_name: tag,
+    tag_name: releaseTag,
     draft: false,
     prerelease: false,
     assets: [
-      { name: WINDOWS_ASSET, browser_download_url: assetUrl(tag, WINDOWS_ASSET), size: 867 },
-      { name: sha256Name, browser_download_url: assetUrl(tag, sha256Name), size: 89 },
+      { name: WINDOWS_ASSET, browser_download_url: assetUrl(releaseTag, WINDOWS_ASSET), size: 867 },
+      { name: sha256Name, browser_download_url: assetUrl(releaseTag, sha256Name), size: 89 },
     ],
   };
 }
@@ -41,17 +41,25 @@ describe('版本号', () => {
 });
 
 describe('最新正式版', () => {
-  it('返回标签、去掉 v 的版本和两个附件', () => {
-    const json = releaseJson();
+  it.each([tag, 'v0.5.0'])('返回标签 %s、去掉 v 的版本和两个附件', (releaseTag) => {
+    const json = releaseJson(releaseTag);
     expect(parseLatestRelease({ ...json, assets: [null, {}, ...json.assets] }, WINDOWS_ASSET)).toEqual({
       kind: 'release',
       release: {
-        tag,
-        version: '0.4.0',
-        zip: { name: WINDOWS_ASSET, url: assetUrl(tag, WINDOWS_ASSET), size: 867 },
-        sha256: { name: sha256Name, url: assetUrl(tag, sha256Name), size: 89 },
+        tag: releaseTag,
+        version: releaseTag.slice(1),
+        zip: { name: WINDOWS_ASSET, url: assetUrl(releaseTag, WINDOWS_ASSET), size: 867 },
+        sha256: { name: sha256Name, url: assetUrl(releaseTag, sha256Name), size: 89 },
       },
     });
+  });
+
+  it.each([
+    ['0.5.0', '0.5.0'],
+    ['v0.5', null],
+    ['v0.5.0-beta', null],
+  ] as const)('拒绝标签 %s，保留能解析的版本', (releaseTag, version) => {
+    expect(parseLatestRelease(releaseJson(releaseTag), WINDOWS_ASSET)).toEqual({ kind: 'error', code: 'bad-release', version });
   });
 
   it.each(['draft', 'prerelease'] as const)('把 %s 当作没有正式版', (flag) => {
