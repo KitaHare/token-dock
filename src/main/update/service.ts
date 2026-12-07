@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { compareVersions, parseLatestRelease, parseSha256File, parseVersion, type AssetInfo } from '../../core/update/release';
+import { MAC_ARM64_ASSET, compareVersions, parseLatestRelease, parseSha256File, parseVersion, type AssetInfo } from '../../core/update/release';
 import { ZipError } from '../../core/update/zip-extract';
 import type { UpdateErrorCode, UpdatePhase, UpdateState } from '../../shared/contracts';
 import { TransportError, type TransportErrorCode } from '../net/update-transport';
@@ -54,6 +54,7 @@ const MIB = 1024 * 1024;
 function errorMessage(
   code: UpdateErrorCode, current: string, target: string | null,
   details: PreflightFailure | undefined, resetAt: number | null | undefined, now: number,
+  assetName: string,
 ): string | null {
   switch (code) {
     case 'network':
@@ -66,8 +67,10 @@ function errorMessage(
     }
     case 'bad-release':
       return 'GitHub 上的版本信息不完整，没法自动更新。过一会儿点「重试」，或点「打开下载页面」手动更新。';
-    case 'no-asset':
-      return `GitHub 上有新版本 ${target}，但还没有 Windows 安装包（可能还在上传）。过一会儿点「重试」，或点「打开下载页面」手动更新。`;
+    case 'no-asset': {
+      const platform = assetName === MAC_ARM64_ASSET ? 'macOS' : 'Windows';
+      return `GitHub 上有新版本 ${target}，但还没有 ${platform} 安装包（可能还在上传）。过一会儿点「重试」，或点「打开下载页面」手动更新。`;
+    }
     case 'redirect-blocked':
       return '下载地址跳到了 GitHub 以外的网站，已停止下载。请点「打开下载页面」手动更新。';
     case 'stalled':
@@ -394,7 +397,7 @@ export class UpdateService {
   private fail(code: UpdateErrorCode, details?: PreflightFailure, resetAt?: number | null, current = this.state.currentVersion): void {
     this.transition('error', {
       errorCode: code,
-      message: errorMessage(code, current, this.state.targetVersion, details, resetAt, this.now()),
+      message: errorMessage(code, current, this.state.targetVersion, details, resetAt, this.now(), this.deps.driver.assetName),
       canRetry: !NO_RETRY.has(code),
       showDownloadPage: true,
     });

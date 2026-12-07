@@ -1,7 +1,7 @@
 // 设置「常规」页最下面的「检查更新」一行（第 13 轮 13-self-update，R-035 至 R-038）。
 // 只有点「检查更新」才会联网，流程全在主进程里跑（关掉设置也会继续）；这里只按 UpdateState 显示。
 // 文案和布局照定稿 design/13-self-update/draft-2：平时右边一个按钮；出错、下载后取消时右边不放按钮，
-// 「重试」「打开下载页面」并排放在说明下面。macOS 这一轮整行不显示（supported 为 false）。
+// 「重试」「打开下载页面」并排放在说明下面。当前平台不支持自动更新时（supported 为 false）整行不显示。
 import { useEffect, useRef, useState } from 'react';
 import type { UpdateState } from '@shared/contracts';
 import { api } from './state';

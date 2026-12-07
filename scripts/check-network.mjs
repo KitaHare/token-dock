@@ -13,9 +13,9 @@ const forbidden = [
   ['EventSource'],
 ];
 const networkModule = /^(['"`])(?:node:)?(?:https?|net)\1$/;
-// 允许启动其他程序的文件：Codex 重置卡、Claude 额度插件（C-011）、macOS 核对 Antigravity 端口、Windows 替换脚本（C-014）。
+// 允许启动其他程序的文件：Codex 重置卡、Claude 额度插件（C-011）、macOS 核对 Antigravity 端口、Windows / macOS 替换脚本（C-014）。
 const processModule = /^(['"`])(?:node:)?child_process\1$/;
-const PROCESS_ENTRIES = new Set(['main/core-host/codex-appserver.ts', 'main/claude-plugin.ts', 'main/darwin/processes.ts', 'main/win32/updater.ts']);
+const PROCESS_ENTRIES = new Set(['main/core-host/codex-appserver.ts', 'main/claude-plugin.ts', 'main/darwin/processes.ts', 'main/win32/updater.ts', 'main/darwin/updater.ts']);
 const RELEASE_PAGE_ENTRY = 'main/update/open-release-page.ts';
 const RELEASE_PAGE_CALL = "shell.openExternal('https://github.com/weit0529/token-dock/releases/latest')";
 

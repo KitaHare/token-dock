@@ -4,9 +4,8 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, win32 } from 'node:path';
 import { createPackage } from '@electron/asar';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { MAC_ARM64_ASSET, WINDOWS_ASSET } from '../../../src/core/update/release';
+import { WINDOWS_ASSET } from '../../../src/core/update/release';
 import { extractZip, ZipError } from '../../../src/core/update/zip-extract';
-import { createDarwinUpdateDriver } from '../../../src/main/darwin/updater';
 import type { ApplyConfig } from '../../../src/main/update/driver';
 import { APPLY_PS1 } from '../../../src/main/win32/apply-script';
 import { createWin32UpdateDriver } from '../../../src/main/win32/updater';
@@ -566,11 +565,4 @@ it('只清理过期的成功备份及其他过期残留', async () => {
   expect((await stat(fresh)).isDirectory()).toBe(true);
   expect(await readdir(tempDir)).toEqual([basename(recentHelper)]);
   expect(await readdir(dataDir)).toEqual([basename(recentReady)]);
-});
-
-it('macOS 驱动是明确不支持的占位', async () => {
-  const driver = createDarwinUpdateDriver();
-  expect(driver).toMatchObject({ supported: false, assetName: MAC_ARM64_ASSET });
-  await expect(driver.preflight({ appDir: 'synthetic', dataDir: 'synthetic-data', needBytes: 1, isPackaged: true }))
-    .rejects.toThrow('macOS 还不支持');
 });
