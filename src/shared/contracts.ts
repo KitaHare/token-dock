@@ -1,5 +1,5 @@
 // 界面（渲染进程）和主进程之间的数据结构。由主控 Claude 定死（第 01 轮 PLAN.md 2.3；第 02 轮 plan/02-frosted-glass/PLAN.md 2.3）。
-// 第二期的字段先留着，值一律 null / 空数组。
+// 第二期的字段第 04 轮起都已接上数据；某一家没有的，值为 null / 空数组。
 
 export type ProviderId = 'claude' | 'codex' | 'gemini' | 'deepseek';
 export type DockOrientation = 'right' | 'top';
@@ -74,12 +74,12 @@ export interface ProviderCard {
    */
   notice: { title: string; text: string; badge: string } | null;
   updatedAt: string | null;
-  /** 第一期 Gemini、DeepSeek 为 null（Gemini token 第二期接入）。 */
+  /** DeepSeek 一律为 null（本机没有它的用量日志）；Gemini 从 Antigravity 导入（R-020），Q-001 退路时为 null。 */
   // unpricedModels：有用量但没单价、没算进 costUsd 的模型（审查第 2 轮第 5 条，界面写「不含 N 个没单价的模型」）
   today: { tokens: number | null; costUsd: number | null; unpricedModels: string[] };
   month: { tokens: number | null; costUsd: number | null; unpricedModels: string[] };
   activeSessions: number;
-  /** 运行中的会话，最近活动的在前，最多 5 个（R-012）；只有 claude、codex 有。 */
+  /** 运行中的会话，最近活动的在前，最多 5 个（R-012）；claude、codex 有，gemini 第 06 轮起有（R-022，开关关掉或 Q-001 退路时没有），deepseek 没有。 */
   sessions: ActiveSession[];
   /** 重置卡（R-021）。三家都有这个字段，第 05 轮只有 codex 会有值；null 时不显示。 */
   resets: ResetCredits | null;

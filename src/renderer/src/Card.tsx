@@ -1,4 +1,4 @@
-// 悬停卡（R-003）：单独的不抢焦点的窗口，显示某一家的详情。
+// 悬停卡（R-004）：单独的不抢焦点的窗口，显示某一家的详情。
 // 第二期：今日 / 本月下面加费用（比 token 小、灰色，DESIGN.md 第 2 节）、reset（R-021）、运行中的会话（R-012）。
 import { useLayoutEffect } from 'react';
 import { CircleAlert, X } from 'lucide-react';
