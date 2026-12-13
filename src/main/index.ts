@@ -383,17 +383,12 @@ if (process.env['TOKENDOCK_TEST_HOOK'] === '1') {
 const isHoverId = (v: unknown): v is HoverId => typeof v === 'string' && (HOVER_IDS as readonly string[]).includes(v);
 const oneOf = <T extends string>(v: unknown, list: readonly T[]): v is T => typeof v === 'string' && (list as readonly string[]).includes(v);
 const EDGES: readonly ResizeEdge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
-/** 趋势查询：分组、图表、范围只认列出来的值；include 最多 50 项、每项不超过 80 个字。 */
+/** 趋势查询只接收分组、图表类型和时间范围的枚举值。 */
 function cleanTrends(v: unknown): TrendsQuery | null {
   const q = v as Record<string, unknown> | null;
   if (!q || typeof q !== 'object') return null;
-  if (!oneOf(q.groupBy, ['tool', 'model'] as const) || !oneOf(q.chart, ['bars', 'kline'] as const) || !oneOf(q.range, ['7d', '30d', '90d', '1y', 'all'] as const)) return null;
-  let include: string[] | null = null;
-  if (Array.isArray(q.include)) {
-    if (q.include.length > 50 || !q.include.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 80)) return null;
-    include = q.include.length ? (q.include as string[]) : null;
-  } else if (q.include !== null && q.include !== undefined) return null;
-  return { groupBy: q.groupBy, chart: q.chart, range: q.range, include };
+  if (!oneOf(q.groupBy, ['tool', 'model'] as const) || !oneOf(q.chart, ['bars', 'line'] as const) || !oneOf(q.range, ['7d', '30d', '90d', '1y', 'all'] as const)) return null;
+  return { groupBy: q.groupBy, chart: q.chart, range: q.range };
 }
 /** 手填单价：美元 / 百万 token；输入、输出必填，其余可空；都要是 0 到 10000（不含）之间的数。 */
 function cleanPer1M(v: unknown): ModelPriceRow['per1M'] | undefined {

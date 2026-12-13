@@ -179,10 +179,10 @@ describe('数据核心的查询和价格（第二期）', () => {
   it('仪表盘查询转给统计；价格页带上用过的模型', async () => {
     const { host, analytics, pricing } = makeHost();
     await host.query({ kind: 'overview' });
-    await host.query({ kind: 'trends', query: { groupBy: 'tool', chart: 'bars', range: '30d', include: null } });
+    await host.query({ kind: 'trends', query: { groupBy: 'tool', chart: 'bars', range: '30d' } });
     await host.query({ kind: 'pricing' });
     expect(analytics.overview).toHaveBeenCalledOnce();
-    expect(analytics.trends).toHaveBeenCalledWith({ groupBy: 'tool', chart: 'bars', range: '30d', include: null });
+    expect(analytics.trends).toHaveBeenCalledWith({ groupBy: 'tool', chart: 'bars', range: '30d' });
     expect(pricing.state).toHaveBeenCalledWith([{ tool: 'codex', model: 'codex-auto-review', tokens: 5 }]);
   });
 

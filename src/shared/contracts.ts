@@ -167,7 +167,7 @@ export interface InitialState {
  */
 export type UsageToolId = 'claude' | 'codex' | 'gemini' | 'deepseek' | 'other';
 export type TrendGroupBy = 'tool' | 'model';
-export type TrendChartType = 'bars' | 'kline';
+export type TrendChartType = 'bars' | 'line';
 export type TrendRange = '7d' | '30d' | '90d' | '1y' | 'all';
 
 /** 合计费用：只加有单价的；范围里有用量但全部没单价时 usd 为 null；没有用量时为 0。 */
@@ -216,33 +216,25 @@ export interface TrendsQuery {
   groupBy: TrendGroupBy;
   chart: TrendChartType;
   range: TrendRange;
-  /** 图例里选中的组（工具 id 或模型名）；null = 全部。 */
-  include: string[] | null;
 }
 
-/** 柱状图的一根：start 是这一天，或这一周的周一。只含选中的组。 */
-export interface TrendBar { start: string; totalTokens: number; costUsd: number | null; bySeries: Record<string, number> }
-
-/** K 线的一根（波动 K 线，第 01 轮 PLAN.md 2.8）。activeSlots = 有用量的小时数（按天）或天数（按周）；0 时其余都是 0。 */
-export interface TrendCandle {
+/** 柱状和折线共用的用量桶：start 是本地日期或该周的周一。 */
+export interface TrendBar {
   start: string;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
   totalTokens: number;
   costUsd: number | null;
-  activeSlots: number;
+  bySeries: Record<string, number>;
+  /** 仅记录桶内有用量的组。该组用量全部没有单价时，费用为 null。 */
+  costBySeries: Record<string, number | null>;
 }
 
 export interface TrendsData {
   query: TrendsQuery;
-  /** 柱状：7/30/90 天按天，1 年、全部按周；K 线：7/30 天按天（由小时算），其余按周（由天算）。 */
+  /** 7/30/90 天按天，1 年、全部按周。 */
   granularity: 'day' | 'week';
-  /** 图例：整个范围里每一组的合计（不受 include 影响），按 token 从多到少。 */
+  /** 图例：整个范围里每一组的合计，按 token 从多到少。 */
   series: BreakdownItem[];
-  bars: TrendBar[] | null;
-  kline: TrendCandle[] | null;
+  bars: TrendBar[];
   gemini: { included: boolean; reason: string | null };
 }
 

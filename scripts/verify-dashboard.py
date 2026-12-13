@@ -15,7 +15,7 @@
 - 总 token = 未缓存输入 + 缓存写 + 缓存读 + 输出（推理已含在输出里，不另加）。
 - 单价：手填（没有长上下文阶梯）→ 原名 → 按工具加 anthropic/、openai/、gemini/ → 依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试；配不上就没单价。
   缺的单价：缓存读 → 输入；缓存写 → 输入；1 小时缓存写 → 缓存写。输入侧超过 *_above_<N>k_tokens 门槛的那次请求整次用阶梯价。
-- 天 = 本机时区的日历日；周一开头；K 线一根 = 一天（槽 = 小时）或一周（槽 = 天），开收 = 第一个、最后一个有用量的槽，高低 = 有用量的槽里最多、最少。
+- 柱状和折线共用分桶：7 / 30 / 90 天按本机时区的日历日，1 年和全部按周，周一开头。
 - 导出时日志还在写：每项都在「概览生成前 3 分钟」和「导出时刻」两个截止点各算一次，TokenDock 的数要落在两者之间；已经过完的日子两者相等，必须一模一样。
 用法：python -I scripts/verify-dashboard.py [--data 导出文件] [--data-dir TokenDock 数据目录] [--prices LiteLLM 原始 JSON] [--out 结果文件]；--self-test 只跑自测
 - 单价读 TokenDock 这次实际用的那份价格表（数据目录里的价格缓存，或内置表）和库里的手填单价；给了 --prices 时另外核对缓存里用到的条目和原始表一致。
@@ -540,36 +540,35 @@ def overview(events, costs, today):
     }
 
 
-def trend(events, costs, group_by, chart, rng, today, first_day):
-    weekly = rng in ('1y', 'all') or (chart == 'kline' and rng == '90d')
+def trend(events, costs, group_by, rng, today, first_day):
+    weekly = rng in ('1y', 'all')
     # 范围 = 最近 7 / 30 / 90 / 365 个本地日（含今天）或从第一条记录那天起；按周分桶时第一周只算落在范围里的天（派活单 06 第 5 条）
     if rng == 'all':
         start = first_day
     else:
         start = today - dt.timedelta(days={'7d': 7, '30d': 30, '90d': 90, '1y': 365}[rng] - 1)
     bucket_of = (lambda d: monday(d)) if weekly else (lambda d: d)
-    # 小时槽带上时区偏移：秋季重复的那个小时按实际先后算两个槽（审查第 1 轮第 14 条）
-    slot_of = (lambda t: t.date()) if weekly else (lambda t: (t.date(), t.hour, t.utcoffset()))
-    series_of = (tool_id) if group_by == 'tool' else (lambda e: e.model)
-    sel = [(e, c) for e, c in zip(events, costs) if start <= local(e.ts).date() <= today]
-    evs, cs = [e for e, _ in sel], [c for _, c in sel]
-    buckets = group(evs, cs, lambda e: bucket_of(local(e.ts).date()))
-    per_series = group(evs, cs, lambda e: (bucket_of(local(e.ts).date()), series_of(e)))
-    slots = group(evs, cs, lambda e: (bucket_of(local(e.ts).date()), slot_of(local(e.ts).astimezone())))
-    slot_first = {}
-    for e in evs:
-        k = (bucket_of(local(e.ts).date()), slot_of(local(e.ts).astimezone()))
-        slot_first[k] = min(slot_first.get(k, e.ts), e.ts)
-    out = {'series': group(evs, cs, series_of), 'buckets': {}}
+    series, buckets, per_series = {}, {}, {}
+    for e, cost in zip(events, costs):
+        day = local(e.ts).date()
+        if not start <= day <= today:
+            continue
+        sid = tool_id(e) if group_by == 'tool' else e.model
+        series.setdefault(sid, Tot()).add(e, cost)
+        b = bucket_of(day)
+        buckets.setdefault(b, Tot()).add(e, cost)
+        per_series.setdefault(b, {}).setdefault(sid, Tot()).add(e, cost)
+
+    out = {'granularity': 'week' if weekly else 'day', 'series': series, 'buckets': {}}
     b = bucket_of(start)
     while b <= today:
         t = buckets.get(b, Tot())
-        row = {'totalTokens': t.tokens, 'costUsd': t.cost,
-               'bySeries': {s: v.tokens for (bb, s), v in per_series.items() if bb == b and v.tokens > 0}}
-        active = [v.tokens for k, v in sorted(slots.items(), key=lambda kv: slot_first[kv[0]]) if k[0] == b and v.tokens > 0]
-        row.update({'open': active[0] if active else 0, 'close': active[-1] if active else 0,
-                    'high': max(active, default=0), 'low': min(active, default=0), 'activeSlots': len(active)})
-        out['buckets'][b.isoformat()] = row
+        used = {sid: total for sid, total in per_series.get(b, {}).items() if total.tokens > 0}
+        out['buckets'][b.isoformat()] = {
+            'totalTokens': t.tokens, 'costUsd': t.cost,
+            'bySeries': {sid: total.tokens for sid, total in used.items()},
+            'costBySeries': {sid: total.cost for sid, total in used.items()},
+        }
         b += dt.timedelta(weeks=1) if weekly else dt.timedelta(days=1)
     return out
 
@@ -592,6 +591,13 @@ def within(app, lo, hi):
     a, b = min(vals), max(vals)
     tol = 1e-9 * max(1.0, abs(b)) if any(isinstance(v, float) for v in (app, a, b)) else 0
     return a - tol <= app <= b + tol
+
+
+def series_cost_within(app, lo, hi):
+    # 首笔有单价用量出现前，费用显示为 None，数值累计从 0 开始。
+    if app is None:
+        return lo is None
+    return hi is not None and within(app, 0 if lo is None else lo, hi)
 
 
 def compare_tots(label, app_items, lo, hi):
@@ -700,26 +706,37 @@ def main():
     t_today = local(hi_cut).date()
     for key, t_app in data['trends'].items():
         q = t_app['query']
-        TL = trend(lo_ev, lo_cs, q['groupBy'], q['chart'], q['range'], t_today, first_day)
-        TH = trend(events, costs, q['groupBy'], q['chart'], q['range'], t_today, first_day)
+        TL = trend(lo_ev, lo_cs, q['groupBy'], q['range'], t_today, first_day)
+        TH = trend(events, costs, q['groupBy'], q['range'], t_today, first_day)
         compare_tots(f'趋势 {key} · 图例（每组 token、费用）', t_app['series'], TL['series'], TH['series'])
-        rows = t_app['bars'] if q['chart'] == 'bars' else t_app['kline']
-        fields = ['totalTokens', 'costUsd'] + (['open', 'high', 'low', 'close', 'activeSlots'] if q['chart'] == 'kline' else [])
+        rows = t_app['bars']
+        fields = ('totalTokens', 'costUsd')
         bad = []
-        if [r['start'] for r in rows] != list(TH['buckets']):
-            bad.append({'TokenDock 的分桶': [rows[0]['start'], rows[-1]['start'], len(rows)], '核对': [next(iter(TH['buckets'])), list(TH['buckets'])[-1], len(TH['buckets'])]})
+        starts = [r['start'] for r in rows]
+        expected_starts = list(TH['buckets'])
+        if starts != expected_starts:
+            bad.append({'TokenDock 的分桶': starts[:1] + starts[-1:] + [len(starts)],
+                        '核对': expected_starts[:1] + expected_starts[-1:] + [len(expected_starts)]})
+        if t_app['granularity'] != TH['granularity']:
+            bad.append({'TokenDock 的粒度': t_app['granularity'], '核对': TH['granularity']})
         for r in rows:
             l, h = TL['buckets'].get(r['start']), TH['buckets'].get(r['start'])
             if h is None:
                 continue
             wrong = [f for f in fields if not within(r[f], l[f], h[f])]
-            if q['chart'] == 'bars':
-                ser = set(r['bySeries']) | set(h['bySeries'])
-                if any(not within(r['bySeries'].get(s, 0), l['bySeries'].get(s, 0), h['bySeries'].get(s, 0)) for s in ser):
-                    wrong.append('bySeries')
+            ser = r['bySeries'].keys() | l['bySeries'].keys() | h['bySeries'].keys()
+            if any(not within(r['bySeries'].get(s, 0), l['bySeries'].get(s, 0), h['bySeries'].get(s, 0)) for s in ser):
+                wrong.append('bySeries')
+            series_costs = r.get('costBySeries')
+            hi_costs, lo_costs = h['costBySeries'], l['costBySeries']
+            if series_costs is None or series_costs.keys() != r['bySeries'].keys() or any(
+                s not in hi_costs or not series_cost_within(cost, lo_costs.get(s), hi_costs[s])
+                for s, cost in series_costs.items()
+            ):
+                wrong.append('costBySeries')
             if wrong:
-                bad.append({'start': r['start'], '字段': wrong, 'TokenDock': {f: r[f] for f in fields}, '核对': {f: h[f] for f in fields}})
-        check(f'趋势 {key} · 每根{"柱子" if q["chart"] == "bars" else " K 线"}（{"、".join(fields)}）', not bad, bad[:4] or {'根数': len(rows)})
+                bad.append({'start': r['start'], '字段': wrong, 'TokenDock': {f: r.get(f) for f in wrong}, '核对': {f: h[f] for f in wrong}})
+        check(f'趋势 {key} · 每桶的用量和费用总计与分组', not bad, bad[:4] or {'桶数': len(rows)})
 
     # 4) 手算三个模型：先按「过没过门槛」分组求和，再乘单价（和上面逐次相乘是两条路）
     hand = []
@@ -862,26 +879,51 @@ def self_test():
     evs = [Ev('claude', 'claude-x', t0, 10, 0, 0, 0, 0), Ev('claude', 'claude-x', t0 + hour, 30, 0, 0, 0, 0), Ev('codex', 'gpt-z', t0 + hour + 60_000, 5, 0, 0, 0, 0),
            Ev('claude', 'claude-x', t0 + 3 * hour, 20, 0, 0, 0, 0), Ev('claude', 'claude-x', t0 + 2 * 24 * hour, 7, 0, 0, 0, 0)]
     cs = [p.cost(x) for x in evs]
-    tr = trend(evs, cs, 'tool', 'kline', '7d', dt.date(2026, 11, 25), dt.date(2026, 11, 23))
-    expect('K 线：开高低收取有用量的小时（10、35、20），低是 10', {k: tr['buckets']['2026-11-23'][k] for k in ('open', 'high', 'low', 'close', 'activeSlots')},
-           {'open': 10, 'high': 35, 'low': 10, 'close': 20, 'activeSlots': 3})
-    expect('K 线：一部分没单价时只加有单价的', round(tr['buckets']['2026-11-23']['costUsd'], 12), round(60 * 4e-6, 12))
+    today, first_day = dt.date(2026, 11, 25), dt.date(2026, 11, 23)
+    tr = trend(evs, cs, 'tool', '90d', today, first_day)
+    expect('90 天按日分桶', (tr['granularity'], len(tr['buckets']), next(iter(tr['buckets']))), ('day', 90, '2026-08-28'))
+    row = tr['buckets']['2026-11-23']
+    expect('同一天按工具汇总', (row['totalTokens'], row['bySeries']), (65, {'claude': 60, 'codex': 5}))
+    expect('一部分没单价时只加有单价的', round(row['costUsd'], 12), round(60 * 4e-6, 12))
+    expect('按工具分组保留未定价费用', row['costBySeries'], {'claude': row['costUsd'], 'codex': None})
+    models = trend(evs, cs, 'model', '7d', today, first_day)
+    expect('图例保留所有模型', sorted(models['series']), ['claude-x', 'gpt-z'])
+    expect('按模型分桶保留所有用量和费用', models['buckets']['2026-11-23'], {
+        'totalTokens': 65, 'costUsd': row['costUsd'], 'bySeries': {'claude-x': 60, 'gpt-z': 5},
+        'costBySeries': {'claude-x': row['costUsd'], 'gpt-z': None},
+    })
+    expect('空桶费用为零且没有分组', models['buckets']['2026-11-24'], {
+        'totalTokens': 0, 'costUsd': 0, 'bySeries': {}, 'costBySeries': {},
+    })
+    expect('系列费用区间允许 null -> 11 -> 24', series_cost_within(11, None, 24), True)
+    expect('系列费用数值必须落在区间内',
+           (series_cost_within(-1, None, 24), series_cost_within(25, None, 24)), (False, False))
+    expect('系列费用在首笔定价前允许 null',
+           (series_cost_within(None, None, 24), series_cost_within(None, 11, 24)), (True, False))
+    expect('系列费用始终未定价时只能为 null',
+           (series_cost_within(None, None, None), series_cost_within(0, None, None)), (True, False))
     # 一年：只算最近 365 个本地日，第一周里范围外的那几天不算
     old = Ev('claude', 'claude-x', int(dt.datetime(2025, 11, 24, 12).timestamp() * 1000), 99, 0, 0, 0, 0)
-    year = trend([old] + evs, [p.cost(old)] + cs, 'tool', 'kline', '1y', dt.date(2026, 11, 26), dt.date(2025, 11, 24))
-    expect('一年：第一周从周一开始，范围外的天不算', (next(iter(year['buckets'])), year['buckets']['2025-11-24']['totalTokens'], len(year['buckets'])), ('2025-11-24', 0, 53))
-    # 秋季重复的 1 点：两个小时各一个槽
-    fall = int(dt.datetime(2026, 11, 1, 5, 15, tzinfo=dt.timezone.utc).timestamp() * 1000)
-    dst = [Ev('claude', 'claude-x', fall, 10, 0, 0, 0, 0), Ev('claude', 'claude-x', fall + hour, 20, 0, 0, 0, 0)]
-    tz_has_dst = local(fall).hour == local(fall + hour).hour
-    k = trend(dst, [p.cost(x) for x in dst], 'tool', 'kline', '30d', dt.date(2026, 11, 1), dt.date(2026, 11, 1))['buckets']['2026-11-01']
-    expect('夏令时结束那天重复的小时分成两个槽（本机没有夏令时就跳过）', (k['activeSlots'], k['open'], k['close']) if tz_has_dst else (2, 10, 20), (2, 10, 20))
+    year = trend([old] + evs, [p.cost(old)] + cs, 'tool', '1y', dt.date(2026, 11, 26), dt.date(2025, 11, 24))
+    expect('一年按周，首周只计范围内的用量',
+           (year['granularity'], next(iter(year['buckets'])), year['buckets']['2025-11-24']['totalTokens'], len(year['buckets'])),
+           ('week', '2025-11-24', 0, 53))
+    history = trend(evs, cs, 'tool', 'all', today, first_day)
+    expect('全部按周，从最早一笔用量所在周开始',
+           (history['granularity'], list(history['buckets']), history['buckets']['2026-11-23']['bySeries']),
+           ('week', ['2026-11-23'], {'claude': 67, 'codex': 5}))
+    midnight = int(dt.datetime(2026, 11, 25).timestamp() * 1000)
+    boundary = [Ev('claude', 'claude-x', midnight - 1, 10, 0, 0, 0, 0),
+                Ev('claude', 'claude-x', midnight, 20, 0, 0, 0, 0)]
+    daily = trend(boundary, [p.cost(x) for x in boundary], 'tool', '30d', today, first_day)['buckets']
+    expect('本地午夜两侧归入各自的日期',
+           (daily['2026-11-24']['bySeries'], daily['2026-11-25']['bySeries']), ({'claude': 10}, {'claude': 20}))
     ov = overview(evs, cs, dt.date(2026, 11, 26))
     expect('概览：没单价的模型名单、连续天数（今天没用量从昨天数起）', (ov['unpriced'], ov['currentStreakDays'], ov['activeDays']), (['gpt-z'], 1, 2))
     if failures:
         print('自测没通过：\n' + '\n'.join(failures))
         sys.exit(1)
-    print('自测通过：protobuf 白名单字段、Antigravity 跳过没带用量的行、配单价的前缀和后缀、手填单价、价格缓存格式、缺单价的补法、长上下文阶梯、K 线开高低收、一年范围、夏令时重复的小时、没单价的合计')
+    print('自测通过：protobuf 白名单字段、Antigravity 跳过没带用量的行、配单价的前缀和后缀、手填单价、价格缓存格式、缺单价的补法、长上下文阶梯、趋势日周分桶、系列费用区间 null -> 11 -> 24、本地午夜、没单价的合计')
 
 
 if __name__ == '__main__':

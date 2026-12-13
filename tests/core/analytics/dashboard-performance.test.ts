@@ -7,7 +7,7 @@ import { billableTokens, event, fakePricing } from './fixtures';
 // GitHub 的公用机器慢（实测概览 357 毫秒），那里只拦数量级的变慢；本机照旧 300 毫秒
 const LIMIT_MS = process.env['GITHUB_ACTIONS'] === 'true' ? 1_000 : 300;
 
-it('30 万条用量的概览、全部柱状和 30 天 K 线各在 300 毫秒内', () => {
+it('30 万条用量的概览、全部柱状和 30 天折线各在限时内', () => {
   const store = UsageStore.open(':memory:');
   try {
     const from = +new Date(2025, 10, 26);
@@ -49,18 +49,19 @@ it('30 万条用量的概览、全部柱状和 30 天 K 线各在 300 毫秒内'
       return [result, ms];
     };
     const [overview, overviewMs] = best(() => getOverview(options));
-    const [trends, barsMs] = best(() => getTrends(options, { chart: 'bars', groupBy: 'model', range: 'all', include: null }));
-    const [recent, klineMs] = best(() => getTrends(options, { chart: 'kline', groupBy: 'tool', range: '30d', include: null }));
+    const [trends, barsMs] = best(() => getTrends(options, { chart: 'bars', groupBy: 'model', range: 'all' }));
+    const [recent, lineMs] = best(() => getTrends(options, { chart: 'line', groupBy: 'tool', range: '30d' }));
 
-    console.info(`30 万条用量：概览 ${overviewMs.toFixed(1)} ms，全部柱状 ${barsMs.toFixed(1)} ms，30 天 K 线 ${klineMs.toFixed(1)} ms`);
+    console.info(`30 万条用量：概览 ${overviewMs.toFixed(1)} ms，全部柱状 ${barsMs.toFixed(1)} ms，30 天折线 ${lineMs.toFixed(1)} ms`);
     expect(overview.messages).toBe(count);
     expect(overview.activeDays).toBe(365);
     expect(overview.byModel).toHaveLength(11);
-    expect(trends.bars?.reduce((total, bar) => total + bar.totalTokens, 0)).toBe(overview.totalTokens);
-    expect(recent.kline).toHaveLength(30);
+    expect(trends.bars.reduce((total, bar) => total + bar.totalTokens, 0)).toBe(overview.totalTokens);
+    expect(recent.granularity).toBe('day');
+    expect(recent.bars).toHaveLength(30);
     expect(overviewMs).toBeLessThan(LIMIT_MS);
     expect(barsMs).toBeLessThan(LIMIT_MS);
-    expect(klineMs).toBeLessThan(LIMIT_MS);
+    expect(lineMs).toBeLessThan(LIMIT_MS);
   } finally {
     store.close();
   }

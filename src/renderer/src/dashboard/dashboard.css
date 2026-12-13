@@ -106,13 +106,15 @@
 /* 趋势 */
 .tbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .tbar .grow { flex: 1; }
-.khint { font-size: var(--fs-s); color: var(--text-2); line-height: 1.6; margin-top: -6px; }
+.chart-hint { font-size: var(--fs-s); color: var(--text-2); line-height: 1.6; margin-top: -6px; }
 .chart { flex: 1; min-height: 200px; position: relative; }
 .chart svg { display: block; }
 .chart .gl { stroke: rgba(255, 255, 255, 0.1); stroke-width: 1; }
 .chart .ax { fill: rgba(255, 255, 255, 0.78); font-size: 12px; font-family: var(--font); font-variant-numeric: tabular-nums; }
 .chart .hit { fill: transparent; }
-.chart .bar-g:hover .hit { fill: rgba(255, 255, 255, 0.06); }
+.chart .bar-hit:hover { fill: rgba(255, 255, 255, 0.06); }
+.chart .hover-guide { stroke: rgba(255, 255, 255, 0.22); stroke-width: 1; }
+.chart .hover-dot { stroke: rgba(255, 255, 255, 0.8); stroke-width: 1; }
 .legend-h, .lrow { display: grid; grid-template-columns: 1fr 80px 72px 64px; gap: 10px; align-items: center; }
 .legend-h { font-size: var(--fs-s); color: var(--text-3); padding: 0 8px; }
 .legend-h span:not(:first-child) { text-align: right; }

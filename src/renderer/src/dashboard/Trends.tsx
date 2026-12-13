@@ -1,13 +1,14 @@
-// 仪表盘 · 趋势（R-008）：按工具 / 按模型 × 柱状 / 波动 K 线 × 7 天 / 30 天 / 90 天 / 1 年 / 全部；图例可以只看某几项。
-// 图直接用 SVG 画（设计稿 draft-8 的样子：整根柱子顶端圆角、K 线实心 / 空心、竖排气泡），不引入图表库。
-import { useEffect, useRef, useState } from 'react';
+// 仪表盘 · 趋势（R-008）：共用用量桶的 SVG 堆叠柱状图和分色折线图。
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import type { TrendRange, TrendsData, TrendsQuery } from '@shared/contracts';
+import type { BreakdownItem, TrendBar, TrendRange, TrendsData, TrendsQuery } from '@shared/contracts';
 import { formatTokens, formatUsd } from '@shared/format';
 import { Seg } from './Seg';
 import { TOOL_COLORS, md, mdShort, modelColors, seriesLabel, weekday, type ShowTip } from './shared';
 
 const RANGE_NAMES: Record<TrendRange, string> = { '7d': '最近 7 天', '30d': '最近 30 天', '90d': '最近 90 天', '1y': '最近 1 年', all: '全部时间' };
+const DEFAULT_MODEL_LINES = 6;
+const DOUBLE_CLICK_MS = 250;
 
 /** 纵轴刻度：取整到 1 / 2 / 2.5 / 5 × 10^n。 */
 function ticks(max: number): number[] {
@@ -40,33 +41,77 @@ function useSize<T extends HTMLElement>(): [React.RefObject<T | null>, { w: numb
   return [ref, size];
 }
 
-function Chart({ data, query, colors, onTip }: { data: TrendsData; query: TrendsQuery; colors: Record<string, string>; onTip: ShowTip }) {
+function tokensFor(bar: TrendBar, id: string): number {
+  return bar.bySeries && Object.hasOwn(bar.bySeries, id) ? bar.bySeries[id] ?? 0 : 0;
+}
+
+function visibleTotals(bar: TrendBar, series: BreakdownItem[]) {
+  let tokens = 0;
+  let cost: number | null = null;
+  for (const { id } of series) {
+    const used = tokensFor(bar, id);
+    if (used === 0) continue;
+    tokens += used;
+    const usd = bar.costBySeries?.[id];
+    if (typeof usd === 'number') cost = (cost ?? 0) + usd;
+  }
+  return { tokens, cost: tokens === 0 ? 0 : cost };
+}
+
+function Chart({ data, query, series, useFullTotals, colors, onTip }: {
+  data: TrendsData;
+  query: TrendsQuery;
+  series: BreakdownItem[];
+  useFullTotals: boolean;
+  colors: Record<string, string>;
+  onTip: ShowTip;
+}) {
   const [ref, size] = useSize<HTMLDivElement>();
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const w = Math.max(300, size.w), h = Math.max(160, size.h);
   const padL = 56, padR = 8, padT = 10, padB = 26;
   const iw = w - padL - padR, ih = h - padT - padB;
   const weekly = data.granularity === 'week';
-  const sel = query.include;
-  const label = (id: string) => seriesLabel(data.series.find((s) => s.id === id) ?? { id, tool: 'claude', tokens: 0, sharePercent: 0, costUsd: null, unpricedModels: [], unknownTokens: 0 }, query.groupBy);
+  const isLine = query.chart === 'line';
   const when = (start: string) => (weekly ? `${md(start)} 那一周` : `${md(start)} ${weekday(start)}`);
   const unit = weekly ? '当周' : '当天';
-  const items = query.chart === 'bars' ? data.bars ?? [] : data.kline ?? [];
-  const max = query.chart === 'bars'
-    ? Math.max(0, ...(data.bars ?? []).map((b) => b.totalTokens))
-    : Math.max(0, ...(data.kline ?? []).map((c) => c.high));
+  const items = data.bars;
+  const bucketTotals = useMemo(() => items.map((b) => useFullTotals
+    ? { tokens: b.totalTokens, cost: b.costUsd }
+    : visibleTotals(b, series)), [items, series, useFullTotals]);
+  const max = isLine
+    ? series.reduce((peak, { id }) => items.reduce((m, b) => Math.max(m, tokensFor(b, id)), peak), 0)
+    : bucketTotals.reduce((peak, b) => Math.max(peak, b.tokens), 0);
   const tk = ticks(max), top = tk[tk.length - 1] || 1;
   const y = (v: number) => padT + ih - (v / top) * ih;
   const slot = items.length ? iw / items.length : iw;
+  const cx = (i: number) => padL + slot * (i + 0.5);
   const bw = Math.max(2, Math.min(28, slot * 0.62));
   const labelEvery = Math.max(1, Math.ceil(items.length / (w < 820 ? 7 : 9)));
-  // K 线颜色：只看一项时用那一项的颜色，其余（全部或合并多项）用白色
-  const kColor = sel && sel.length === 1 ? colors[sel[0]!] ?? '#fff' : '#fff';
-  const aria = query.chart === 'bars'
-    ? `${RANGE_NAMES[query.range]}${query.groupBy === 'tool' ? '按工具' : '按模型'}${weekly ? '每周' : '每天'}用量的堆叠柱状图`
-    : `${RANGE_NAMES[query.range]}${weekly ? '每周（按天）' : '每天（按小时）'}用量波动的 K 线${sel ? `，只看选中的 ${sel.length} 项` : ''}`;
+  const aria = `${RANGE_NAMES[query.range]}${query.groupBy === 'tool' ? '按工具' : '按模型'}${weekly ? '每周' : '每天'}用量的${isLine ? '折线图' : '堆叠柱状图'}`;
+  const hovered = isLine && hoverIdx !== null ? items[hoverIdx] : undefined;
+
+  function clearHover() {
+    setHoverIdx(null);
+    onTip(null);
+  }
+
+  function showBucketTip(b: TrendBar, i: number, e: React.MouseEvent<SVGRectElement>) {
+    if (isLine) setHoverIdx(i);
+    const { tokens, cost } = bucketTotals[i]!;
+    const rows = series.map((s) => ({ s, tokens: tokensFor(b, s.id) }))
+      .filter(({ tokens }) => tokens > 0)
+      .sort((a, b) => b.tokens - a.tokens)
+      .map(({ s, tokens }) => ({ label: seriesLabel(s, query.groupBy), value: formatTokens(tokens), color: colors[s.id] }));
+    onTip({
+      title: when(b.start),
+      sub: `${unit}合计 ${formatTokens(tokens)} token · 约 ${formatUsd(cost)}`,
+      rows,
+    }, e);
+  }
 
   return (
-    <div className="chart" ref={ref} onMouseLeave={() => onTip(null)}>
+    <div className="chart" ref={ref} onMouseLeave={clearHover}>
       {size.w > 0 && (
         <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={aria}>
           {tk.map((v) => (
@@ -75,145 +120,189 @@ function Chart({ data, query, colors, onTip }: { data: TrendsData; query: Trends
               <text x={padL - 8} y={y(v) + 4} className="ax" textAnchor="end">{v === 0 ? '0' : formatTokens(v)}</text>
             </g>
           ))}
-          {items.map((b, i) => {
-            const cx = padL + slot * i + slot / 2;
-            const x0 = cx - bw / 2;
-            const axis = i % labelEvery === 0 ? <text x={cx} y={h - 6} className="ax" textAnchor="middle">{mdShort(b.start)}</text> : null;
-            if (query.chart === 'bars') {
-              const bar = b as NonNullable<TrendsData['bars']>[number];
-              // 按图例顺序从下往上叠；整根柱子的顶端圆角（用户 2026-11-25 21:43），外面套一个顶端圆角的裁剪框
-              const order = data.series.filter((s) => (bar.bySeries[s.id] ?? 0) > 0);
-              let acc = 0;
-              const segs = order.map((s) => { const v = bar.bySeries[s.id]!; const seg = { id: s.id, y0: y(acc), y1: y(acc + v) }; acc += v; return seg; });
-              const topY = segs.length ? segs[segs.length - 1]!.y1 : 0, bottom = segs.length ? segs[0]!.y0 : 0;
-              const r = Math.min(6, bw * 0.35, bottom - topY);
-              const clipId = `bc${i}`;
-              const rows = order.slice().sort((p, q2) => bar.bySeries[q2.id]! - bar.bySeries[p.id]!).map((s) => ({ label: label(s.id), value: formatTokens(bar.bySeries[s.id]!), color: colors[s.id] }));
-              return (
-                <g key={b.start} className="bar-g" onMouseMove={(e) => onTip({ title: when(b.start), sub: `${unit}合计 ${formatTokens(bar.totalTokens)} · 约 ${formatUsd(bar.costUsd)}`, rows }, e)}>
-                  {axis}
-                  <rect x={cx - slot / 2} y={padT} width={slot} height={ih} className="hit" />
-                  {segs.length > 0 && (
-                    <>
-                      <clipPath id={clipId}><path d={`M${x0},${bottom} V${topY + r} A${r},${r} 0 0 1 ${x0 + r},${topY} H${x0 + bw - r} A${r},${r} 0 0 1 ${x0 + bw},${topY + r} V${bottom} Z`} /></clipPath>
-                      <g clipPath={`url(#${clipId})`}>
-                        {segs.map((g) => <rect key={g.id} x={x0} y={g.y1} width={bw} height={Math.max(0.5, g.y0 - g.y1)} fill={colors[g.id]} />)}
-                      </g>
-                    </>
-                  )}
-                </g>
-              );
+          {items.map((b, i) => i % labelEvery === 0 && (
+            <text key={b.start} x={cx(i)} y={h - 6} className="ax" textAnchor="middle">{mdShort(b.start)}</text>
+          ))}
+          {!isLine && items.map((b, i) => {
+            // 按图例顺序从下往上叠，用同一个裁剪框给整根柱子做顶端圆角。
+            let acc = 0;
+            const segs = [];
+            for (const { id } of series) {
+              const tokens = tokensFor(b, id);
+              if (tokens <= 0) continue;
+              segs.push({ id, y0: y(acc), y1: y(acc + tokens) });
+              acc += tokens;
             }
-            const c = b as NonNullable<TrendsData['kline']>[number];
-            if (!c.activeSlots) return <g key={b.start}>{axis}</g>;
-            const up = c.close >= c.open;
-            const yo = y(c.open), yc = y(c.close), yt = Math.min(yo, yc), bh = Math.max(1.2, Math.abs(yc - yo));
-            const rows = [
-              { label: '开', value: formatTokens(c.open) }, { label: '高', value: formatTokens(c.high) },
-              { label: '低', value: formatTokens(c.low) }, { label: '收', value: formatTokens(c.close) },
-              { label: weekly ? '有用量的天' : '有用量的小时', value: `${c.activeSlots} 个` },
-            ];
-            // 空心 = 真的不填色；影线分上下两段，不穿过空心的框（设计稿 7 审稿第 1 条）
+            if (segs.length === 0) return null;
+            const x0 = cx(i) - bw / 2;
+            const topY = y(acc), bottom = y(0);
+            const r = Math.min(6, bw * 0.35, bottom - topY);
+            const clipId = `bc${i}`;
             return (
-              <g key={b.start} className="bar-g" onMouseMove={(e) => onTip({ title: when(b.start), sub: `${unit}合计 ${formatTokens(c.totalTokens)} · 约 ${formatUsd(c.costUsd)}`, rows }, e)}>
-                {axis}
-                <rect x={cx - slot / 2} y={padT} width={slot} height={ih} className="hit" />
-                <line x1={cx} x2={cx} y1={y(c.high)} y2={yt} stroke={kColor} strokeWidth={1.2} />
-                <line x1={cx} x2={cx} y1={yt + bh} y2={y(c.low)} stroke={kColor} strokeWidth={1.2} />
-                <rect x={x0 + 0.6} y={yt + 0.6} width={bw - 1.2} height={Math.max(0.6, bh - 1.2)} fill={up ? kColor : 'none'} stroke={kColor} strokeWidth={1.2} />
+              <g key={b.start}>
+                <clipPath id={clipId}><path d={`M${x0},${bottom} V${topY + r} A${r},${r} 0 0 1 ${x0 + r},${topY} H${x0 + bw - r} A${r},${r} 0 0 1 ${x0 + bw},${topY + r} V${bottom} Z`} /></clipPath>
+                <g clipPath={`url(#${clipId})`}>
+                  {segs.map((g) => <rect key={g.id} x={x0} y={g.y1} width={bw} height={Math.max(0.5, g.y0 - g.y1)} fill={colors[g.id]} />)}
+                </g>
               </g>
             );
           })}
+          {isLine && items.length > 0 && series.map(({ id }) => items.length === 1 ? (
+            <circle key={id} cx={cx(0)} cy={y(tokensFor(items[0]!, id))} r={3.5} fill={colors[id]} />
+          ) : (
+            <polyline key={id} points={items.map((b, i) => `${cx(i)},${y(tokensFor(b, id))}`).join(' ')}
+              fill="none" stroke={colors[id]} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+          ))}
+          {hovered && hoverIdx !== null && (
+            <g>
+              <line x1={cx(hoverIdx)} x2={cx(hoverIdx)} y1={padT} y2={y(0)} className="hover-guide" />
+              {series.map(({ id }) => (
+                <circle key={id} cx={cx(hoverIdx)} cy={y(tokensFor(hovered, id))} r={3.5} fill={colors[id]} className="hover-dot" />
+              ))}
+            </g>
+          )}
+          <g className="hits" onMouseLeave={clearHover}>
+            {items.map((b, i) => (
+              <rect key={b.start} x={cx(i) - slot / 2} y={padT} width={slot} height={ih}
+                className={isLine ? 'hit' : 'hit bar-hit'} onMouseMove={(e) => showBucketTip(b, i, e)} />
+            ))}
+          </g>
         </svg>
       )}
     </div>
   );
 }
 
-/** 数据是不是按当前筛选查出来的（审查第 2 轮第 4 条：切了筛选、新数据回来前不能拿旧数据配新标签）。 */
-function sameQuery(a: TrendsQuery, b: TrendsQuery): boolean {
-  const inc = (q: TrendsQuery) => (q.include ? [...q.include].sort().join('|') : null);
-  return a.groupBy === b.groupBy && a.chart === b.chart && a.range === b.range && inc(a) === inc(b);
+function sameTrendView(a: TrendsQuery, b: TrendsQuery): boolean {
+  return a.groupBy === b.groupBy && a.chart === b.chart && a.range === b.range;
 }
 
-export function Trends({ data, query, onQuery, onTip, feeNote }: {
+export function Trends({ active, data, query, onQuery, onTip, feeNote }: {
+  active: boolean;
   data: TrendsData;
   query: TrendsQuery;
   onQuery: (q: TrendsQuery) => void;
   onTip: ShowTip;
   feeNote: (unpriced: string[], unknownTokens: number, extra?: string) => React.ReactNode;
 }) {
+  const [selected, setSelected] = useState<string[] | null>(null);
   const legendRef = useRef<HTMLDivElement | null>(null);
-  // 点「看全部」后要把焦点放到图例第一行；新数据回来前图例是收起的，所以等图例按新筛选画出来再放（复审第 1 条）
+  const lastClick = useRef<{ id: string; at: number } | null>(null);
+  // 清除筛选后，将焦点移到图例第一行。
   const focusLegend = useRef(false);
-  const ready = sameQuery(data.query, query);
+  const ready = sameTrendView(data.query, query);
   useEffect(() => {
-    if (!ready || !focusLegend.current) return;
+    if (!active || !ready || !focusLegend.current) return;
     focusLegend.current = false;
     legendRef.current?.querySelector<HTMLElement>('.lrow')?.focus();
   });
+  const limitModels = query.chart === 'line' && query.groupBy === 'model' && data.series.length > DEFAULT_MODEL_LINES;
+  const defaultSeries = useMemo(() => limitModels ? data.series.slice(0, DEFAULT_MODEL_LINES) : data.series,
+    [data.series, limitModels]);
+  const visibleSeries = useMemo(() => {
+    if (selected === null) return defaultSeries;
+    const ids = new Set(selected);
+    return data.series.filter((s) => ids.has(s.id));
+  }, [data.series, defaultSeries, selected]);
+
+  if (!active) return null;
+
   const colors = query.groupBy === 'tool'
     ? Object.fromEntries(data.series.map((s) => [s.id, TOOL_COLORS[s.tool]]))
-    : modelColors(data.series);
-  const sel = query.include;
-  const weekly = data.granularity === 'week';
-  const kHint = query.chart !== 'kline' ? null : weekly
-    ? '按天看每周的用量波动（纵轴是单日 token）：每根代表一周，高 / 低 = 这周用得最多 / 最少的一天，开 / 收 = 第一个 / 最后一个有用量的日子。实心 = 收高于开，空心 = 收低于开。'
-    : '按小时看每天的用量波动（纵轴是单个小时的 token）：每根代表一天，高 / 低 = 当天用得最多 / 最少的小时，开 / 收 = 第一个 / 最后一个有用量的小时，常为零星用量。实心 = 收高于开，空心 = 收低于开。';
+    : query.chart === 'line'
+      ? { ...modelColors(data.series), ...modelColors(visibleSeries) }
+      : modelColors(data.series);
+  const visibleIds = new Set(visibleSeries.map((s) => s.id));
 
   function toggle(id: string) {
-    let include: string[] | null;
-    if (!sel) include = [id];
-    else if (sel.includes(id)) include = sel.filter((x) => x !== id).length ? sel.filter((x) => x !== id) : null;
-    else include = [...sel, id];
-    onQuery({ ...query, include });
-  }
-  function showAll() {
-    onQuery({ ...query, include: null });
-    // 「看全部」按钮没了，焦点放到图例第一行（设计稿 7 审稿第 7 条）
-    focusLegend.current = true;
+    const defaults = defaultSeries.map((s) => s.id);
+    const available = new Set(data.series.map((s) => s.id));
+    setSelected((previous) => {
+      const base = previous?.filter((x) => available.has(x)) ?? defaults;
+      const toggled = base.includes(id) ? base.filter((x) => x !== id) : [...base, id];
+      return toggled.length ? toggled : null;
+    });
+    onTip(null);
   }
 
-  const head = !sel
-    ? `${query.groupBy === 'model' ? `共 ${data.series.length} 个模型 · ` : ''}点击某项只看它，可继续加选其他项`
-    : null;
+  function solo(id: string) {
+    setSelected([id]);
+    onTip(null);
+  }
+
+  function handleLegendClick(id: string, detail: number) {
+    if (detail === 0) {
+      lastClick.current = null;
+      toggle(id);
+      return;
+    }
+    const now = Date.now();
+    if (lastClick.current?.id === id && now - lastClick.current.at <= DOUBLE_CLICK_MS) {
+      lastClick.current = null;
+      solo(id);
+      return;
+    }
+    lastClick.current = { id, at: now };
+    toggle(id);
+  }
+
+  function changeQuery(next: TrendsQuery) {
+    if (next.groupBy !== query.groupBy) setSelected(null);
+    onTip(null);
+    onQuery(next);
+  }
+
+  function resetSelection() {
+    focusLegend.current = true;
+    setSelected(null);
+    onTip(null);
+  }
+
+  const legendHint = '点一项加选或取消，双击只看它';
+  const head = selected !== null
+    ? `只看选中的 ${visibleSeries.length} 项（${legendHint}）`
+    : `${query.groupBy === 'model' ? `共 ${data.series.length} 个模型 · ` : ''}${legendHint}`;
   const unpriced = [...new Set(data.series.flatMap((s) => s.unpricedModels))];
   const unknownTokens = data.series.reduce((sum, s) => sum + s.unknownTokens, 0);
-  const weeklyNote = weekly ? (query.chart === 'kline' ? 'K 线在 90 天及以上按周汇总，每周从周一开始。' : '1 年和全部按周汇总，每周从周一开始。') : '';
+  const weeklyNote = data.granularity === 'week' ? '1 年、全部按周汇总，每周从周一开始。' : '';
 
   return (
     <>
       <div className="tbar">
-        <Seg label="分组" value={query.groupBy} options={[['tool', '按工具'], ['model', '按模型']]} onChange={(groupBy) => onQuery({ ...query, groupBy, include: null })} />
-        <Seg label="图表类型" value={query.chart} options={[['bars', '柱状'], ['kline', 'K 线']]} onChange={(chart) => onQuery({ ...query, chart })} />
+        <Seg label="分组" value={query.groupBy} options={[['tool', '按工具'], ['model', '按模型']]} onChange={(groupBy) => changeQuery({ ...query, groupBy })} />
+        <Seg label="图表类型" value={query.chart} options={[['bars', '柱状'], ['line', '折线']]} onChange={(chart) => changeQuery({ ...query, chart })} />
         <span className="grow" />
-        <Seg label="时间范围" value={query.range} options={[['7d', '7 天'], ['30d', '30 天'], ['90d', '90 天'], ['1y', '1 年'], ['all', '全部']]} onChange={(range) => onQuery({ ...query, range })} />
+        <Seg label="时间范围" value={query.range} options={[['7d', '7 天'], ['30d', '30 天'], ['90d', '90 天'], ['1y', '1 年'], ['all', '全部']]} onChange={(range) => changeQuery({ ...query, range })} />
       </div>
-      {kHint && <div className="khint">{kHint}</div>}
-      {!ready ? (
-        <div className="chart chart-wait" role="status"><RefreshCw className="icon spin" aria-hidden="true" /><span>正在读取…</span></div>
+      {ready && limitModels && <div className="chart-hint">折线默认显示用量前 {DEFAULT_MODEL_LINES} 个模型，点下方图例可查看或对比其他模型。</div>}
+      {ready ? (
+        <Chart data={data} query={query} series={visibleSeries}
+          useFullTotals={selected === null && !limitModels} colors={colors} onTip={onTip} />
       ) : (
+        <div className="chart chart-wait" role="status"><RefreshCw className="icon spin" aria-hidden="true" /><span>正在读取…</span></div>
+      )}
+      {ready && (
         <>
-      <Chart data={data} query={query} colors={colors} onTip={onTip} />
-      <div className="legend-h">
-        <span>{head ?? <>只看选中的 {sel!.length} 项（{query.chart === 'kline' && sel!.length > 1 ? 'K 线按合并后的用量绘制' : '点击其他项可加选'}） · <button className="linkbtn" onClick={showAll}>看全部</button></>}</span>
-        <span className="num">token</span><span className="num">费用</span><span className="num">占比</span>
-      </div>
-      <div className="legend" ref={legendRef}>
-        {data.series.map((s) => {
-          const on = !sel || sel.includes(s.id);
-          return (
-            <button key={s.id} className={`lrow${on ? '' : ' off'}`} aria-pressed={on} onClick={() => toggle(s.id)}>
-              <span className="lsw" style={{ background: colors[s.id] }} />
-              <span className="lname">{seriesLabel(s, query.groupBy)}</span>
-              <span className="ltok num">{formatTokens(s.tokens)}</span>
-              <span className="lcost num">{formatUsd(s.costUsd)}</span>
-              <span className="lpct num">{s.sharePercent.toFixed(1)}%</span>
-            </button>
-          );
-        })}
-      </div>
-      {feeNote(unpriced, unknownTokens, weeklyNote)}
+          <div className="legend-h">
+            <span>{head}{selected !== null && <> · <button className="linkbtn" onClick={resetSelection}>{limitModels ? '恢复默认' : '看全部'}</button></>}</span>
+            <span className="num">token</span><span className="num">费用</span><span className="num">占比</span>
+          </div>
+          <div className="legend" ref={legendRef}>
+            {data.series.map((s) => {
+              const on = visibleIds.has(s.id);
+              return (
+                <button key={s.id} className={`lrow${on ? '' : ' off'}`} aria-pressed={on}
+                  onClick={(e) => handleLegendClick(s.id, e.detail)}>
+                  <span className="lsw" style={{ background: colors[s.id] }} />
+                  <span className="lname">{seriesLabel(s, query.groupBy)}</span>
+                  <span className="ltok num">{formatTokens(s.tokens)}</span>
+                  <span className="lcost num">{formatUsd(s.costUsd)}</span>
+                  <span className="lpct num">{s.sharePercent.toFixed(1)}%</span>
+                </button>
+              );
+            })}
+          </div>
+          {feeNote(unpriced, unknownTokens, weeklyNote)}
         </>
       )}
     </>
