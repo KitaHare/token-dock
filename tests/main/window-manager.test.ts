@@ -18,11 +18,10 @@ class FakeWindow extends EventEmitter {
   destroyed = false;
   focused = false;
   bounds = { x: 0, y: 0, width: 0, height: 0 };
-  readonly webContents = {
+  readonly webContents = Object.assign(new EventEmitter(), {
     setWindowOpenHandler: vi.fn(),
-    on: vi.fn(),
     send: vi.fn(),
-  };
+  });
   readonly hookWindowMessage = vi.fn();
   readonly setIgnoreMouseEvents = vi.fn();
   readonly setAlwaysOnTop = vi.fn();
@@ -51,6 +50,9 @@ class FakeWindow extends EventEmitter {
 
 const screenEmitter = new EventEmitter();
 const powerEmitter = new EventEmitter();
+const getSystemIdleState = vi.fn<Electron.PowerMonitor['getSystemIdleState']>(() => 'locked');
+const getSystemIdleTime = vi.fn(() => 0);
+const isSessionLocked = vi.fn<() => boolean | null>(() => true);
 const themeEmitter = new EventEmitter();
 const getCursorScreenPoint = vi.fn(() => cursor);
 const getPrimaryDisplay = vi.fn(() => display);
@@ -59,7 +61,7 @@ vi.mock('electron', () => ({
   BrowserWindow: FakeWindow,
   Menu: { buildFromTemplate: vi.fn(() => ({ on: vi.fn(), popup: vi.fn() })) },
   nativeTheme: Object.assign(themeEmitter, { shouldUseHighContrastColors: false, prefersReducedTransparency: false }),
-  powerMonitor: powerEmitter,
+  powerMonitor: Object.assign(powerEmitter, { getSystemIdleState, getSystemIdleTime }),
   screen: Object.assign(screenEmitter, {
     getPrimaryDisplay,
     getDisplayMatching: () => display,
@@ -69,41 +71,57 @@ vi.mock('electron', () => ({
   }),
 }));
 
-vi.mock('../../src/main/win32/ffi', () => ({ hwndOf: vi.fn(() => 1) }));
+vi.mock('../../src/main/win32/ffi', () => ({
+  hwndOf: vi.fn(() => 1),
+  isSessionLocked,
+  win32: () => ({ sizeof: () => 48, SHAppBarMessage: () => 1 }),
+}));
 vi.mock('../../src/main/win32/glass', () => ({ disableFrosted: vi.fn(), enableFrosted: vi.fn(() => true), isEnergySaverOn: vi.fn(() => false), setCorners: vi.fn() }));
 vi.mock('../../src/main/win32/registry', () => ({ isTransparencyEnabled: vi.fn(() => true) }));
 vi.mock('../../src/main/win32/window-pos', () => ({ setWindowRectPx: vi.fn() }));
 vi.mock('../../src/main/tray-icon', () => ({ trayIcon: vi.fn() }));
 
-async function createAutohideManager() {
-  const { WindowManager, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS } = await import('../../src/main/window-manager');
-  let settings: Settings = { ...DEFAULT_SETTINGS, orientation: 'right', layer: 'autohide' };
+async function createAutohideManager(orientation: Settings['orientation'] = 'right') {
+  const {
+    WindowManager, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS, POWER_RECHECK_MS, POWER_RECHECK_IDLE_SECONDS,
+  } = await import('../../src/main/window-manager');
+  let settings: Settings = { ...DEFAULT_SETTINGS, orientation, layer: 'autohide' };
   const store = {
     get: () => settings,
     update: (patch: Partial<Settings>) => { settings = { ...settings, ...patch }; return settings; },
     flush: vi.fn(),
   };
   const views = new Map<ViewName, FakeWindow>();
+  const log = vi.fn<(line: string) => void>();
+  const onPowerRecovered = vi.fn();
   const wm = new WindowManager({
     preload: '/synthetic/preload.cjs',
     load: (win, view) => { views.set(view, win as unknown as FakeWindow); },
     store: store as never,
     onSettingsChanged: vi.fn(),
+    onPowerRecovered,
     refreshNow: vi.fn(async () => ({ ok: true })),
     quit: vi.fn(),
-    log: vi.fn(),
+    log,
     onMenuChanged: vi.fn(),
   });
   wm.create();
   const dock = views.get('dock')!;
   dock.emit('ready-to-show');
-  wm.reportContentSize(dock.webContents as never, { width: 88, height: 500, key: dockLayoutKey('right', 'autohide') });
-  return { wm, dock, views, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS };
+  const size = orientation === 'right' ? { width: 88, height: 500 } : { width: 500, height: 56 };
+  wm.reportContentSize(dock.webContents as never, { ...size, key: dockLayoutKey(orientation, 'autohide') });
+  return {
+    wm, dock, views, log, onPowerRecovered, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS,
+    POWER_RECHECK_MS, POWER_RECHECK_IDLE_SECONDS,
+  };
 }
 
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  getSystemIdleState.mockReset();
+  getSystemIdleTime.mockReset();
+  isSessionLocked.mockReset();
   windows.length = 0;
   cursor = { x: 500, y: 500 };
   screenEmitter.removeAllListeners();
@@ -217,6 +235,266 @@ describe('WindowManager 自动隐藏轮询与锁屏/睡眠暂停（M1）', () =>
     expect(getCursorScreenPoint).toHaveBeenCalledTimes(1);
     wm.dispose();
   });
+
+  it('按顺序锁屏、睡眠、唤醒、解锁后立即恢复，Windows 和 macOS 记录通知后的状态', async () => {
+    const { wm, log, onPowerRecovered, POWER_RECHECK_MS } = await createAutohideManager();
+    log.mockClear();
+    for (const event of ['lock-screen', 'suspend', 'resume', 'unlock-screen']) powerEmitter.emit(event);
+    vi.advanceTimersByTime(POWER_RECHECK_MS);
+    expect(getCursorScreenPoint).toHaveBeenCalled();
+    expect(isSessionLocked).not.toHaveBeenCalled();
+    expect(getSystemIdleState).not.toHaveBeenCalled();
+    expect(onPowerRecovered).not.toHaveBeenCalled();
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+      expect(log.mock.calls.map(([line]) => line)).toEqual([
+        '电源通知 lock-screen suspended=false screenLocked=true',
+        '电源通知 suspend suspended=true screenLocked=true',
+        '电源通知 resume suspended=false screenLocked=true',
+        '电源通知 unlock-screen suspended=false screenLocked=false',
+      ]);
+    }
+    wm.dispose();
+  });
+
+  it.skipIf(process.platform === 'win32')('非 Windows 仍等对应通知恢复，展开时不重设置顶', async () => {
+    const { wm, dock, onPowerRecovered, POWER_RECHECK_MS, AUTOHIDE_POLL_MS, AUTOHIDE_COLLAPSED_POLL_MS } = await createAutohideManager();
+    vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY + AUTOHIDE_POLL_MS);
+    dock.setAlwaysOnTop.mockClear();
+    getCursorScreenPoint.mockClear();
+    getSystemIdleState.mockReturnValue('active');
+    powerEmitter.emit('lock-screen');
+    powerEmitter.emit('resume');
+    vi.advanceTimersByTime(POWER_RECHECK_MS * 2);
+    expect(isSessionLocked).not.toHaveBeenCalled();
+    expect(getSystemIdleState).not.toHaveBeenCalled();
+    expect(onPowerRecovered).not.toHaveBeenCalled();
+    expect(getCursorScreenPoint).not.toHaveBeenCalled();
+    powerEmitter.emit('unlock-screen');
+    cursor = { x: 1599, y: 480 };
+    vi.advanceTimersByTime(AUTOHIDE_COLLAPSED_POLL_MS + AUTOHIDE_SHOW_DELAY + AUTOHIDE_POLL_MS);
+    expect(dock.isVisible()).toBe(true);
+    expect(dock.setAlwaysOnTop).not.toHaveBeenCalled();
+    expect(dock.moveTop).not.toHaveBeenCalled();
+    wm.dispose();
+  });
+
+  describe.skipIf(process.platform !== 'win32')('Windows 电源自愈与小条显示', () => {
+    it.each([
+      { orientation: 'top', events: ['resume', 'suspend'], before: 'suspended=true screenLocked=false' },
+      { orientation: 'right', events: ['lock-screen', 'suspend', 'unlock-screen'], before: 'suspended=true screenLocked=false' },
+      { orientation: 'right', events: ['lock-screen', 'resume'], before: 'suspended=false screenLocked=true' },
+      { orientation: 'right', events: ['lock-screen'], before: 'suspended=false screenLocked=true' },
+    ] as const)('通知 $events 后会话已解锁但缓存仍为 locked，恢复轮询并能从 $orientation 细线展开', async ({ orientation, events, before }) => {
+      const {
+        wm, dock, log, onPowerRecovered, POWER_RECHECK_MS, AUTOHIDE_POLL_MS, AUTOHIDE_COLLAPSED_POLL_MS,
+      } = await createAutohideManager(orientation);
+      vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY + AUTOHIDE_POLL_MS);
+      expect(dock.isVisible()).toBe(false);
+      isSessionLocked.mockReturnValue(false);
+      getSystemIdleTime.mockReturnValue(0);
+      getSystemIdleState.mockReturnValue('locked');
+      for (const event of events) powerEmitter.emit(event);
+      getCursorScreenPoint.mockClear();
+      getPrimaryDisplay.mockClear();
+      vi.advanceTimersByTime(POWER_RECHECK_MS - 1);
+      expect(isSessionLocked).not.toHaveBeenCalled();
+      expect(getCursorScreenPoint).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(onPowerRecovered).toHaveBeenCalledTimes(1);
+      expect(getSystemIdleState).not.toHaveBeenCalled();
+      expect(getPrimaryDisplay).toHaveBeenCalled();
+      expect(getCursorScreenPoint).toHaveBeenCalled();
+      expect(dock.isVisible()).toBe(false);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining(`电源自愈，清除前 ${before} 依据=会话查询`));
+
+      cursor = orientation === 'top' ? { x: 800, y: 0 } : { x: 1599, y: 480 };
+      vi.advanceTimersByTime(AUTOHIDE_COLLAPSED_POLL_MS + AUTOHIDE_SHOW_DELAY + AUTOHIDE_POLL_MS);
+      expect(dock.isVisible()).toBe(true);
+      vi.advanceTimersByTime(POWER_RECHECK_MS);
+      expect(isSessionLocked).toHaveBeenCalledTimes(1);
+      expect(onPowerRecovered).toHaveBeenCalledTimes(1);
+      wm.dispose();
+    });
+
+    it('会话锁定 60 秒，即使有输入也不恢复；新增睡眠通知不重置复查时间，期间不查鼠标、不刷日志', async () => {
+      const { wm, log, onPowerRecovered, POWER_RECHECK_MS } = await createAutohideManager();
+      isSessionLocked.mockReturnValue(true);
+      getSystemIdleTime.mockReturnValue(0);
+      getSystemIdleState.mockReturnValue('active');
+      powerEmitter.emit('lock-screen');
+      vi.advanceTimersByTime(1_000);
+      powerEmitter.emit('suspend');
+      powerEmitter.emit('resume');
+      log.mockClear();
+      vi.advanceTimersByTime(59_000);
+      expect(isSessionLocked).toHaveBeenCalledTimes(60_000 / POWER_RECHECK_MS);
+      expect(getCursorScreenPoint).not.toHaveBeenCalled();
+      expect(onPowerRecovered).not.toHaveBeenCalled();
+      expect(log).not.toHaveBeenCalled();
+      powerEmitter.emit('unlock-screen');
+      vi.advanceTimersByTime(POWER_RECHECK_MS);
+      expect(getCursorScreenPoint).toHaveBeenCalled();
+      expect(isSessionLocked).toHaveBeenCalledTimes(60_000 / POWER_RECHECK_MS);
+      wm.dispose();
+    });
+
+    it('会话已解锁但空闲达到或超过阈值时继续等待，有输入后的下一次复查才恢复', async () => {
+      const { wm, onPowerRecovered, POWER_RECHECK_MS, POWER_RECHECK_IDLE_SECONDS } = await createAutohideManager();
+      isSessionLocked.mockReturnValue(false);
+      getSystemIdleTime.mockReturnValueOnce(POWER_RECHECK_IDLE_SECONDS).mockReturnValueOnce(60);
+      getSystemIdleState.mockReturnValue('active');
+      powerEmitter.emit('suspend');
+      vi.advanceTimersByTime(2 * POWER_RECHECK_MS);
+      expect(getCursorScreenPoint).not.toHaveBeenCalled();
+      expect(onPowerRecovered).not.toHaveBeenCalled();
+      getSystemIdleTime.mockReturnValue(POWER_RECHECK_IDLE_SECONDS - 1);
+      vi.advanceTimersByTime(POWER_RECHECK_MS);
+      expect(getCursorScreenPoint).toHaveBeenCalled();
+      expect(onPowerRecovered).toHaveBeenCalledTimes(1);
+      wm.dispose();
+    });
+
+    it('查询失败时 locked、idle 和 unknown 都继续等待，直到 active 才恢复，跨多次暂停只提示一次', async () => {
+      const { wm, log, onPowerRecovered, POWER_RECHECK_MS, POWER_RECHECK_IDLE_SECONDS } = await createAutohideManager();
+      isSessionLocked.mockReturnValue(null);
+      getSystemIdleState.mockReturnValueOnce('locked').mockReturnValueOnce('idle').mockReturnValueOnce('unknown').mockReturnValue('active');
+      const warnings = () => log.mock.calls.filter(([line]) => line === '会话锁定状态查询失败，改用 getSystemIdleState');
+      powerEmitter.emit('lock-screen');
+      vi.advanceTimersByTime(POWER_RECHECK_MS);
+      expect(warnings()).toHaveLength(1);
+      expect(getSystemIdleState).toHaveBeenCalledWith(POWER_RECHECK_IDLE_SECONDS);
+      vi.advanceTimersByTime(2 * POWER_RECHECK_MS);
+      expect(getCursorScreenPoint).not.toHaveBeenCalled();
+      expect(onPowerRecovered).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(POWER_RECHECK_MS);
+      expect(getCursorScreenPoint).toHaveBeenCalled();
+      expect(onPowerRecovered).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('依据=getSystemIdleState'));
+      powerEmitter.emit('suspend');
+      vi.advanceTimersByTime(POWER_RECHECK_MS);
+      expect(onPowerRecovered).toHaveBeenCalledTimes(2);
+      expect(warnings()).toHaveLength(1);
+      wm.dispose();
+    });
+
+    it('连续收起、展开十次，每次重新置顶，随后收起一小时也不增加日志', async () => {
+      const { wm, dock, log, AUTOHIDE_POLL_MS, AUTOHIDE_COLLAPSED_POLL_MS } = await createAutohideManager();
+      log.mockClear();
+      dock.setAlwaysOnTop.mockClear();
+      dock.moveTop.mockClear();
+      for (let i = 0; i < 10; i++) {
+        cursor = { x: 500, y: 500 };
+        vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY + AUTOHIDE_POLL_MS);
+        expect(dock.isVisible()).toBe(false);
+        cursor = { x: 1599, y: 480 };
+        vi.advanceTimersByTime(AUTOHIDE_COLLAPSED_POLL_MS + AUTOHIDE_SHOW_DELAY + AUTOHIDE_POLL_MS);
+        expect(dock.isVisible()).toBe(true);
+      }
+      expect(dock.setAlwaysOnTop.mock.calls).toEqual(Array(10).fill([true]));
+      expect(dock.moveTop).toHaveBeenCalledTimes(10);
+      cursor = { x: 500, y: 500 };
+      vi.advanceTimersByTime(60 * 60_000);
+      expect(dock.isVisible()).toBe(false);
+      expect(log).not.toHaveBeenCalled();
+      wm.dispose();
+    });
+
+    it('收起后切到一直置顶会重申置顶，切到停靠栏不干预置顶，再切回自动隐藏仍能收起', async () => {
+      const { wm, dock, AUTOHIDE_POLL_MS } = await createAutohideManager();
+      for (const layer of ['topmost', 'appbar'] as const) {
+        vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY + AUTOHIDE_POLL_MS);
+        expect(dock.isVisible()).toBe(false);
+        dock.setAlwaysOnTop.mockClear();
+        dock.moveTop.mockClear();
+        wm.updateSettings({ layer });
+        expect(dock.isVisible()).toBe(true);
+        expect(dock.setAlwaysOnTop.mock.calls).toEqual(layer === 'topmost' ? [[true]] : []);
+        expect(dock.moveTop).toHaveBeenCalledTimes(layer === 'topmost' ? 1 : 0);
+        wm.updateSettings({ layer: 'autohide' });
+      }
+      vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY + AUTOHIDE_POLL_MS);
+      expect(dock.isVisible()).toBe(false);
+      wm.dispose();
+    });
+
+    it('布局连续等同一份报告只记一次，成功后重置，异常报告不写入日志', async () => {
+      const { wm, dock, log } = await createAutohideManager();
+      log.mockClear();
+      for (let i = 0; i < 2; i++) {
+        wm.updateSettings({ orientation: 'top' });
+        wm.layout();
+        wm.layout();
+        wm.updateSettings({ orientation: 'right' });
+      }
+      expect(log).toHaveBeenCalledTimes(2);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('等尺寸报告 当前=top/float 已有=right/float'));
+      wm.reportContentSize(dock.webContents as never, { width: 88, height: 500, key: '合成标题/私有内容' });
+      wm.openSettings();
+      expect(log.mock.calls.join()).not.toContain('合成标题');
+      log.mockClear();
+      dock.destroy();
+      wm.layout();
+      wm.layout();
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('小条没就绪'));
+      wm.dispose();
+    });
+
+    it('打开设置先记一行收起时的现场，再次打开也记录暂停状态，实时显示器读数不覆盖缓存', async () => {
+      const { wm, dock, log, AUTOHIDE_POLL_MS, AUTOHIDE_COLLAPSED_POLL_MS } = await createAutohideManager();
+      isSessionLocked.mockReturnValueOnce(false).mockReturnValueOnce(true).mockReturnValueOnce(null);
+      vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY + AUTOHIDE_POLL_MS + 25);
+      const live = { ...display, scaleFactor: 1 };
+      const openAndRead = () => {
+        log.mockClear();
+        getPrimaryDisplay.mockReturnValueOnce(live);
+        wm.openSettings();
+        expect(log).toHaveBeenCalledTimes(1);
+        const line = log.mock.calls[0]![0];
+        return JSON.parse(line.slice(line.indexOf('{')));
+      };
+      expect(openAndRead()).toEqual({
+        layer: 'autohide', orientation: 'right', collapsed: true, suspended: false, screenLocked: false, sessionLocked: false, disposed: false,
+        autohideTimer: true, autohideDelayMs: AUTOHIDE_COLLAPSED_POLL_MS, lastTickAgoMs: 25, powerRecheckTimer: false,
+        reportKey: 'right/float', layoutKey: 'right/float', edgeVisible: true, dockVisible: false,
+        cachedDisplay: display, primaryDisplay: live,
+      });
+      expect(dock.isVisible()).toBe(true);
+      powerEmitter.emit('suspend');
+      vi.advanceTimersByTime(100);
+      expect(openAndRead()).toMatchObject({
+        collapsed: false, suspended: true, autohideTimer: false, autohideDelayMs: 0, lastTickAgoMs: 125, powerRecheckTimer: true,
+        sessionLocked: true, edgeVisible: false, dockVisible: true,
+      });
+      expect(openAndRead()).toMatchObject({ sessionLocked: null, cachedDisplay: display, primaryDisplay: live });
+      wm.dispose();
+    });
+
+    it('记下小条渲染进程退出和 session-end，dispose 只执行一次并销毁细线、停止复查', async () => {
+      const { wm, dock, views, log, onPowerRecovered, POWER_RECHECK_MS, AUTOHIDE_POLL_MS } = await createAutohideManager();
+      vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY + AUTOHIDE_POLL_MS);
+      const edge = views.get('edge')!;
+      expect(edge.isVisible()).toBe(true);
+      powerEmitter.emit('lock-screen');
+      vi.advanceTimersByTime(POWER_RECHECK_MS);
+      expect(isSessionLocked).toHaveBeenCalledTimes(1);
+      log.mockClear();
+      dock.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 42 });
+      dock.emit('session-end');
+      wm.dispose();
+      expect(log.mock.calls.map(([line]) => line)).toEqual([
+        expect.stringContaining('render-process-gone reason=crashed exitCode=42'),
+        expect.stringContaining('session-end'),
+        expect.stringContaining('dispose'),
+      ]);
+      expect(edge.isDestroyed()).toBe(true);
+      isSessionLocked.mockReturnValue(false);
+      vi.advanceTimersByTime(2 * POWER_RECHECK_MS);
+      expect(isSessionLocked).toHaveBeenCalledTimes(1);
+      expect(onPowerRecovered).not.toHaveBeenCalled();
+    });
+  });
+
   it('自动隐藏收起期间不向隐藏的小条推送快照，展开时立刻补发最新快照', async () => {
     const { wm, dock, AUTOHIDE_POLL_MS, AUTOHIDE_COLLAPSED_POLL_MS } = await createAutohideManager();
     vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY + AUTOHIDE_POLL_MS);

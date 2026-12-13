@@ -1,6 +1,6 @@
 // 所有 Windows 接口都从这里声明（koffi）。只在 Windows 上加载；声明一次、到处复用。
 // 第 02 轮 PLAN.md 2.2：调 Windows 接口的代码都放在 src/main/win32/，好审查、好换。
-// koffi 只在第一次调 win32() 时才加载（只有 Windows 会调），不在文件顶上 import：
+// koffi 只在 Windows 上首次调用原生接口时加载，不在文件顶上 import：
 // 这样 win32/* 被别的文件 import 也不会碰 koffi，macOS 包里可以不带它这个原生模块（#5 第 3 项）。
 import { createRequire } from 'node:module';
 
@@ -17,8 +17,12 @@ function optional(bind: () => Fn): Fn | null {
   }
 }
 
+function loadKoffi() {
+  return createRequire(import.meta.url)('koffi') as typeof import('koffi');
+}
+
 function declare() {
-  const koffi = createRequire(import.meta.url)('koffi') as typeof import('koffi');
+  const koffi = loadKoffi();
   const user32 = koffi.load('user32.dll');
   const shell32 = koffi.load('shell32.dll');
   const dwmapi = koffi.load('dwmapi.dll');
@@ -70,6 +74,44 @@ export function win32() {
   if (process.platform !== 'win32') throw new Error('只支持 Windows');
   cache ??= declare();
   return cache;
+}
+
+const WTS_CURRENT_SESSION = 0xffffffff;
+const WTSSessionInfoEx = 25;
+// WTSINFOEXW 的 Data 按 8 字节对齐，Level 1 的 SessionFlags 在 Data 内偏移 8 字节。
+const SESSION_FLAGS_OFFSET = 8 + 8;
+
+// 单独绑定，WTS 不可用时不影响其他窗口接口。只缓存函数，每次都重新查询。
+function declareSessionQuery() {
+  const koffi = loadKoffi();
+  const wts = koffi.load('wtsapi32.dll');
+  const query = wts.func('int32_t __stdcall WTSQuerySessionInformationW(void *server, uint32_t session, int infoClass, _Out_ void **buffer, _Out_ uint32_t *bytes)');
+  const free = wts.func('void __stdcall WTSFreeMemory(void *buffer)');
+  return (): boolean | null => {
+    const buffer: [bigint | null] = [null];
+    const bytes: [number] = [0];
+    try {
+      if (!query(null, WTS_CURRENT_SESSION, WTSSessionInfoEx, buffer, bytes) || !buffer[0]) return null;
+      if (bytes[0] < SESSION_FLAGS_OFFSET + 4 || koffi.decode(buffer[0], 0, 'uint32_t') !== 1) return null;
+      const flags = koffi.decode(buffer[0], SESSION_FLAGS_OFFSET, 'int32_t');
+      return flags === 0 ? true : flags === 1 ? false : null;
+    } finally {
+      if (buffer[0]) free(buffer[0]);
+    }
+  };
+}
+
+let querySession: ReturnType<typeof declareSessionQuery> | null = null;
+
+/** 当前会话是否锁定，无法确认时返回 null。 */
+export function isSessionLocked(): boolean | null {
+  if (process.platform !== 'win32') return null;
+  try {
+    querySession ??= declareSessionQuery();
+    return querySession();
+  } catch {
+    return null;
+  }
 }
 
 /** Electron 窗口的 HWND（数字）。 */

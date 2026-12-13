@@ -38,6 +38,7 @@ class TestWindow extends EventEmitter {
   readonly hookWindowMessage = vi.fn();
   readonly setIgnoreMouseEvents = vi.fn();
   readonly setAlwaysOnTop = vi.fn();
+  readonly moveTop = vi.fn();
   readonly setVisibleOnAllWorkspaces = vi.fn();
   readonly setVibrancy = vi.fn();
   readonly setBounds = vi.fn();
@@ -58,6 +59,7 @@ const app = Object.assign(new EventEmitter(), {
   whenReady: vi.fn(async () => {}),
 });
 const core = Object.assign(new EventEmitter(), { postMessage: vi.fn() });
+const powerMonitor = Object.assign(new EventEmitter(), { getSystemIdleState: () => 'locked', getSystemIdleTime: () => 0 });
 type IpcListener = (event: { sender: TestWindow['webContents']; senderFrame: { url: string } | null }, ...args: unknown[]) => unknown;
 type RequestListener = (details: { url: string }, callback: (response: { cancel: boolean }) => void) => void;
 const handle = vi.fn<(channel: string, listener: IpcListener) => void>();
@@ -76,7 +78,7 @@ vi.mock('electron', () => {
     session: { defaultSession: { webRequest: { onBeforeRequest } } },
     utilityProcess: { fork: () => core },
     screen: { on: vi.fn(), getPrimaryDisplay: () => display, getDisplayMatching: () => display, getCursorScreenPoint: () => ({ x: 0, y: 0 }) },
-    powerMonitor: { on: vi.fn() },
+    powerMonitor,
     nativeTheme: { on: vi.fn(), shouldUseHighContrastColors: false },
     Menu: { buildFromTemplate: vi.fn() },
     Tray: class { setToolTip = vi.fn(); setContextMenu = vi.fn(); on = vi.fn(); },
@@ -97,7 +99,7 @@ vi.mock('../../src/main/settings-store', () => ({
 }));
 vi.mock('../../src/main/tray-icon', () => ({ trayIcon: vi.fn() }));
 vi.mock('../../src/main/win32/registry', () => ({ deepSeekKeyInjectedAtStartup: () => false, isTransparencyEnabled: () => true }));
-vi.mock('../../src/main/win32/ffi', () => ({ win32: vi.fn(), hwndOf: vi.fn(() => 1) }));
+vi.mock('../../src/main/win32/ffi', () => ({ win32: vi.fn(), hwndOf: vi.fn(() => 1), isSessionLocked: () => false }));
 vi.mock('../../src/main/win32/glass', () => ({ disableFrosted: vi.fn(), enableFrosted: vi.fn(() => true), isEnergySaverOn: vi.fn(() => false), setCorners: vi.fn() }));
 vi.mock('../../src/main/win32/window-pos', () => ({ setWindowRectPx: vi.fn() }));
 vi.mock('../../src/main/win32/updater', () => ({
@@ -148,6 +150,7 @@ afterEach(() => {
   windows.length = 0;
   app.removeAllListeners();
   core.removeAllListeners();
+  powerMonitor.removeAllListeners();
   delete (globalThis as Record<string, unknown>)['__tokendock'];
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
@@ -356,6 +359,22 @@ it('固定快照优先，取消固定后会话过滤继续作用于核心快照'
 });
 
 const devUrl = 'http://127.0.0.1:5173/';
+
+it.skipIf(process.platform !== 'win32')('电源自愈只通知数据核心恢复一次，迟到的唤醒和解锁不重复通知', async () => {
+  await startMain(true);
+  const { POWER_RECHECK_MS } = await import('../../src/main/window-manager');
+  core.postMessage.mockClear();
+  powerMonitor.emit('lock-screen');
+  powerMonitor.emit('suspend');
+  expect(core.postMessage.mock.calls).toEqual([[{ type: 'power', active: false }]]);
+
+  vi.advanceTimersByTime(POWER_RECHECK_MS);
+  expect(core.postMessage).toHaveBeenLastCalledWith({ type: 'power', active: true });
+  powerMonitor.emit('resume');
+  powerMonitor.emit('unlock-screen');
+  vi.advanceTimersByTime(POWER_RECHECK_MS);
+  expect(core.postMessage).toHaveBeenCalledTimes(2);
+});
 
 it('主进程让数据核心只从用户目录的 .token-dock/claude-quota 读 Claude 额度，不跟 TOKENDOCK_DATA_DIR 走', async () => {
   vi.stubEnv('TOKENDOCK_DATA_DIR', resolve('tests/fixtures/synthetic-data'));
