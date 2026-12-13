@@ -44,7 +44,7 @@ function Grips() {
 export function Dashboard() {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [tab, setTab] = useState<Tab>('overview');
-  const [query, setQuery] = useState<TrendsQuery>({ groupBy: 'tool', chart: 'bars', range: '30d', include: null });
+  const [query, setQuery] = useState<TrendsQuery>({ groupBy: 'tool', chart: 'bars', range: '30d' });
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [trends, setTrends] = useState<TrendsData | null>(null);
   const [load, setLoad] = useState<Load>('loading');
@@ -57,8 +57,7 @@ export function Dashboard() {
   // 费用说明那一行放在滚动区外面（窗口矮、内容要滚时也看得见），概览和趋势把内容送进来
   const [footEl, setFootEl] = useState<HTMLDivElement | null>(null);
 
-  // 查询带序号，只认最后发出的那次（审查第 1 轮第 8 条：刷新途中切了筛选，旧结果不能回来盖掉新图）；
-  // 不传筛选时用当前的筛选（刷新、定时重查、价格变了）
+  // 只接收最后发出的查询结果。刷新、定时重查和价格变更使用当前查询条件。
   const seq = useRef(0);
   const queryRef = useRef(query);
   queryRef.current = query;
@@ -197,7 +196,7 @@ export function Dashboard() {
       <>
         {banner}
         {tab === 'overview' && overview && <Overview data={overview} onTip={onTip} feeNote={feeNote} />}
-        {tab === 'trends' && trends && <Trends data={trends} query={query} onQuery={setQuery} onTip={onTip} feeNote={feeNote} />}
+        {trends && <Trends active={tab === 'trends'} data={trends} query={query} onQuery={setQuery} onTip={onTip} feeNote={feeNote} />}
       </>
     );
   }

@@ -13,6 +13,14 @@ function deps(pricing = fakePricing(), now = november(25, 18)): DashboardDeps {
   return { store, pricing, now: () => now, gemini: { included: true, reason: null } };
 }
 
+function sharedTrend(options: DashboardDeps, query: Omit<TrendsQuery, 'chart'>) {
+  const bars = getTrends(options, { ...query, chart: 'bars' });
+  const lineQuery: TrendsQuery = { ...query, chart: 'line' };
+  const line = getTrends(options, lineQuery);
+  expect(line).toEqual({ ...bars, query: lineQuery });
+  return line;
+}
+
 beforeEach(() => { store = UsageStore.open(':memory:'); });
 afterEach(() => {
   store.close();
@@ -63,6 +71,11 @@ it('从全部历史算概览、热力图、占比，退路同时排除 Gemini �
     { date: '2026-11-24', tokens: 130, costUsd: 280 },
     { date: '2026-11-25', tokens: 0, costUsd: 0 },
   ]);
+  expect(sharedTrend(options, { range: 'all', groupBy: 'tool' }).bars.at(-1)).toEqual({
+    start: '2026-11-23', totalTokens: 250, costUsd: 480,
+    bySeries: { claude: 110, codex: 70, gemini: 70 },
+    costBySeries: { claude: 220, codex: 50, gemini: 210 },
+  });
 
   const gemini = { included: false, reason: '合成退路' };
   const fallback = getOverview({ ...options, gemini });
@@ -97,16 +110,18 @@ it('先按每个请求的输入分档，再按组加总五类 token 并使用当
     ['codex', 'tiered', { uncachedInput: 100, cacheWrite5m: 6, cacheWrite1h: 4, cacheRead: 8, output: 1012 }, false],
     ['codex', 'tiered', { uncachedInput: 211, cacheWrite5m: 12, cacheWrite1h: 3, cacheRead: 5, output: 39 }, true],
   ]);
-  const bars = getTrends(options, { range: '7d', chart: 'bars', groupBy: 'model', include: ['unlisted'] }).bars;
-  expect(bars?.slice(-3)).toEqual([
-    { start: '2026-11-23', totalTokens: 111, costUsd: null, bySeries: { unlisted: 111 } },
-    { start: '2026-11-24', totalTokens: 0, costUsd: 0, bySeries: {} },
-    { start: '2026-11-25', totalTokens: 0, costUsd: 0, bySeries: {} },
+  const query = { range: '7d', groupBy: 'model' } as const;
+  const { bars } = sharedTrend(options, query);
+  expect(bars.slice(-3)).toEqual([
+    { start: '2026-11-23', totalTokens: 111, costUsd: null, bySeries: { unlisted: 111 }, costBySeries: { unlisted: null } },
+    { start: '2026-11-24', totalTokens: 1400, costUsd: 1940, bySeries: { tiered: 1400 }, costBySeries: { tiered: 1940 } },
+    { start: '2026-11-25', totalTokens: 0, costUsd: 0, bySeries: {}, costBySeries: {} },
   ]);
   expect(getOverview(deps(fakePricing({ cost: () => null }))).totalCost).toEqual({
     usd: null, unpricedModels: ['tiered', 'unlisted'], unknownTokens: 0,
   });
   expect(getOverview(deps(fakePricing({ cost: () => 0 }))).totalCost).toEqual({ usd: 0, unpricedModels: [], unknownTokens: 0 });
+  expect(sharedTrend(deps(fakePricing({ cost: () => 0 })), query).bars.at(-3)?.costBySeries).toEqual({ unlisted: 0 });
 });
 
 it('空库显示零费用和零消息，仍有空热力图和请求范围的空桶', () => {
@@ -116,61 +131,57 @@ it('空库显示零费用和零消息，仍有空热力图和请求范围的空�
     activeMinutes: 0, peakDay: null, topModel: null, messages: 0, byTool: [], byModel: [],
   });
   expect(overview.heatmap.every((day) => day.tokens === 0 && day.costUsd === 0)).toBe(true);
-  const trend = getTrends(deps(), { range: '7d', chart: 'kline', groupBy: 'tool', include: null });
+  const trend = sharedTrend(deps(), { range: '7d', groupBy: 'tool' });
   expect(trend.series).toEqual([]);
-  expect(trend.kline).toHaveLength(7);
-  expect(trend.kline?.at(-1)).toEqual({
-    start: '2026-11-25', open: 0, high: 0, low: 0, close: 0, activeSlots: 0, totalTokens: 0, costUsd: 0,
+  expect(trend.bars).toHaveLength(7);
+  expect(trend.bars.at(-1)).toEqual({
+    start: '2026-11-25', totalTokens: 0, costUsd: 0, bySeries: {}, costBySeries: {},
   });
+  const all = sharedTrend(deps(), { range: 'all', groupBy: 'tool' });
+  expect(all.granularity).toBe('week');
+  expect(all.bars).toEqual([{ start: '2026-11-23', totalTokens: 0, costUsd: 0, bySeries: {}, costBySeries: {} }]);
 });
 
-type Slot = [date: string, tokens: number[]];
-const last7Days: Slot[] = [['2026-11-19', [20]], ['2026-11-23', [12, 6]], ['2026-11-25', [2, 3]]];
-const last30Days: Slot[] = [['2026-10-27', [10]], ['2026-11-18', [11]], ...last7Days];
-const last90Days: Slot[] = [['2026-08-28', [8]], ['2026-10-26', [6]], ...last30Days];
-const busyWeeks: Slot[] = [['2026-10-26', [6, 10]], ['2026-11-16', [11, 20]], ['2026-11-23', [18, 5]]];
-const yearWeeks: Slot[] = [['2025-11-24', [4]], ['2026-08-24', [7, 8]], ...busyWeeks];
+type BucketUsage = [date: string, tokens: number];
+const last7Days: BucketUsage[] = [['2026-11-19', 20], ['2026-11-23', 18], ['2026-11-25', 5]];
+const last30Days: BucketUsage[] = [['2026-10-27', 10], ['2026-11-18', 11], ...last7Days];
+const last90Days: BucketUsage[] = [['2026-08-28', 8], ['2026-10-26', 6], ...last30Days];
+const busyWeeks: BucketUsage[] = [['2026-08-24', 15], ['2026-10-26', 16], ['2026-11-16', 31], ['2026-11-23', 23]];
 
 interface TrendFixture {
   range: TrendsQuery['range'];
-  bars: { count: number; first: string; last: string; used: Slot[] };
-  kline: { count: number; first: string; last: string; used: Slot[] };
+  granularity: 'day' | 'week';
+  count: number;
+  first: string;
+  last: string;
+  used: BucketUsage[];
   alpha: number;
 }
 
 const trendFixtures: TrendFixture[] = [
   {
-    range: '7d', alpha: 43,
-    bars: { count: 7, first: '2026-11-19', last: '2026-11-25', used: last7Days },
-    kline: { count: 7, first: '2026-11-19', last: '2026-11-25', used: last7Days },
+    range: '7d', alpha: 43, granularity: 'day',
+    count: 7, first: '2026-11-19', last: '2026-11-25', used: last7Days,
   },
   {
-    range: '30d', alpha: 64,
-    bars: { count: 30, first: '2026-10-27', last: '2026-11-25', used: last30Days },
-    kline: { count: 30, first: '2026-10-27', last: '2026-11-25', used: last30Days },
+    range: '30d', alpha: 64, granularity: 'day',
+    count: 30, first: '2026-10-27', last: '2026-11-25', used: last30Days,
   },
   {
-    range: '90d', alpha: 78,
-    bars: { count: 90, first: '2026-08-28', last: '2026-11-25', used: last90Days },
-    kline: { count: 14, first: '2026-08-24', last: '2026-11-23', used: [['2026-08-24', [8]], ...busyWeeks] },
+    range: '90d', alpha: 78, granularity: 'day',
+    count: 90, first: '2026-08-28', last: '2026-11-25', used: last90Days,
   },
   {
-    range: '1y', alpha: 89,
-    bars: { count: 53, first: '2025-11-24', last: '2026-11-23', used: yearWeeks },
-    kline: { count: 53, first: '2025-11-24', last: '2026-11-23', used: yearWeeks },
+    range: '1y', alpha: 89, granularity: 'week',
+    count: 53, first: '2025-11-24', last: '2026-11-23', used: [['2025-11-24', 4], ...busyWeeks],
   },
   {
-    range: 'all', alpha: 111,
-    bars: { count: 54, first: '2025-11-17', last: '2026-11-23', used: [
-      ['2025-11-17', [13]], ['2025-11-24', [9, 4]], ...yearWeeks.slice(1),
-    ] },
-    kline: { count: 54, first: '2025-11-17', last: '2026-11-23', used: [
-      ['2025-11-17', [13]], ['2025-11-24', [9, 4]], ...yearWeeks.slice(1),
-    ] },
+    range: 'all', alpha: 111, granularity: 'week',
+    count: 54, first: '2025-11-17', last: '2026-11-23', used: [['2025-11-17', 13], ['2025-11-24', 13], ...busyWeeks],
   },
 ];
 
-it.each(trendFixtures)('$range 柱状和 K 线按本地日或周分桶，图例保留未选中的组', ({ range, bars, kline, alpha }) => {
+it.each(trendFixtures)('$range 柱状和折线按本地日或周统计全部系列的用量和费用', ({ range, granularity, count, first, last, used, alpha }) => {
   const samples: [number, number][] = [
     [+new Date(2025, 10, 19, 12), 13], [+new Date(2025, 10, 24, 12), 9], [+new Date(2025, 10, 26, 12), 4],
     [+new Date(2026, 7, 27, 12), 7], [+new Date(2026, 7, 28), 8],
@@ -187,42 +198,38 @@ it.each(trendFixtures)('$range 柱状和 K 线按本地日或周分桶，图例�
     event('out-of-range', november(26, 0), 'alpha', 999),
   ]);
   const options = deps(fakePricing({ cost: (_tool, model, counts) =>
-    model === 'beta' ? null : billableTokens(counts) * 2 }));
-  const query = { range, groupBy: 'model' as const, include: ['alpha'] };
-  const barData = getTrends(options, { ...query, chart: 'bars' });
-  const candleData = getTrends(options, { ...query, chart: 'kline' });
+    model === 'beta' ? null : billableTokens(counts) * (model === 'gamma' ? 3 : 2) }));
+  const trend = sharedTrend(options, { range, groupBy: 'model' });
   const legend = [{ id: 'alpha', tokens: alpha }, { id: 'beta', tokens: 250 }, { id: 'gamma', tokens: 80 }]
     .sort((a, b) => b.tokens - a.tokens);
-  expect(barData.series.map(({ id, tokens }) => ({ id, tokens }))).toEqual(legend);
-  expect(barData.series.find(({ id }) => id === 'beta')).toMatchObject({ costUsd: null, unpricedModels: ['beta'], unknownTokens: 0 });
-  expect(candleData.series).toEqual(barData.series);
-  expect(barData.kline).toBeNull();
-  expect(candleData.bars).toBeNull();
-  for (const [data, fixture, points] of [[barData, bars, barData.bars], [candleData, kline, candleData.kline]] as const) {
-    expect(points).toHaveLength(fixture.count);
-    expect(points?.[0]?.start).toBe(fixture.first);
-    expect(points?.at(-1)?.start).toBe(fixture.last);
-    expect(data.granularity).toBe(fixture.last === '2026-11-25' ? 'day' : 'week');
-    if (data.granularity === 'week') {
-      expect(points?.every(({ start }) => new Date(start + 'T00:00:00Z').getUTCDay() === 1)).toBe(true);
-    }
+  expect(trend.series.map(({ id, tokens }) => ({ id, tokens }))).toEqual(legend);
+  expect(trend.series.find(({ id }) => id === 'beta')).toMatchObject({ costUsd: null, unpricedModels: ['beta'], unknownTokens: 0 });
+  expect(trend.bars).toHaveLength(count);
+  expect(trend.bars[0]?.start).toBe(first);
+  expect(trend.bars.at(-1)?.start).toBe(last);
+  expect(trend.granularity).toBe(granularity);
+  if (granularity === 'week') {
+    expect(trend.bars.every(({ start }) => new Date(start + 'T00:00:00Z').getUTCDay() === 1)).toBe(true);
   }
-  expect(barData.bars?.filter(({ totalTokens }) => totalTokens > 0)).toEqual(bars.used.map(([start, slots]) => {
-    const tokens = slots.reduce((sum, value) => sum + value, 0);
-    return { start, totalTokens: tokens, costUsd: tokens * 2, bySeries: { alpha: tokens } };
+  expect(trend.bars.filter(({ totalTokens }) => totalTokens > 0)).toEqual(used.map(([start, tokens]) => {
+    if (start === '2026-11-23') {
+      const beta = granularity === 'week' ? 250 : 100;
+      return {
+        start, totalTokens: tokens + beta + 80, costUsd: tokens * 2 + 240,
+        bySeries: { alpha: tokens, beta, gamma: 80 }, costBySeries: { alpha: tokens * 2, beta: null, gamma: 240 },
+      };
+    }
+    if (start === '2026-11-25') {
+      return {
+        start, totalTokens: tokens + 150, costUsd: tokens * 2,
+        bySeries: { alpha: tokens, beta: 150 }, costBySeries: { alpha: tokens * 2, beta: null },
+      };
+    }
+    return { start, totalTokens: tokens, costUsd: tokens * 2, bySeries: { alpha: tokens }, costBySeries: { alpha: tokens * 2 } };
   }));
-  expect(barData.bars?.filter(({ totalTokens }) => totalTokens === 0)
-    .every(({ costUsd, bySeries }) => costUsd === 0 && Object.keys(bySeries).length === 0)).toBe(true);
-  expect(candleData.kline?.filter(({ totalTokens }) => totalTokens > 0)).toEqual(kline.used.map(([start, slots]) => {
-    const tokens = slots.reduce((sum, value) => sum + value, 0);
-    return {
-      start, totalTokens: tokens, costUsd: tokens * 2, activeSlots: slots.length,
-      open: slots[0], high: Math.max(...slots), low: Math.min(...slots), close: slots.at(-1),
-    };
-  }));
-  expect(candleData.kline?.filter(({ totalTokens }) => totalTokens === 0)
-    .every(({ costUsd, open, high, low, close, activeSlots }) =>
-      [costUsd, open, high, low, close, activeSlots].every((n) => n === 0))).toBe(true);
+  expect(trend.bars.filter(({ totalTokens }) => totalTokens === 0)
+    .every(({ costUsd, bySeries, costBySeries }) =>
+      costUsd === 0 && Object.keys(bySeries).length === 0 && Object.keys(costBySeries).length === 0)).toBe(true);
 });
 
 it('工具图例使用 gemini id，退路后全部范围从仍计入的最早一天开始', () => {
@@ -230,10 +237,10 @@ it('工具图例使用 gemini id，退路后全部范围从仍计入的最早一
     event('first', november(1), 'same-name', 40, { tool: 'antigravity' }),
     event('last', november(25, 12), 'same-name', 20, { tool: 'codex' }),
   ]);
-  const query: TrendsQuery = { range: 'all', chart: 'bars', groupBy: 'tool', include: ['gemini'] };
+  const query: TrendsQuery = { range: 'all', chart: 'bars', groupBy: 'tool' };
   const withGemini = getTrends(deps(), query);
-  expect(withGemini.bars?.[0]).toEqual({
-    start: '2026-10-26', totalTokens: 40, costUsd: 40, bySeries: { gemini: 40 },
+  expect(withGemini.bars[0]).toEqual({
+    start: '2026-10-26', totalTokens: 40, costUsd: 40, bySeries: { gemini: 40 }, costBySeries: { gemini: 40 },
   });
   expect(withGemini.series.map(({ id }) => id)).toEqual(['gemini', 'codex']);
   expect(getOverview(deps()).byModel).toEqual([
@@ -243,7 +250,9 @@ it('工具图例使用 gemini id，退路后全部范围从仍计入的最早一
   const fallback = getTrends({ ...deps(), gemini }, query);
   expect(fallback.gemini).toEqual(gemini);
   expect(fallback.series.map(({ id, tokens }) => ({ id, tokens }))).toEqual([{ id: 'codex', tokens: 20 }]);
-  expect(fallback.bars).toEqual([{ start: '2026-11-23', totalTokens: 0, costUsd: 0, bySeries: {} }]);
+  expect(fallback.bars).toEqual([{
+    start: '2026-11-23', totalTokens: 20, costUsd: 20, bySeries: { codex: 20 }, costBySeries: { codex: 20 },
+  }]);
 });
 
 it.each([
@@ -262,26 +271,30 @@ it.each([
   ]);
   const options = deps(fakePricing(), +new Date(2026, month, day + 1, 12));
   expect(getOverview(options).heatmap.slice(-3).map((cell) => cell.tokens)).toEqual([100, tokens, 200]);
-  const trend = getTrends(options, { range: '30d', chart: 'kline', groupBy: 'tool', include: null });
-  expect(trend.kline?.at(-2)).toEqual({
-    start: label, totalTokens: tokens, costUsd: tokens, activeSlots: hours, open: 1, low: 1, high: hours, close: hours,
+  const trend = sharedTrend(options, { range: '30d', groupBy: 'tool' });
+  expect(trend.bars.slice(-3).map((bar) => bar.totalTokens)).toEqual([100, tokens, 200]);
+  expect(trend.bars.at(-2)).toEqual({
+    start: label, totalTokens: tokens, costUsd: tokens, bySeries: { claude: tokens }, costBySeries: { claude: tokens },
   });
 });
 
-it('按本地整点和午夜分桶（支持半小时时区）', () => {
+it('半小时时区按本地午夜分桶', () => {
   // 默认 Vitest fork 可在测试内切换时区。线程模式则从启动进程继承 TZ。
   vi.stubEnv('TZ', 'Asia/Kolkata');
   const start = november(25, 0);
+  expect(new Date(start).getTimezoneOffset()).toBe(-330);
   store.upsertEvents([
     event('yesterday', start - 1, 'fixture', 100),
     event('zero', start, 'fixture', 2),
-    event('same-hour', november(25, 0, 45), 'fixture', 3),
+    event('after-midnight', november(25, 0, 45), 'fixture', 3),
     event('one', november(25, 1), 'fixture', 7),
   ]);
   expect(getOverview(deps()).heatmap.slice(-2).map((cell) => cell.tokens)).toEqual([100, 12]);
-  expect(getTrends(deps(), { range: '7d', chart: 'kline', groupBy: 'tool', include: null }).kline?.at(-1)).toEqual({
-    start: '2026-11-25', totalTokens: 12, costUsd: 12, activeSlots: 2, open: 5, low: 5, high: 7, close: 7,
-  });
+  const trend = sharedTrend(deps(), { range: '7d', groupBy: 'tool' });
+  expect(trend.bars.slice(-2)).toEqual([
+    { start: '2026-11-24', totalTokens: 100, costUsd: 100, bySeries: { claude: 100 }, costBySeries: { claude: 100 } },
+    { start: '2026-11-25', totalTokens: 12, costUsd: 12, bySeries: { claude: 12 }, costBySeries: { claude: 12 } },
+  ]);
 });
 
 it('按工具按模型厂商分：Zed 的用量按模型名归到 DeepSeek、Claude、GPT、Gemini 或其他，趋势图同样分', () => {
@@ -298,8 +311,13 @@ it('按工具按模型厂商分：Zed 的用量按模型名归到 DeepSeek、Cla
     ['claude', 'claude', 130], ['deepseek', 'deepseek', 50], ['codex', 'codex', 20], ['gemini', 'gemini', 10], ['other', 'other', 5],
   ]);
   expect(overview.byModel.find(({ id }) => id === 'deepseek/deepseek-v4-flash')?.tool).toBe('deepseek');
-  const trends = getTrends(deps(), { groupBy: 'tool', chart: 'bars', range: '7d', include: null });
+  const trends = sharedTrend(deps(), { groupBy: 'tool', range: '7d' });
   expect(trends.series.map(({ id }) => id)).toEqual(['claude', 'deepseek', 'codex', 'gemini', 'other']);
+  expect(trends.bars.at(-2)).toEqual({
+    start: '2026-11-24', totalTokens: 215, costUsd: 215,
+    bySeries: { claude: 130, deepseek: 50, codex: 20, gemini: 10, other: 5 },
+    costBySeries: { claude: 130, deepseek: 50, codex: 20, gemini: 10, other: 5 },
+  });
   expect(usedModels(store)).toContainEqual({ tool: 'zed', model: 'deepseek/deepseek-v4-flash', tokens: 50 });
 });
 
@@ -318,7 +336,7 @@ it('没写模型名的用量照常计入，但不算「没单价的模型」，�
   expect(overview.byModel.find(({ id }) => id === 'unknown')).toMatchObject({ tokens: 50, costUsd: null, unpricedModels: [], unknownTokens: 50 });
   expect(overview.byModel.some(({ id }) => id === 'gemini-model-0')).toBe(false);
   expect(overview.byTool.find(({ id }) => id === 'codex')).toMatchObject({ costUsd: null, unpricedModels: ['unlisted'], unknownTokens: 30 });
-  const trends = getTrends(deps(pricing), { groupBy: 'model', chart: 'bars', range: '7d', include: null });
+  const trends = getTrends(deps(pricing), { groupBy: 'model', chart: 'bars', range: '7d' });
   expect(trends.series.find(({ id }) => id === 'unknown')).toMatchObject({ tokens: 50, unknownTokens: 50 });
   expect(usedModels(store).map(({ model }) => model).sort()).toEqual(['alpha', 'unlisted']);
 });

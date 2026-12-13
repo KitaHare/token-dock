@@ -1,5 +1,5 @@
 import type {
-  BreakdownItem, CostSummary, OverviewData, TrendBar, TrendCandle, TrendGroupBy, TrendsData, TrendsQuery, UsageToolId,
+  BreakdownItem, CostSummary, OverviewData, TrendBar, TrendGroupBy, TrendsData, TrendsQuery, UsageToolId,
 } from '../../shared/contracts';
 import type { UsageStore } from '../storage/usage-store';
 import type { PricingLookup, Tool } from '../types';
@@ -16,7 +16,6 @@ export interface DashboardDeps {
 
 const rangeDays = { '7d': 7, '30d': 30, '90d': 90, '1y': 365 } as const;
 const minute = 60_000;
-const hour = 60 * minute;
 
 interface PricedUsage {
   bucket: number;
@@ -148,24 +147,6 @@ function calendarDays(first: Date, today: Date): Date[] {
   return days;
 }
 
-function nextHourBoundary(start: number, end: number): number {
-  const time = new Date(start);
-  const elapsed = time.getMinutes() * minute + time.getSeconds() * 1000 + time.getMilliseconds();
-  const next = Math.min(start + hour - elapsed, end);
-  const offset = time.getTimezoneOffset();
-  if (new Date(next).getTimezoneOffset() === offset) return next;
-
-  // 换时处另开一桶，秋季重复的小时按实际先后各算一次。
-  let before = start;
-  let after = next;
-  while (after - before > 1) {
-    const middle = before + Math.floor((after - before) / 2);
-    if (new Date(middle).getTimezoneOffset() === offset) before = middle;
-    else after = middle;
-  }
-  return after;
-}
-
 export function getOverview({ store, pricing, now, gemini }: DashboardDeps): OverviewData {
   const generatedAt = now();
   const today = startOfDay(generatedAt);
@@ -224,33 +205,34 @@ export function getOverview({ store, pricing, now, gemini }: DashboardDeps): Ove
   };
 }
 
-function trendBar(start: string, slots: PricedUsage[][], groupBy: TrendGroupBy): TrendBar {
-  const totals = emptyTotals();
-  const bySeries = new Map<string, number>();
-  for (const slot of slots) {
-    for (const usage of slot) {
-      addUsage(totals, usage);
+function trendBar(start: string, days: PricedUsage[][], groupBy: TrendGroupBy): TrendBar {
+  let totalTokens = 0;
+  let totalUsd: number | null = null;
+  const seriesTotals = new Map<string, { tokens: number; usd: number | null }>();
+  for (const day of days) {
+    for (const usage of day) {
       const id = seriesId(groupBy, usage);
-      bySeries.set(id, (bySeries.get(id) ?? 0) + usage.tokens);
+      let series = seriesTotals.get(id);
+      if (!series) {
+        series = { tokens: 0, usd: null };
+        seriesTotals.set(id, series);
+      }
+      totalTokens += usage.tokens;
+      series.tokens += usage.tokens;
+      if (usage.tokens !== 0 && usage.usd !== null) {
+        totalUsd = (totalUsd ?? 0) + usage.usd;
+        series.usd = (series.usd ?? 0) + usage.usd;
+      }
     }
   }
-  return { start, totalTokens: totals.tokens, costUsd: costUsd(totals), bySeries: Object.fromEntries(bySeries) };
-}
-
-function trendCandle(start: string, slots: PricedUsage[][]): TrendCandle {
-  const totals = emptyTotals();
-  const active: number[] = [];
-  for (const slot of slots) {
-    const previous = totals.tokens;
-    for (const usage of slot) addUsage(totals, usage);
-    const tokens = totals.tokens - previous;
-    if (tokens > 0) active.push(tokens);
+  const bySeries: TrendBar['bySeries'] = Object.create(null);
+  const costBySeries: TrendBar['costBySeries'] = Object.create(null);
+  for (const [id, series] of seriesTotals) {
+    if (series.tokens <= 0) continue;
+    bySeries[id] = series.tokens;
+    costBySeries[id] = series.usd;
   }
-  return {
-    start, open: active[0] ?? 0, high: active.length ? Math.max(...active) : 0,
-    low: active.length ? Math.min(...active) : 0, close: active.at(-1) ?? 0,
-    totalTokens: totals.tokens, costUsd: costUsd(totals), activeSlots: active.length,
-  };
+  return { start, totalTokens, costUsd: totalTokens === 0 ? 0 : totalUsd, bySeries, costBySeries };
 }
 
 export function getTrends({ store, pricing, now, gemini }: DashboardDeps, query: TrendsQuery): TrendsData {
@@ -259,11 +241,10 @@ export function getTrends({ store, pricing, now, gemini }: DashboardDeps, query:
   const first = query.range === 'all'
     ? startOfDay(store.firstUsageTs(gemini.included) ?? timestamp)
     : shiftDay(today, 1 - rangeDays[query.range]);
-  const byHour = query.chart === 'kline' && (query.range === '7d' || query.range === '30d');
-  const granularity = query.range === '7d' || query.range === '30d' || (query.range === '90d' && query.chart === 'bars')
+  const granularity = query.range === '7d' || query.range === '30d' || query.range === '90d'
     ? 'day' : 'week';
   const periods = new Map<string, PricedUsage[][]>();
-  const slots: PricedUsage[][] = [];
+  const usageByDay: PricedUsage[][] = [];
   const boundaries: number[] = [];
   for (const day of calendarDays(first, today)) {
     const label = dateLabel(granularity === 'day' ? day : monday(day));
@@ -272,30 +253,25 @@ export function getTrends({ store, pricing, now, gemini }: DashboardDeps, query:
       period = [];
       periods.set(label, period);
     }
-    const end = shiftDay(day, 1).getTime();
-    for (let start = day.getTime(); start < end; start = byHour ? nextHourBoundary(start, end) : end) {
-      const usage: PricedUsage[] = [];
-      boundaries.push(start);
-      slots.push(usage);
-      period.push(usage);
-    }
+    // 同一周内的日桶汇入同一个周期，首周只统计查询范围内的日期。
+    const usage: PricedUsage[] = [];
+    boundaries.push(day.getTime());
+    usageByDay.push(usage);
+    period.push(usage);
   }
   boundaries.push(shiftDay(today, 1).getTime());
 
   const groups = new Map<string, BreakdownTotals>();
-  const include = query.include === null ? null : new Set(query.include);
   let rangeTokens = 0;
   for (const usage of priceUsageBuckets(store, boundaries, pricing, gemini.included, query.range === 'all')) {
-    const id = seriesId(query.groupBy, usage);
-    addBreakdown(groups, id, usage);
+    addBreakdown(groups, seriesId(query.groupBy, usage), usage);
     rangeTokens += usage.tokens;
-    if (include === null || include.has(id)) slots[usage.bucket]!.push(usage);
+    usageByDay[usage.bucket]!.push(usage);
   }
 
   return {
     query, granularity, gemini, series: breakdownItems(groups, rangeTokens),
-    bars: query.chart === 'bars' ? Array.from(periods, ([start, period]) => trendBar(start, period, query.groupBy)) : null,
-    kline: query.chart === 'kline' ? Array.from(periods, ([start, period]) => trendCandle(start, period)) : null,
+    bars: Array.from(periods, ([start, period]) => trendBar(start, period, query.groupBy)),
   };
 }
 
