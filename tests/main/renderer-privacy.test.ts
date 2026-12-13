@@ -59,7 +59,8 @@ const app = Object.assign(new EventEmitter(), {
   whenReady: vi.fn(async () => {}),
 });
 const core = Object.assign(new EventEmitter(), { postMessage: vi.fn() });
-const powerMonitor = Object.assign(new EventEmitter(), { getSystemIdleState: () => 'locked', getSystemIdleTime: () => 0 });
+const getSystemIdleState = vi.fn(() => 'locked');
+const powerMonitor = Object.assign(new EventEmitter(), { getSystemIdleState, getSystemIdleTime: () => 0 });
 type IpcListener = (event: { sender: TestWindow['webContents']; senderFrame: { url: string } | null }, ...args: unknown[]) => unknown;
 type RequestListener = (details: { url: string }, callback: (response: { cancel: boolean }) => void) => void;
 const handle = vi.fn<(channel: string, listener: IpcListener) => void>();
@@ -132,6 +133,7 @@ const originalListeners = new Map<string, Set<Function>>();
 beforeEach(() => {
   mockSettings = DEFAULT_SETTINGS;
   unsupportedUpdates = false;
+  getSystemIdleState.mockReset().mockReturnValue('locked');
   for (const event of processEvents) originalListeners.set(event, new Set(processEmitter.listeners(event)));
   vi.resetModules();
   vi.clearAllMocks();
@@ -360,7 +362,8 @@ it('固定快照优先，取消固定后会话过滤继续作用于核心快照'
 
 const devUrl = 'http://127.0.0.1:5173/';
 
-it.skipIf(process.platform !== 'win32')('电源自愈只通知数据核心恢复一次，迟到的唤醒和解锁不重复通知', async () => {
+it.skipIf(process.platform !== 'win32' && process.platform !== 'darwin')('电源自愈只通知数据核心恢复一次，迟到的唤醒和解锁不重复通知', async () => {
+  if (process.platform === 'darwin') getSystemIdleState.mockReturnValue('active');
   await startMain(true);
   const { POWER_RECHECK_MS } = await import('../../src/main/window-manager');
   core.postMessage.mockClear();
