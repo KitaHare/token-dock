@@ -16,7 +16,7 @@ import type { Settings } from '../../shared/contracts';
 import { rawRequest } from '../net/raw-request';
 import { listAntigravityServers, readDeepSeekKey } from '../platform';
 import { setDeepSeekKeyInjected } from '../deepseek-key';
-import { readCodexRateLimits } from './codex-appserver';
+import { readCodexRateLimits, setCodexClientVersion } from './codex-appserver';
 import { CoreHost } from './host';
 import type { FromCore, ToCore } from './protocol';
 
@@ -37,6 +37,7 @@ port.on('message', (e: { data: ToCore }) => {
   if (msg.type === 'init' && !host) {
     const { paths, settings } = msg;
     setDeepSeekKeyInjected(msg.deepseekKeyInjected);
+    setCodexClientVersion(msg.appVersion);
     store = UsageStore.open(paths.db);
     const http = createGuardedHttp(rawRequest);
     const engine = new IngestEngine({ store, roots: { claudeProjects: paths.claudeProjects, codexRoots: paths.codexRoots } });

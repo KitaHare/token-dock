@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { findCodexExe, readCodexRateLimits } from '../../src/main/core-host/codex-appserver';
+import { findCodexExe, readCodexRateLimits, setCodexClientVersion } from '../../src/main/core-host/codex-appserver';
 
 const dir = mkdtempSync(join(tmpdir(), 'tokendock-appserver-'));
 // 跑完删掉假脚本，不在系统临时目录里留文件夹（2026-11-27 发现每跑一次留一个）
@@ -45,6 +45,25 @@ describe('找 codex.exe', () => {
 });
 
 describe('和 app-server 对话', () => {
+  it('initialize 的 clientInfo.version 默认是 0.0.0，设置后使用传入的 TokenDock 版本', async () => {
+    const script = fakeServer('version', `
+function on(msg) {
+  if (msg.method === 'initialize') out({ id: msg.id, result: {} });
+  if (msg.method === 'account/rateLimits/read') {
+    const init = seen.find((m) => m.method === 'initialize');
+    out({ id: msg.id, result: init.params.clientInfo.version });
+  }
+}`);
+    const readVersion = () => readCodexRateLimits(process.execPath, [script], 10_000);
+    expect(await readVersion()).toBe('0.0.0');
+    try {
+      setCodexClientVersion('1.2.3');
+      expect(await readVersion()).toBe('1.2.3');
+    } finally {
+      setCodexClientVersion('0.0.0');
+    }
+  });
+
   it('假 app-server 只收到白名单环境和 Windows 空值例外，变量名保留大小写', async () => {
     const accountNames = ['LOGONSERVER', 'USERDOMAIN', 'USERNAME'];
     const script = fakeServer('environment', `

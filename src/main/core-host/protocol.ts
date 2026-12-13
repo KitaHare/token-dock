@@ -34,7 +34,15 @@ export type CoreQuery =
 export type CoreQueryResult = OverviewData | TrendsData | PricingState;
 
 export type ToCore =
-  | { type: 'init'; settings: Settings; paths: CorePaths; /** 主进程启动时判断的：环境里的 DeepSeek Key 是另外注入的。 */ deepseekKeyInjected: boolean }
+  | {
+      type: 'init';
+      settings: Settings;
+      paths: CorePaths;
+      /** 主进程启动时判断的：环境里的 DeepSeek Key 是另外注入的。 */
+      deepseekKeyInjected: boolean;
+      /** 主进程 app.getVersion() 取得的版本号，给 codex app-server 的 clientInfo.version 用。 */
+      appVersion: string;
+    }
   | { type: 'settings'; settings: Settings }
   | { type: 'refresh'; id: number }
   | { type: 'query'; id: number; query: CoreQuery }

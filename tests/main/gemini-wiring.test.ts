@@ -3,6 +3,7 @@ import { mkdirSync, statSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it, vi } from 'vitest';
+import { setCodexClientVersion } from '../../src/main/core-host/codex-appserver';
 import { CoreHost } from '../../src/main/core-host/host';
 import type { CorePaths, ToCore } from '../../src/main/core-host/protocol';
 import { DEFAULT_SETTINGS } from '../../src/shared/contracts';
@@ -11,7 +12,7 @@ import { makeTempDirectory, removeTempDirectory } from '../fixtures/usage/fixtur
 vi.mock('../../src/main/net/raw-request', () => ({ rawRequest: vi.fn() }));
 vi.mock('../../src/main/win32/processes', () => ({ listAntigravityServers: async () => [] }));
 vi.mock('../../src/main/win32/registry', () => ({ readDeepSeekKey: () => null }));
-vi.mock('../../src/main/core-host/codex-appserver', () => ({ readCodexRateLimits: async () => null }));
+vi.mock('../../src/main/core-host/codex-appserver', () => ({ readCodexRateLimits: async () => null, setCodexClientVersion: vi.fn() }));
 
 function stepMetadata(ts: number): Buffer {
   const timestamp = [8]; // Timestamp.seconds 的 varint 标签
@@ -70,7 +71,8 @@ it('主进程同一拍先读摘要状态，IDLE 会话只有指纹变化时不�
     `);
 
     await import('../../src/main/core-host/index');
-    send({ type: 'init', settings: DEFAULT_SETTINGS, paths, deepseekKeyInjected: false });
+    send({ type: 'init', settings: DEFAULT_SETTINGS, paths, deepseekKeyInjected: false, appVersion: '1.2.3' });
+    expect(setCodexClientVersion).toHaveBeenCalledWith('1.2.3');
     const host = startup.mock.contexts[0] as CoreHost;
     await startup.mock.results[0]?.value;
     await host.backfillDone;

@@ -143,7 +143,7 @@ function startCore(): void {
       setTimeout(startCore, 2000 * coreRestarts);
     }
   });
-  child.postMessage({ type: 'init', settings: store.get(), paths, deepseekKeyInjected } satisfies ToCore);
+  child.postMessage({ type: 'init', settings: store.get(), paths, deepseekKeyInjected, appVersion: app.getVersion() } satisfies ToCore);
   if (systemSuspended || screenLocked) child.postMessage({ type: 'power', active: false } satisfies ToCore);
 }
 
