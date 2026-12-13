@@ -130,14 +130,16 @@ export class WindowManager {
       if (this.hover?.pinned) this.unpin();
     });
     this.dock.on('session-end', () => {
-      if (IS_WIN) this.deps.log('收到系统会话结束通知 session-end');
+      if (IS_WIN || IS_MAC) this.deps.log('收到系统会话结束通知 session-end');
       this.dispose();
     });
-
-    if (IS_WIN) {
+    if (IS_WIN || IS_MAC) {
       this.dock.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
         this.deps.log(`小条渲染进程退出 render-process-gone reason=${reason} exitCode=${exitCode}`);
       });
+    }
+
+    if (IS_WIN) {
       // 系统设置变了（透明效果、主题、高对比度、节能）：重新判断磨砂
       for (const msg of [WM_SETTINGCHANGE, WM_DWMCOMPOSITIONCHANGED, WM_POWERBROADCAST]) {
         this.dock.hookWindowMessage(msg, () => this.scheduleGlass('系统设置变化'));
@@ -456,7 +458,7 @@ export class WindowManager {
   }
 
   private logLayoutSkip(reason: string): void {
-    if (!IS_WIN || this.lastLayoutSkip === reason) return;
+    if (!(IS_WIN || IS_MAC) || this.lastLayoutSkip === reason) return;
     this.lastLayoutSkip = reason;
     this.deps.log(`跳过小条布局，${reason}`);
   }
@@ -529,6 +531,11 @@ export class WindowManager {
     this.dock.showInactive();
     if (IS_WIN && this.effectiveSettings().layer !== 'appbar') {
       this.dock.setAlwaysOnTop(true);
+      this.dock.moveTop();
+    } else if (IS_MAC) {
+      // macOS 上不能裸调 setAlwaysOnTop(true)（会把层级降回 floating，导致全屏空间呼不出），
+      // 须重申 modal-panel 与全工作区可见后再置顶。
+      this.configureMacOverlay(this.dock, 'modal-panel');
       this.dock.moveTop();
     }
     // 隐藏后再显示时重设一次磨砂（系统重建窗口表面后模糊可能丢）
@@ -637,25 +644,33 @@ export class WindowManager {
 
   private powerChanged(event: string): void {
     if (IS_WIN || IS_MAC) this.deps.log(`电源通知 ${event} suspended=${this.suspended} screenLocked=${this.screenLocked}`);
-    if (!IS_WIN || this.disposed) return;
+    if (!(IS_WIN || IS_MAC) || this.disposed) return;
     if (!this.isPowerPaused()) return this.stopPowerRecheck();
     if (this.powerRecheckTimer) return;
 
-    // Windows 可能漏发恢复通知，或在唤醒后才送达暂停通知。仅在确认有活动时解除暂停。
+    // 电源/锁屏通知可能漏发或乱序（如唤醒后才送达暂停通知）。仅在确认未锁屏且近期有活动时解除暂停。
     this.powerRecheckTimer = setInterval(() => {
       if (this.disposed || !this.isPowerPaused()) return this.stopPowerRecheck();
-      // 漏掉解锁通知时 Chromium 的锁屏缓存也可能没更新，优先用实时会话状态。
-      const locked = isSessionLocked();
-      if (locked === true) return;
-      if (locked === null && !this.loggedSessionFallback) {
-        this.loggedSessionFallback = true;
-        this.deps.log('会话锁定状态查询失败，改用 getSystemIdleState');
+      let active: boolean;
+      let source: string;
+      if (IS_WIN) {
+        // Windows 漏掉解锁通知时 Chromium 的锁屏缓存也可能没更新，优先用实时会话状态。
+        const locked = isSessionLocked();
+        if (locked === true) return;
+        if (locked === null && !this.loggedSessionFallback) {
+          this.loggedSessionFallback = true;
+          this.deps.log('会话锁定状态查询失败，改用 getSystemIdleState');
+        }
+        active = locked === null
+          ? powerMonitor.getSystemIdleState(POWER_RECHECK_IDLE_SECONDS) === 'active'
+          : powerMonitor.getSystemIdleTime() < POWER_RECHECK_IDLE_SECONDS;
+        source = locked === null ? 'getSystemIdleState' : '会话查询';
+      } else {
+        // macOS 上 Chromium 的 getSystemIdleState 直接查询 CoreGraphics 会话锁屏状态与实时 HID 空闲时间，不依赖缓存通知。
+        active = powerMonitor.getSystemIdleState(POWER_RECHECK_IDLE_SECONDS) === 'active';
+        source = 'getSystemIdleState';
       }
-      const active = locked === null
-        ? powerMonitor.getSystemIdleState(POWER_RECHECK_IDLE_SECONDS) === 'active'
-        : powerMonitor.getSystemIdleTime() < POWER_RECHECK_IDLE_SECONDS;
       if (!active) return;
-      const source = locked === null ? 'getSystemIdleState' : '会话查询';
       this.deps.log(`电源自愈，清除前 suspended=${this.suspended} screenLocked=${this.screenLocked} 依据=${source}`);
       this.suspended = false;
       this.screenLocked = false;
@@ -726,7 +741,7 @@ export class WindowManager {
     const d = this.cachedDisplay ?? this.display();
     const p = screen.getCursorScreenPoint();
     const now = Date.now();
-    if (IS_WIN) this.lastAutohideTickAt = now;
+    if (IS_WIN || IS_MAC) this.lastAutohideTickAt = now;
     if (this.collapsed) {
       if (inHotZone(s.orientation, p, d.bounds, d.workArea)) {
         this.clearAutohideIdle();
@@ -841,9 +856,15 @@ export class WindowManager {
     const { layer, orientation } = this.effectiveSettings();
     const visible = (win: BrowserWindow | null) => !!win && !win.isDestroyed() && win.isVisible();
     const metrics = (d: Electron.Display | null) => d && { bounds: d.bounds, workArea: d.workArea, scaleFactor: d.scaleFactor };
+    const sessionLocked = IS_WIN
+      ? isSessionLocked()
+      : (() => {
+        const state = powerMonitor.getSystemIdleState?.(POWER_RECHECK_IDLE_SECONDS) ?? 'unknown';
+        return state === 'locked' ? true : state === 'unknown' ? null : false;
+      })();
     this.deps.log(`打开设置前的小条诊断 ${JSON.stringify({
       layer, orientation, collapsed: this.collapsed, suspended: this.suspended, screenLocked: this.screenLocked,
-      sessionLocked: isSessionLocked(), disposed: this.disposed,
+      sessionLocked, disposed: this.disposed,
       autohideTimer: this.autohideTimer !== null, autohideDelayMs: this.autohideDelayMs,
       lastTickAgoMs: this.lastAutohideTickAt === null ? null : Date.now() - this.lastAutohideTickAt,
       powerRecheckTimer: this.powerRecheckTimer !== null,
@@ -854,7 +875,7 @@ export class WindowManager {
   }
 
   openSettings(tab?: SettingsTab): void {
-    if (IS_WIN) this.logDockState();
+    if (IS_WIN || IS_MAC) this.logDockState();
     if (this.settingsWin && !this.settingsWin.isDestroyed()) {
       if (tab) this.settingsWin.webContents.send(IPC.settingsTab, tab);
       this.settingsWin.show();
@@ -1124,7 +1145,7 @@ export class WindowManager {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (IS_WIN) {
+    if (IS_WIN || IS_MAC) {
       this.deps.log('释放窗口管理器 dispose');
       this.stopPowerRecheck();
       this.destroyEdge();
