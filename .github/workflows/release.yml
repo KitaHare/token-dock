@@ -1,5 +1,6 @@
 # 发布草稿：推送 v* 标签或维护者手动触发时，在干净的 Windows 和 macOS 上各自运行检查、打包并生成 .zip + .sha256，
 # 上传到同一个 Draft Release，确认无误、补好说明后由维护者手动点 Publish。
+# 推标签时若 Release 已正式发布就跳过打包（在网页上点发布时建的标签会再触发一次）。
 # 绝不在 pull_request 上运行；沿用 checks.yml 相同的 GitHub 官方动作与完整提交号固定。
 name: 发布整合包
 
@@ -17,8 +18,38 @@ on:
 permissions: {}
 
 jobs:
+  gate:
+    name: 看 Release 是否已正式发布
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          SKIP=false
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            IS_DRAFT="$(timeout 60 gh release view "$TAG" --repo "$REPO" --json isDraft -q .isDraft 2>/dev/null)" || IS_DRAFT=unknown
+            if [[ "$IS_DRAFT" == "false" ]]; then
+              SKIP=true
+              echo "$TAG 已经正式发布（在网页上点发布时建的标签触发了这次运行），不再打包。" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
+
   windows:
     name: Windows 整合包
+    needs: gate
+    if: needs.gate.outputs.skip != 'true'
     runs-on: windows-2025
     timeout-minutes: 25
     permissions:

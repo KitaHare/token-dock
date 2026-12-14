@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { findCodexExe, readCodexRateLimits } from '../../src/main/core-host/codex-appserver';
+import { findCodexExe, readCodexRateLimits, setCodexClientVersion } from '../../src/main/core-host/codex-appserver';
 
 const dir = mkdtempSync(join(tmpdir(), 'tokendock-appserver-'));
 // 跑完删掉假脚本，不在系统临时目录里留文件夹（2026-11-27 发现每跑一次留一个）
@@ -45,6 +45,25 @@ describe('找 codex.exe', () => {
 });
 
 describe('和 app-server 对话', () => {
+  it('initialize 的 clientInfo.version 默认是 0.0.0，设置后使用传入的 TokenDock 版本', async () => {
+    const script = fakeServer('version', `
+function on(msg) {
+  if (msg.method === 'initialize') out({ id: msg.id, result: {} });
+  if (msg.method === 'account/rateLimits/read') {
+    const init = seen.find((m) => m.method === 'initialize');
+    out({ id: msg.id, result: init.params.clientInfo.version });
+  }
+}`);
+    const readVersion = () => readCodexRateLimits(process.execPath, [script], 10_000);
+    expect(await readVersion()).toBe('0.0.0');
+    try {
+      setCodexClientVersion('1.2.3');
+      expect(await readVersion()).toBe('1.2.3');
+    } finally {
+      setCodexClientVersion('0.0.0');
+    }
+  });
+
   it('假 app-server 只收到白名单环境和 Windows 空值例外，变量名保留大小写', async () => {
     const accountNames = ['LOGONSERVER', 'USERDOMAIN', 'USERNAME'];
     const script = fakeServer('environment', `
@@ -111,11 +130,14 @@ function on(msg) {
     expect(result).toEqual({ rateLimitResetCredits: { availableCount: 2 }, sawInitialized: true, declined: true });
   });
 
+  // 「读一半关掉输入」要等满 3 秒超时，再加起 4 个子进程，单独跑就要 4 秒多；满负荷时默认 5 秒不够
   it('对方报错、一启动就退出、读一半关掉输入：都返回 null，不抛错', async () => {
     const error = fakeServer('error', `function on(msg) { out({ id: msg.id, error: { code: 1, message: 'not logged in' } }); }`);
     expect(await readCodexRateLimits(process.execPath, [error], 10_000)).toBeNull();
     const exits = fakeServer('exits', `function on() {} process.exit(3);`);
+    const t0 = Date.now();
     expect(await readCodexRateLimits(process.execPath, [exits], 10_000)).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(5_000); // 收到退出就该返回，不能等满 10 秒
     // 回完 initialize 就关掉自己的输入、但进程还活着：客户端接着写会碰到断开的管道
     const closes = fakeServer('closes', `
 function on(msg) {
@@ -126,7 +148,7 @@ function on(msg) {
     const quits = fakeServer('quits', `function on(msg) { if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\\n', () => process.exit(0)); }`);
     for (let i = 0; i < 5; i++) expect(await readCodexRateLimits(process.execPath, [quits], 3_000)).toBeNull();
     expect(await readCodexRateLimits(null)).toBeNull();
-  });
+  }, 15_000);
 
   it('不回话：到时间返回 null', async () => {
     const silent = fakeServer('silent', `function on() {} setTimeout(() => {}, 10000);`);

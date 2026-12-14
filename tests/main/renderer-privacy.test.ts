@@ -163,7 +163,7 @@ async function startMain(isPackaged: boolean, devUrl?: string): Promise<void> {
   app.isPackaged = isPackaged;
   vi.stubEnv('ELECTRON_RENDERER_URL', devUrl);
   await import('../../src/main/index');
-  await vi.waitFor(() => expect(core.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'init' })));
+  await vi.waitFor(() => expect(core.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'init', appVersion: app.getVersion() })));
 }
 
 function windowFor(view: ViewName): TestWindow {

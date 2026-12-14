@@ -128,6 +128,12 @@ export function findCodexExe(
   return null;
 }
 
+let codexClientVersion = '0.0.0';
+
+export function setCodexClientVersion(version: string): void {
+  codexClientVersion = version;
+}
+
 /** 读一次额度。没装 Codex、启动失败、超时、出错都返回 null（调用方保留上次的值）。 */
 export function readCodexRateLimits(exe: string | null = findCodexExe(), args: string[] = ['app-server'], timeoutMs = TIMEOUT_MS): Promise<unknown | null> {
   if (!exe) return Promise.resolve(null);
@@ -194,7 +200,7 @@ export function readCodexRateLimits(exe: string | null = findCodexExe(), args: s
     });
 
     void (async () => {
-      const init = await request('initialize', { clientInfo: { name: 'tokendock', title: 'TokenDock', version: '0.2.0' } });
+      const init = await request('initialize', { clientInfo: { name: 'tokendock', title: 'TokenDock', version: codexClientVersion } });
       if (init.error) return finish(null);
       send({ method: 'initialized' });
       const r = await request('account/rateLimits/read', {});
