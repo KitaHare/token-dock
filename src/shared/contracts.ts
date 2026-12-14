@@ -1,5 +1,5 @@
 // 界面（渲染进程）和主进程之间的数据结构。由主控 Claude 定死（第 01 轮 PLAN.md 2.3；第 02 轮 plan/02-frosted-glass/PLAN.md 2.3）。
-// 第二期的字段第 04 轮起都已接上数据；某一家没有的，值为 null / 空数组。
+// 第二期的字段都已接上数据；某一家没有的，值为 null / 空数组。
 
 export type ProviderId = 'claude' | 'codex' | 'gemini' | 'deepseek';
 export type DockOrientation = 'right' | 'top';
@@ -74,7 +74,7 @@ export interface ProviderCard {
    */
   notice: { title: string; text: string; badge: string } | null;
   updatedAt: string | null;
-  /** DeepSeek 一律为 null（本机没有它的用量日志）；Gemini 从 Antigravity 导入（R-020），Q-001 退路时为 null。 */
+  /** DeepSeek 的 tokens、costUsd 一律为 null、unpricedModels 为空数组（本机没有它的用量日志）；Gemini 从 Antigravity 导入（R-020），Q-001 退路时同样如此。 */
   // unpricedModels：有用量但没单价、没算进 costUsd 的模型（审查第 2 轮第 5 条，界面写「不含 N 个没单价的模型」）
   today: { tokens: number | null; costUsd: number | null; unpricedModels: string[] };
   month: { tokens: number | null; costUsd: number | null; unpricedModels: string[] };

@@ -135,7 +135,9 @@ function on(msg) {
     const error = fakeServer('error', `function on(msg) { out({ id: msg.id, error: { code: 1, message: 'not logged in' } }); }`);
     expect(await readCodexRateLimits(process.execPath, [error], 10_000)).toBeNull();
     const exits = fakeServer('exits', `function on() {} process.exit(3);`);
+    const t0 = Date.now();
     expect(await readCodexRateLimits(process.execPath, [exits], 10_000)).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(5_000); // 收到退出就该返回，不能等满 10 秒
     // 回完 initialize 就关掉自己的输入、但进程还活着：客户端接着写会碰到断开的管道
     const closes = fakeServer('closes', `
 function on(msg) {
