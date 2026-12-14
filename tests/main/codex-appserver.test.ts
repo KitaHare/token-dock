@@ -130,6 +130,7 @@ function on(msg) {
     expect(result).toEqual({ rateLimitResetCredits: { availableCount: 2 }, sawInitialized: true, declined: true });
   });
 
+  // 「读一半关掉输入」要等满 3 秒超时，再加起 4 个子进程，单独跑就要 4 秒多；满负荷时默认 5 秒不够
   it('对方报错、一启动就退出、读一半关掉输入：都返回 null，不抛错', async () => {
     const error = fakeServer('error', `function on(msg) { out({ id: msg.id, error: { code: 1, message: 'not logged in' } }); }`);
     expect(await readCodexRateLimits(process.execPath, [error], 10_000)).toBeNull();
@@ -145,7 +146,7 @@ function on(msg) {
     const quits = fakeServer('quits', `function on(msg) { if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\\n', () => process.exit(0)); }`);
     for (let i = 0; i < 5; i++) expect(await readCodexRateLimits(process.execPath, [quits], 3_000)).toBeNull();
     expect(await readCodexRateLimits(null)).toBeNull();
-  });
+  }, 15_000);
 
   it('不回话：到时间返回 null', async () => {
     const silent = fakeServer('silent', `function on() {} setTimeout(() => {}, 10000);`);
