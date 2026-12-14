@@ -14,10 +14,10 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
     <td align="center" valign="top" width="70%"><img src="docs/images/dashboard-overview.png" alt="仪表盘：概览" width="560"><br><b>仪表盘 · 概览</b>：总用量、折算费用、每天的热力图，以及各模型、各工具的占比。</td>
   </tr>
   <tr>
-    <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-bars.png" alt="仪表盘：趋势（柱状）" width="720"><br><b>仪表盘 · 趋势（柱状）</b>：每天用了多少 token，按模型或按工具分色，点图例可以只看其中几项。</td>
+    <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-bars.png" alt="仪表盘：趋势（柱状）" width="720"><br><b>仪表盘 · 趋势（柱状）</b>：每天用了多少 token，按模型或按工具分色；点图例加选或取消，双击只看它。</td>
   </tr>
   <tr>
-    <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-trends.png" alt="仪表盘：趋势（K 线）" width="720"><br><b>仪表盘 · 趋势（K 线）</b>：看每周用量的波动，最多、最少的一天和头尾两天各是多少。</td>
+    <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-trends.png" alt="仪表盘：趋势（折线）" width="720"><br><b>仪表盘 · 趋势（折线）</b>：每个模型或工具一条线，看各自用量的走势和对比；按模型超过 6 个时，默认只显示用量前 6 个。</td>
   </tr>
 </table>
 
@@ -41,7 +41,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 - **仪表盘**：
   - 总览：总 token、总费用、活跃天数、每天用量热力图、按模型和按工具的占比（按工具分 Claude、GPT、Gemini、DeepSeek、其他）；
   - 除了 Claude Code、Codex、Antigravity，也统计 [Zed](https://zed.dev) 编辑器自带 Agent 的用量；
-  - 趋势：柱状图或 K 线，时间范围从 7 天到全部。
+  - 趋势：柱状图或折线图，时间范围从 7 天到全部。
 - **费用**：
   - 按 LiteLLM 的公开价格表折算成美元，价格表每天更新一次；
   - 这是按 API 价格算的，不是订阅的实际花费。
@@ -239,12 +239,13 @@ Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带�
 - **单独放、可写、留空间**：一键更新会换掉整个程序文件夹，所以要把 TokenDock 单独放在一个文件夹里（比如 `D:\Apps\TokenDock` 或 `%LOCALAPPDATA%\Programs\TokenDock`），不要直接解压在盘根目录、用户文件夹、桌面、下载、文档、`Program Files`、`Windows` 或临时文件夹里，也不要往程序文件夹里放自己的文件。程序文件夹和它的上一级都要能写入，所在的盘至少留出安装包 4 倍（不少于 650 MB）的空间。不满足时 TokenDock 会说明原因，不会动程序文件夹。
 - **出问题会退回**：网络断开、校验不一致、文件被占用、被杀毒软件拦下时，会显示原因和「打开下载页面」按钮，可以去 GitHub 手动下载。新版本启动不起来时，会自动换回旧版本，并打开设置说明原因。
 
-**macOS（Apple 芯片）**：
+**macOS（Apple 芯片，v0.4.1 起）**：
 
 1. 从菜单栏图标的菜单里选「设置…」（或在小条上右键 →「设置…」），在「常规」页最下面点「检查更新」。同样**只有点了才联网**。
-2. 有新正式版时，TokenDock 会自动下载 `TokenDock-mac-arm64.zip`、核对 `.sha256` 校验值、用系统 `ditto` 解压并校验 `.app` 内部签名/符号链接与版本号，然后退出、替换 `TokenDock.app` 并自动重启。`~/.token-dock` 里的用量记录和设置不动。
+2. 有新正式版时，TokenDock 会自动下载 `TokenDock-mac-arm64.zip`、核对 `.sha256` 校验值、用系统 `ditto` 解压并检查 `.app` 的目录结构、符号链接、`Info.plist` 里的标识和版本号（安装包没有签名，不做签名校验），然后退出、替换 `TokenDock.app` 并自动重启。`~/.token-dock` 里的用量记录和设置不动。
 3. 需满足：`TokenDock.app` 放在当前用户有写权限的目录（例如 `/Applications`），且不在系统随机化路径（App Translocation）或只读磁盘映像内，所在磁盘至少留出安装包 4 倍（不少于 650 MB）空间；不要在 `TokenDock.app` 顶层混放其他文件。
-4. Intel 芯片的 Mac 不支持端内一键更新（设置里不显示「检查更新」），请按[方法三](#方法三从命令行安装从源码构建)从源码构建。
+4. v0.4.0 及更早的 Mac 版没有这个功能：先用上面的方法一或方法二装一次 v0.4.1 或更新的版本，以后才能一键更新。
+5. Intel 芯片的 Mac 不支持端内一键更新（设置里不显示「检查更新」），请按[方法三](#方法三从命令行安装从源码构建)从源码构建。
 
 ### 更新出问题怎么手动改回旧版
 
