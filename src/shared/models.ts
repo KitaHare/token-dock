@@ -6,6 +6,7 @@
  */
 export const MODEL_ALIASES: Readonly<Record<string, string>> = {
   'gemini-4-neon-control': 'gemini-4-neon',
+  'gemini-4-neon-b': 'gemini-4-neon',
   'gemini-4-argon-trial': 'gemini-4-argon',
 };
 

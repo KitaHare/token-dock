@@ -1,10 +1,11 @@
 // 五种窗口：小条、悬停卡、细线（自动隐藏收起时）、设置、仪表盘（第二期）。摆放、磨砂、圆角、悬停卡、自动隐藏都在这里。
 // 第 01 轮 PLAN.md 2.2；第 02 轮 plan/02-frosted-glass/PLAN.md 2.2；第 04 轮 plan/04-dashboard/PLAN.md 2.2；设计稿 design/draft-5、draft-8。
 import { release } from 'node:os';
-import { BrowserWindow, Menu, nativeTheme, powerMonitor, screen, type MenuItemConstructorOptions, type WebContents } from 'electron';
+import { BrowserWindow, Menu, nativeTheme, powerMonitor, screen, systemPreferences, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import type { AnchorRect, DashboardAction, DockEdge, DockOrientation, DockSnapshot, EdgeWindowMode, GlassStatus, HoverId, HoverState, ResizeEdge, Settings, SettingsTab, ViewName } from '../shared/contracts';
 import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, DOCK_HEIGHT, DOCK_WIDTH, HOVER_HIDE_DELAY, SETTINGS_WIDTH, dockLayoutKey } from '../shared/layout';
-import { cardRect, clampDockRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, resizeDash, snapDockToEdge, snapPreviewRect, toPx, type Rect } from './geometry';
+import { cardRect, clampDockRect, edgeHasSystemInset, edgeWindowRect, effectiveDockWorkArea, floatingDockRect, inHotZone, inSafeZone, resizeDash, snapDockToEdge, snapPreviewRect, toPx, type Rect } from './geometry';
+import { queryMacChromeVisibility, type MacChromeVisibility } from './darwin/processes';
 import { afterApply, decideGlass, describeGlass, windowsBuildOf } from './glass-policy';
 import type { SettingsStore } from './settings-store';
 import { trayIcon } from './tray-icon';
@@ -38,6 +39,17 @@ export const AUTOHIDE_NEAR_EDGE_PX = 160;
 export const AUTOHIDE_STILL_AFTER_MS = 2_000;
 export const DOCK_SNAP_ANIM_MS = 160;
 export const DOCK_SNAP_ANIM_FRAME_MS = 16;
+export const MAC_CHROME_WATCH_MS = 50;
+export const MAC_CHROME_TOP_FAST_MS = 25;
+export const MAC_CHROME_IDLE_WATCH_MS = 150;
+export const MAC_CHROME_QUERY_INTERVAL_MS = 200;
+export const MAC_CHROME_HOT_MS = 2_500;
+export const MAC_CHROME_PREEMPT_DELAY_MS = 50;
+export const MAC_CHROME_PREEMPT_TOP_DELAY_MS = 50;
+export const MAC_CHROME_PREEMPT_EXPAND_DELAY_MS = 180;
+export const MAC_CHROME_PREEMPT_HOLD_MS = 450;
+const MAC_CHROME_FOLLOWUP_MS = 500;
+const DEFAULT_MAC_CHROME: MacChromeVisibility = { dockVisible: true, menuBarVisible: true, safeAreaTop: 0 };
 
 export interface WindowManagerDeps {
   preload: string;
@@ -51,6 +63,8 @@ export interface WindowManagerDeps {
   log(line: string): void;
   /** 托盘菜单要跟着设置变（勾选项）。 */
   onMenuChanged(): void;
+  /** macOS 查询系统程序坞与菜单栏可见状态（测试可注入）。 */
+  queryMacChrome?(bounds: Rect): Promise<MacChromeVisibility | null>;
 }
 
 type Size = { width: number; height: number; key: string };
@@ -97,6 +111,19 @@ export class WindowManager {
   private snapPreviewEdge: DockEdge | null = null;
   private previewOwnsEdge = false;
   private cardShownRect: Rect | null = null;
+  private macChrome: MacChromeVisibility = { ...DEFAULT_MAC_CHROME };
+  private macChromeWatchedEdge: DockEdge | null = null;
+  private macChromeInFlight = false;
+  private macChromePending = false;
+  private macChromeTimer: ReturnType<typeof setTimeout> | null = null;
+  private macChromeFollowupTimer: ReturnType<typeof setTimeout> | null = null;
+  private macChromeHotUntil = 0;
+  private lastMacChromeQueryAt = 0;
+  private macChromePreemptEdge: DockEdge | null = null;
+  private macChromePreemptUntil = 0;
+  private macChromeEdgePushSince: number | null = null;
+  private macChromeLeftEdge = true;
+  private spaceSubId: number | null = null;
 
   private appbar: AppBar | null = null;
   private collapsed = false;
@@ -167,6 +194,12 @@ export class WindowManager {
       // 在别的应用的全屏空间里隐藏后再 showInactive 不会显示，全屏下自动隐藏就呼不出小条（2026-11-30 本机实测）。
       // modal-panel 只比 floating 高一级，仍在菜单栏和弹出菜单下面。
       this.configureMacOverlay(this.dock, 'modal-panel');
+      if (typeof systemPreferences?.subscribeWorkspaceNotification === 'function') {
+        this.spaceSubId = systemPreferences.subscribeWorkspaceNotification(
+          'NSWorkspaceActiveSpaceDidChangeNotification',
+          () => this.onMacSpaceChanged(),
+        );
+      }
     }
 
     screen.on('display-metrics-changed', () => {
@@ -174,6 +207,7 @@ export class WindowManager {
       this.dockDragging = null;
       this.scheduleGlass('显示器缩放变化');
       this.layout();
+      if (IS_MAC && this.macChromeWatchedEdge) void this.refreshMacChrome(false);
     });
     screen.on('display-added', () => {
       this.cachedDisplay = null;
@@ -196,7 +230,10 @@ export class WindowManager {
       this.powerChanged('resume');
       this.cachedDisplay = null;
       this.scheduleGlass('睡眠唤醒');
-      if (!this.screenLocked) this.layout();
+      if (!this.screenLocked) {
+        this.layout();
+        if (IS_MAC && this.macChromeWatchedEdge) void this.refreshMacChrome(false);
+      }
     });
     powerMonitor.on('lock-screen', () => {
       this.screenLocked = true;
@@ -208,7 +245,10 @@ export class WindowManager {
       this.screenLocked = false;
       this.powerChanged('unlock-screen');
       this.cachedDisplay = null;
-      if (!this.suspended) this.layout();
+      if (!this.suspended) {
+        this.layout();
+        if (IS_MAC && this.macChromeWatchedEdge) void this.refreshMacChrome(false);
+      }
     });
     nativeTheme.on('updated', () => this.scheduleGlass('系统主题变化'));
   }
@@ -336,6 +376,7 @@ export class WindowManager {
       thickFrame: false,
       alwaysOnTop: true,
       focusable,
+      ...(IS_MAC ? { enableLargerThanScreen: true } : {}),
       ...(macGlass ? { vibrancy: 'under-window' as const, visualEffectState: 'active' as const, roundedCorners: true } : IS_MAC ? { roundedCorners: false } : {}),
       title: 'TokenDock',
       webPreferences: this.webPreferences(),
@@ -471,6 +512,213 @@ export class WindowManager {
     return d;
   }
 
+  private effectiveMacChrome(): MacChromeVisibility {
+    if (this.macChromePreemptEdge === null) return this.macChrome;
+    const preemptTop = this.macChromePreemptEdge === 'top';
+    return {
+      dockVisible: this.macChrome.dockVisible || !preemptTop,
+      menuBarVisible: this.macChrome.menuBarVisible || preemptTop,
+      safeAreaTop: this.macChrome.safeAreaTop,
+    };
+  }
+
+  private dockWorkArea(d: Electron.Display): Rect {
+    return IS_MAC ? effectiveDockWorkArea(d.bounds, d.workArea, this.effectiveMacChrome()) : d.workArea;
+  }
+
+  private needsMacChromeWatch(d: Electron.Display, edge: DockEdge | null): boolean {
+    return IS_MAC && edgeHasSystemInset(d.bounds, d.workArea, edge);
+  }
+
+  private isAtPhysicalEdge(p: { x: number; y: number }, bounds: Rect, edge: DockEdge): boolean {
+    // 只有光标真正抵到屏幕最外侧 1px 时才视为要呼出系统程序坞/菜单栏，避免没抵到底/顶就误让位悬空。
+    switch (edge) {
+      case 'bottom': return p.y >= bounds.y + bounds.height - 1;
+      case 'top': return p.y <= bounds.y;
+      case 'left': return p.x <= bounds.x;
+      case 'right': return p.x >= bounds.x + bounds.width - 1;
+    }
+  }
+
+  private isNearEdgeForFastPoll(p: { x: number; y: number }, d: Electron.Display, edge: DockEdge): boolean {
+    switch (edge) {
+      case 'bottom': return p.y >= d.workArea.y + d.workArea.height - DOCK_HEIGHT - 32;
+      case 'top': return p.y <= d.workArea.y + DOCK_HEIGHT + 32;
+      case 'left': return p.x <= d.workArea.x + DOCK_WIDTH + 32;
+      case 'right': return p.x >= d.workArea.x + d.workArea.width - DOCK_WIDTH - 32;
+    }
+  }
+
+  private isCursorNearInsetEdge(p: { x: number; y: number }, d: Electron.Display, edge: DockEdge): boolean {
+    const visible = edge === 'top' ? this.macChrome.menuBarVisible : this.macChrome.dockVisible;
+    if (visible || this.macChromePreemptEdge === edge) {
+      // 系统栏当前可见（或已预判让位）时，只在光标进入系统栏自身区域时关注变化；
+      // 在普通桌面工作区内操作不会触发任何外部查询。
+      switch (edge) {
+        case 'bottom': return p.y >= d.workArea.y + d.workArea.height;
+        case 'top': return p.y <= d.workArea.y;
+        case 'left': return p.x <= d.workArea.x;
+        case 'right': return p.x >= d.workArea.x + d.workArea.width;
+      }
+    }
+    // 系统栏当前隐藏时，只有光标贴近物理屏边（可能呼出系统程序坞或菜单栏）才开始检查。
+    const edgeBand = 12;
+    switch (edge) {
+      case 'bottom': return p.y >= d.bounds.y + d.bounds.height - edgeBand;
+      case 'top': return p.y <= d.bounds.y + edgeBand;
+      case 'left': return p.x <= d.bounds.x + edgeBand;
+      case 'right': return p.x >= d.bounds.x + d.bounds.width - edgeBand;
+    }
+  }
+
+  private clearMacChromePreempt(): void {
+    this.macChromePreemptEdge = null;
+    this.macChromePreemptUntil = 0;
+    this.macChromeEdgePushSince = null;
+  }
+
+  private onMacSpaceChanged(): void {
+    if (!IS_MAC || this.disposed || this.isPowerPaused()) return;
+    const s = this.effectiveSettings();
+    const d = this.display();
+    if (s.layer === 'appbar' || !this.needsMacChromeWatch(d, s.dockEdge)) return;
+    this.macChromeHotUntil = Date.now() + MAC_CHROME_HOT_MS;
+    void this.refreshMacChrome(true);
+    if (this.macChromeFollowupTimer) clearTimeout(this.macChromeFollowupTimer);
+    this.macChromeFollowupTimer = setTimeout(() => {
+      this.macChromeFollowupTimer = null;
+      void this.refreshMacChrome(true);
+    }, MAC_CHROME_FOLLOWUP_MS);
+  }
+
+  private async refreshMacChrome(animate: boolean): Promise<void> {
+    if (!IS_MAC || this.disposed || this.isPowerPaused()) return;
+    const s = this.effectiveSettings();
+    const d = this.cachedDisplay ?? this.display();
+    if (s.layer === 'appbar' || !this.needsMacChromeWatch(d, s.dockEdge)) return;
+    if (this.macChromeInFlight) {
+      this.macChromePending = true;
+      return;
+    }
+    this.macChromeInFlight = true;
+    this.lastMacChromeQueryAt = Date.now();
+    let next: MacChromeVisibility | null = null;
+    try {
+      const query = this.deps.queryMacChrome ?? queryMacChromeVisibility;
+      next = await query(d.bounds);
+    } finally {
+      this.macChromeInFlight = false;
+    }
+    if (this.disposed) return;
+    if (next !== null) {
+      const prevEff = this.effectiveMacChrome();
+      const rawChanged = next.dockVisible !== this.macChrome.dockVisible
+        || next.menuBarVisible !== this.macChrome.menuBarVisible
+        || (next.safeAreaTop ?? 0) !== (this.macChrome.safeAreaTop ?? 0);
+      this.macChrome = next;
+      // 真实状态已确认系统栏呼出，平滑接管预判态（不产生二次跳动）。
+      if (this.macChromePreemptEdge !== null) {
+        const confirmed = this.macChromePreemptEdge === 'top' ? next.menuBarVisible : next.dockVisible;
+        if (confirmed) this.clearMacChromePreempt();
+      }
+      if (rawChanged) {
+        this.deps.log(`macOS 系统栏状态变化 dock=${next.dockVisible} menuBar=${next.menuBarVisible}`);
+      }
+      const nextEff = this.effectiveMacChrome();
+      const effChanged = nextEff.dockVisible !== prevEff.dockVisible
+        || nextEff.menuBarVisible !== prevEff.menuBarVisible
+        || (nextEff.safeAreaTop ?? 0) !== (prevEff.safeAreaTop ?? 0);
+      if (effChanged) {
+        if (animate && !this.collapsed && !this.dockDragging && this.dock && !this.dock.isDestroyed() && this.dock.isVisible() && this.dockRect) {
+          this.pendingSnapFrom = this.dockRect;
+        }
+        this.layout();
+      }
+    }
+    if (this.macChromePending) {
+      this.macChromePending = false;
+      void this.refreshMacChrome(animate);
+    }
+  }
+
+  private stopMacChromeWatch(): void {
+    if (this.macChromeTimer) clearTimeout(this.macChromeTimer);
+    this.macChromeTimer = null;
+    if (this.macChromeFollowupTimer) clearTimeout(this.macChromeFollowupTimer);
+    this.macChromeFollowupTimer = null;
+    this.clearMacChromePreempt();
+  }
+
+  private syncMacChromeWatch(): void {
+    if (!IS_MAC || this.disposed || this.isPowerPaused() || this.collapsed || !this.macChromeWatchedEdge) {
+      if (this.macChromeTimer) clearTimeout(this.macChromeTimer);
+      this.macChromeTimer = null;
+      return;
+    }
+    if (this.macChromeTimer) return;
+    const schedule = (ms: number) => {
+      this.macChromeTimer = setTimeout(tick, ms);
+    };
+    const tick = () => {
+      this.macChromeTimer = null;
+      if (this.disposed || this.isPowerPaused() || this.collapsed) return;
+      const s = this.effectiveSettings();
+      const d = this.cachedDisplay ?? this.display();
+      if (s.layer === 'appbar' || !s.dockEdge || !this.needsMacChromeWatch(d, s.dockEdge)) return;
+      const edge = s.dockEdge;
+      const now = Date.now();
+      const p = screen.getCursorScreenPoint();
+      const realVisible = edge === 'top' ? this.macChrome.menuBarVisible : this.macChrome.dockVisible;
+      const atEdge = this.isAtPhysicalEdge(p, d.bounds, edge);
+
+      if (!realVisible) {
+        if (atEdge) {
+          this.macChromeEdgePushSince ??= now;
+          const dwellMs = edge === 'top'
+            ? MAC_CHROME_PREEMPT_TOP_DELAY_MS
+            : (this.macChromeLeftEdge ? MAC_CHROME_PREEMPT_DELAY_MS : MAC_CHROME_PREEMPT_EXPAND_DELAY_MS);
+          if (now - this.macChromeEdgePushSince >= dwellMs) {
+            const wasPreempt = this.macChromePreemptEdge === edge;
+            this.macChromePreemptEdge = edge;
+            this.macChromePreemptUntil = now + MAC_CHROME_PREEMPT_HOLD_MS;
+            this.macChromeHotUntil = now + MAC_CHROME_HOT_MS;
+            if (!wasPreempt) {
+              if (!this.dockDragging && this.dock && !this.dock.isDestroyed() && this.dock.isVisible() && this.dockRect) {
+                this.pendingSnapFrom = this.dockRect;
+              }
+              this.layout();
+              void this.refreshMacChrome(true);
+            }
+          }
+        } else {
+          this.macChromeLeftEdge = true;
+          this.macChromeEdgePushSince = null;
+          if (this.macChromePreemptEdge === edge && now >= this.macChromePreemptUntil) {
+            this.clearMacChromePreempt();
+            if (!this.dockDragging && this.dock && !this.dock.isDestroyed() && this.dock.isVisible() && this.dockRect) {
+              this.pendingSnapFrom = this.dockRect;
+            }
+            this.layout();
+          }
+        }
+      } else {
+        this.macChromeEdgePushSince = null;
+        if (this.macChromePreemptEdge === edge) this.clearMacChromePreempt();
+      }
+
+      if (this.isCursorNearInsetEdge(p, d, edge)) {
+        this.macChromeHotUntil = now + MAC_CHROME_HOT_MS;
+      }
+      if (now <= this.macChromeHotUntil && now - this.lastMacChromeQueryAt >= MAC_CHROME_QUERY_INTERVAL_MS) {
+        void this.refreshMacChrome(true);
+      }
+      const nearTop = edge === 'top' && !realVisible && p.y <= d.bounds.y + 20;
+      const fast = this.macChromePreemptEdge !== null || this.isNearEdgeForFastPoll(p, d, edge);
+      schedule(nearTop ? MAC_CHROME_TOP_FAST_MS : fast ? MAC_CHROME_WATCH_MS : MAC_CHROME_IDLE_WATCH_MS);
+    };
+    schedule(MAC_CHROME_WATCH_MS);
+  }
+
   /** 移动时使用起拖时的逻辑坐标和工作区，松开后再保存贴边状态和位置。 */
   dockDrag(phase: 'start' | 'move' | 'end', x: number, y: number): void {
     const dock = this.dock;
@@ -489,7 +737,8 @@ export class WindowManager {
 
     const drag = this.dockDragging;
     if (!drag) return;
-    const { workArea, scaleFactor } = drag.display;
+    const { scaleFactor } = drag.display;
+    const workArea = this.dockWorkArea(drag.display);
     const next = clampDockRect({
       ...drag.rect,
       x: drag.rect.x + (x - drag.x),
@@ -650,6 +899,22 @@ export class WindowManager {
       this.dock.setAlwaysOnTop(true);
     }
 
+    if (IS_MAC) {
+      const watchEdge = s.layer !== 'appbar' && this.needsMacChromeWatch(d, s.dockEdge) ? s.dockEdge : null;
+      if (watchEdge !== this.macChromeWatchedEdge) {
+        this.macChromeWatchedEdge = watchEdge;
+        this.clearMacChromePreempt();
+        if (watchEdge === null) {
+          this.stopMacChromeWatch();
+          this.macChrome = { ...DEFAULT_MAC_CHROME };
+        } else {
+          this.macChromeHotUntil = Date.now() + MAC_CHROME_HOT_MS;
+          void this.refreshMacChrome(!this.collapsed);
+        }
+      }
+    }
+
+    const area = this.dockWorkArea(d);
     const key = dockLayoutKey(s.orientation, s.layer);
     const report = this.dockReport;
     if (!report || report.key !== key) {
@@ -658,8 +923,8 @@ export class WindowManager {
     }
     this.lastLayoutSkip = null;
     const rect = s.layer === 'appbar'
-      ? floatingDockRect(s.orientation, d.workArea, report)
-      : floatingDockRect(s.orientation, d.workArea, report, s.dockEdge, s.dockPosition);
+      ? floatingDockRect(s.orientation, area, report)
+      : floatingDockRect(s.orientation, area, report, s.dockEdge, s.dockPosition);
     this.cancelDockAnim();
     const snapFrom = this.pendingSnapFrom;
     this.pendingSnapFrom = null;
@@ -679,17 +944,19 @@ export class WindowManager {
       if (this.collapsed) {
         this.hideHover();
         this.dock.hide();
-        const line = edgeWindowRect(s.orientation, d.bounds, d.workArea, s.dockEdge, this.dockRect);
+        const line = edgeWindowRect(s.orientation, d.bounds, area, s.dockEdge, this.dockRect);
         if (IS_WIN) setCorners(hwndOf(edge), false);
         this.setWindowBounds(edge, line, sf);
         edge.webContents.send(IPC.edgeMode, 'line');
         edge.webContents.send(IPC.settingsChanged, this.effectiveSettings());
         edge.showInactive();
+        this.syncMacChromeWatch();
         return;
       }
     }
     this.showDock();
     this.positionCard();
+    this.syncMacChromeWatch();
   }
 
   private showDock(): void {
@@ -789,7 +1056,7 @@ export class WindowManager {
     if (!r || r.key !== this.hover.id) return;
     const s = this.effectiveSettings();
     const d = this.display();
-    const rect = cardRect(s.orientation, this.dockRect, this.anchor, r, d.workArea, s.layer === 'appbar' ? undefined : s.dockEdge);
+    const rect = cardRect(s.orientation, this.dockRect, this.anchor, r, this.dockWorkArea(d), s.layer === 'appbar' ? undefined : s.dockEdge);
     this.setWindowBounds(this.card, rect, d.scaleFactor);
     this.cardShownRect = rect;
     if (!this.card.isVisible()) {
@@ -887,6 +1154,7 @@ export class WindowManager {
     this.hotSince = null;
     this.leaveSince = null;
     this.clearAutohideIdle();
+    this.stopMacChromeWatch();
   }
 
   private stopAutohide(): void {
@@ -914,7 +1182,7 @@ export class WindowManager {
     const now = Date.now();
     if (IS_WIN || IS_MAC) this.lastAutohideTickAt = now;
     if (this.collapsed) {
-      if (inHotZone(s.orientation, p, d.bounds, d.workArea, s.dockEdge, this.dockRect)) {
+      if (inHotZone(s.orientation, p, d.bounds, this.dockWorkArea(d), s.dockEdge, this.dockRect)) {
         this.clearAutohideIdle();
         this.hotSince ??= now;
         if (now - this.hotSince >= AUTOHIDE_SHOW_DELAY) this.expand();
@@ -958,6 +1226,21 @@ export class WindowManager {
     this.hotSince = null;
     this.leaveSince = null;
     this.flushDockSnapshot();
+    if (IS_MAC && this.macChromeWatchedEdge) {
+      this.clearMacChromePreempt();
+      this.macChromeLeftEdge = false;
+      const now = Date.now();
+      this.macChromeHotUntil = now + MAC_CHROME_HOT_MS;
+      // 顶边自动隐藏时，如果光标已经抵到屏幕最顶（y <= bounds.y），macOS 菜单栏已经在下拉，展开即直接让到菜单栏下方。
+      if (this.macChromeWatchedEdge === 'top' && !this.macChrome.menuBarVisible) {
+        const d = this.cachedDisplay ?? this.display();
+        if (screen.getCursorScreenPoint().y <= d.bounds.y) {
+          this.macChromePreemptEdge = 'top';
+          this.macChromePreemptUntil = now + MAC_CHROME_PREEMPT_HOLD_MS;
+        }
+      }
+      void this.refreshMacChrome(true);
+    }
     this.layout();
   }
 
@@ -967,6 +1250,7 @@ export class WindowManager {
     this.collapsed = true;
     this.leaveSince = null;
     this.keyboardFocus = false;
+    this.clearMacChromePreempt();
     this.layout();
   }
 
@@ -1323,6 +1607,11 @@ export class WindowManager {
       this.stopPowerRecheck();
       this.destroyEdge();
     }
+    if (IS_MAC && this.spaceSubId !== null) {
+      systemPreferences?.unsubscribeWorkspaceNotification?.(this.spaceSubId);
+      this.spaceSubId = null;
+    }
+    this.stopMacChromeWatch();
     this.cancelDockAnim();
     this.pendingSnapFrom = null;
     this.stopAutohide();
