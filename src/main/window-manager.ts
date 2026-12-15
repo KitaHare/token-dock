@@ -36,6 +36,8 @@ const DASH_MIN = { width: 920, height: 620 };
 export const AUTOHIDE_IDLE_POLL_MS = 450;
 export const AUTOHIDE_NEAR_EDGE_PX = 160;
 export const AUTOHIDE_STILL_AFTER_MS = 2_000;
+export const DOCK_SNAP_ANIM_MS = 160;
+export const DOCK_SNAP_ANIM_FRAME_MS = 16;
 
 export interface WindowManagerDeps {
   preload: string;
@@ -89,6 +91,8 @@ export class WindowManager {
   private cardReport: Size | null = null;
   private dockRect: Rect | null = null;
   private dockDragging: { x: number; y: number; rect: Rect; display: Electron.Display } | null = null;
+  private dockAnimTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingSnapFrom: Rect | null = null;
   private cardShownRect: Rect | null = null;
 
   private appbar: AppBar | null = null;
@@ -464,6 +468,8 @@ export class WindowManager {
         this.effectiveSettings().layer === 'appbar') return;
 
     if (phase === 'start') {
+      this.cancelDockAnim();
+      this.pendingSnapFrom = null;
       this.dockDragging = { x, y, rect, display: this.display() };
       this.leaveSince = null;
       this.hideHover();
@@ -486,8 +492,41 @@ export class WindowManager {
 
     this.dockDragging = null;
     const snap = snapDockToEdge(next, workArea);
-    if (snap.edge === null) this.updateSettings({ dockEdge: null, dockPosition: snap.dockPosition });
-    else this.updateSettings({ dockEdge: snap.edge, orientation: snap.orientation, dockPosition: snap.dockPosition });
+    if (snap.edge === null) {
+      this.pendingSnapFrom = null;
+      this.updateSettings({ dockEdge: null, dockPosition: snap.dockPosition });
+    } else {
+      const sameOrient = snap.orientation === this.deps.store.get().orientation;
+      this.pendingSnapFrom = sameOrient ? next : null;
+      this.updateSettings({ dockEdge: snap.edge, orientation: snap.orientation, dockPosition: snap.dockPosition });
+    }
+  }
+
+  private cancelDockAnim(): void {
+    if (this.dockAnimTimer) clearTimeout(this.dockAnimTimer);
+    this.dockAnimTimer = null;
+  }
+
+  private animateDockBounds(from: Rect, to: Rect, scaleFactor: number): void {
+    this.cancelDockAnim();
+    const startAt = Date.now();
+    const step = () => {
+      this.dockAnimTimer = null;
+      if (this.disposed || this.dockDragging || this.collapsed || !this.dock || this.dock.isDestroyed()) return;
+      const t = Math.min(1, (Date.now() - startAt) / DOCK_SNAP_ANIM_MS);
+      const eased = 1 - (1 - t) ** 3;
+      const cur: Rect = t >= 1
+        ? to
+        : {
+          x: from.x + (to.x - from.x) * eased,
+          y: from.y + (to.y - from.y) * eased,
+          width: to.width,
+          height: to.height,
+        };
+      this.setWindowBounds(this.dock, cur, scaleFactor);
+      if (t < 1) this.dockAnimTimer = setTimeout(step, DOCK_SNAP_ANIM_FRAME_MS);
+    };
+    this.dockAnimTimer = setTimeout(step, DOCK_SNAP_ANIM_FRAME_MS);
   }
 
   reportContentSize(wc: WebContents, size: Size): void {
@@ -532,6 +571,8 @@ export class WindowManager {
     }
 
     if (IS_WIN && s.layer === 'appbar') {
+      this.cancelDockAnim();
+      this.pendingSnapFrom = null;
       const hwnd = hwndOf(this.dock);
       this.appbar ??= new AppBar(hwnd);
       if (!this.appbar.register()) {
@@ -565,8 +606,17 @@ export class WindowManager {
     const rect = s.layer === 'appbar'
       ? floatingDockRect(s.orientation, d.workArea, report)
       : floatingDockRect(s.orientation, d.workArea, report, s.dockEdge, s.dockPosition);
+    this.cancelDockAnim();
+    const snapFrom = this.pendingSnapFrom;
+    this.pendingSnapFrom = null;
     this.dockRect = rect;
-    this.setWindowBounds(this.dock, rect, sf);
+    const canSlide = Boolean(
+      snapFrom && !this.collapsed && this.dock.isVisible() &&
+      Math.abs(snapFrom.width - rect.width) < 1 && Math.abs(snapFrom.height - rect.height) < 1 &&
+      Math.hypot(rect.x - snapFrom.x, rect.y - snapFrom.y) > 1,
+    );
+    if (canSlide && snapFrom) this.animateDockBounds(snapFrom, rect, sf);
+    else this.setWindowBounds(this.dock, rect, sf);
     if (IS_WIN) setCorners(hwndOf(this.dock), true);
 
     if (autohide) {
@@ -856,6 +906,8 @@ export class WindowManager {
   }
 
   private collapse(): void {
+    this.cancelDockAnim();
+    this.pendingSnapFrom = null;
     this.collapsed = true;
     this.leaveSince = null;
     this.keyboardFocus = false;
@@ -1215,6 +1267,8 @@ export class WindowManager {
       this.stopPowerRecheck();
       this.destroyEdge();
     }
+    this.cancelDockAnim();
+    this.pendingSnapFrom = null;
     this.stopAutohide();
     this.destroyCard();
     this.appbar?.remove();

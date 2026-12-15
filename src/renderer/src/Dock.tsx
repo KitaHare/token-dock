@@ -69,11 +69,45 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
   const finishDrag = useRef<(() => void) | null>(null);
   const suppressClick = useRef(false);
   const [dragging, setDragging] = useState(false);
+  const [entering, setEntering] = useState(false);
   const [refresh, setRefresh] = useState<RefreshState>('idle');
   const [live, setLive] = useState('');
+  const prevShape = useRef<string | null>(null);
+  const enterTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const appbar = settings.layer === 'appbar';
   const key = dockLayoutKey(settings.orientation, settings.layer);
   const providers = snapshot?.providers ?? [];
+
+  // 形态切换（横竖/贴边变化）或从隐藏重新显示时触发轻微滑入淡入过渡
+  const triggerEnter = () => {
+    if (enterTimer.current) clearTimeout(enterTimer.current);
+    setEntering(false);
+    requestAnimationFrame(() => {
+      setEntering(true);
+      enterTimer.current = setTimeout(() => {
+        enterTimer.current = null;
+        setEntering(false);
+      }, 220);
+    });
+  };
+
+  useEffect(() => {
+    const shape = `${settings.orientation}:${settings.dockEdge ?? 'float'}:${settings.layer}`;
+    const prev = prevShape.current;
+    prevShape.current = shape;
+    if (prev !== null && prev !== shape && !dragging) triggerEnter();
+  }, [settings.orientation, settings.dockEdge, settings.layer]);
+
+  useEffect(() => {
+    const onVis = () => {
+      if (document.visibilityState === 'visible') triggerEnter();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      if (enterTimer.current) clearTimeout(enterTimer.current);
+    };
+  }, []);
 
   // 量内容尺寸报给主进程（窗口正好包住小条）
   const lastSig = useRef('');
@@ -199,7 +233,12 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
 
   return (
     <div
-      className={`dock glass${dragging ? ' dragging' : ''}`}
+      className={`dock glass${dragging ? ' dragging' : ''}${entering ? ' dock-enter' : ''}`}
+      onAnimationEnd={() => {
+        if (enterTimer.current) clearTimeout(enterTimer.current);
+        enterTimer.current = null;
+        setEntering(false);
+      }}
       onPointerDown={onPointerDown}
       onClickCapture={(e) => {
         if (!suppressClick.current || e.detail === 0) return;

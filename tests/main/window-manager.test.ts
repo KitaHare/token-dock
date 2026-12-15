@@ -84,7 +84,7 @@ vi.mock('../../src/main/tray-icon', () => ({ trayIcon: vi.fn() }));
 
 async function createAutohideManager(orientation: Settings['orientation'] = 'right') {
   const {
-    WindowManager, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS, POWER_RECHECK_MS, POWER_RECHECK_IDLE_SECONDS,
+    WindowManager, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS, DOCK_SNAP_ANIM_MS, POWER_RECHECK_MS, POWER_RECHECK_IDLE_SECONDS,
   } = await import('../../src/main/window-manager');
   let settings: Settings = { ...DEFAULT_SETTINGS, orientation, dockEdge: orientation, layer: 'autohide' };
   const store = {
@@ -112,7 +112,7 @@ async function createAutohideManager(orientation: Settings['orientation'] = 'rig
   const size = orientation === 'right' ? { width: 88, height: 500 } : { width: 500, height: 56 };
   wm.reportContentSize(dock.webContents as never, { ...size, key: dockLayoutKey(orientation, 'autohide') });
   return {
-    wm, dock, views, log, onPowerRecovered, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS,
+    wm, dock, views, log, onPowerRecovered, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS, DOCK_SNAP_ANIM_MS,
     POWER_RECHECK_MS, POWER_RECHECK_IDLE_SECONDS,
   };
 }
@@ -167,7 +167,7 @@ describe('WindowManager 自由拖动与贴边', () => {
       card: { x: 220, y: 768 }, hot: { x: 550, y: 999 }, line: { x: 490, y: 964, width: 120, height: 36 },
     },
   ] as const)('拖到 $edge 边后保存吸附，悬停卡向内展开并能从细线唤回小条', async (test) => {
-    const { wm, dock, views, AUTOHIDE_POLL_MS, AUTOHIDE_COLLAPSED_POLL_MS } = await createAutohideManager();
+    const { wm, dock, views, AUTOHIDE_POLL_MS, AUTOHIDE_COLLAPSED_POLL_MS, DOCK_SNAP_ANIM_MS } = await createAutohideManager();
     const sender = dock.webContents as never;
     const x = 1548;
     const y = 480;
@@ -185,6 +185,8 @@ describe('WindowManager 自由拖动与贴边', () => {
       wm.reportContentSize(sender, { width: 90, height: 500, key: 'right/float' });
       expectWindowBounds(dock, moving);
       wm.reportContentSize(sender, { ...size, key: 'top/float' });
+    } else {
+      vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS);
     }
     expectWindowBounds(dock, { ...test.dock, ...size });
 
@@ -217,7 +219,7 @@ describe('WindowManager 自由拖动与贴边', () => {
     { lastX: 25, releaseX: 24, edge: 'left', finalX: 8 },
     { lastX: 24, releaseX: 25, edge: null, finalX: 25 },
   ] as const)('最后一次移动到 x=$lastX、松手时到 x=$releaseX，按松手坐标保存位置', async (test) => {
-    const { wm, dock } = await createAutohideManager();
+    const { wm, dock, DOCK_SNAP_ANIM_MS } = await createAutohideManager();
     // 起拖时鼠标距小条左侧 44 像素，两个坐标分处 24 像素吸附阈值两侧。
     wm.dockDrag('start', 1548, 480);
     wm.dockDrag('move', test.lastX + 44, 460);
@@ -227,7 +229,35 @@ describe('WindowManager 自由拖动与贴边', () => {
     expect(wm.effectiveSettings()).toMatchObject({
       dockEdge: test.edge, dockPosition: { x: test.finalX, y: 200 },
     });
+    if (test.edge !== null) vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS);
     expectWindowBounds(dock, { x: test.finalX, y: 200, width: 88, height: 500 });
+    wm.dispose();
+  });
+
+  it('同向吸附时平滑过渡到目标位置，新拖动或销毁会立即取消动画', async () => {
+    const { wm, dock, DOCK_SNAP_ANIM_MS } = await createAutohideManager();
+    wm.dockDrag('start', 1548, 480);
+    wm.dockDrag('move', 68, 450);
+    wm.dockDrag('end', 68, 450);
+    // 动画中段位于起点 x=24 与终点 x=8 之间，动画结束后精确落到 x=8
+    vi.advanceTimersByTime(Math.round(DOCK_SNAP_ANIM_MS / 2));
+    if (process.platform !== 'win32') {
+      const midX = dock.getBounds().x;
+      expect(midX).toBeGreaterThan(8);
+      expect(midX).toBeLessThan(24);
+    }
+    vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS);
+    expectWindowBounds(dock, { x: 8, y: 200, width: 88, height: 500 });
+
+    // 再次触发吸附后中途开始新拖动，动画被取消不会把窗口拉回
+    wm.dockDrag('start', 52, 450);
+    wm.dockDrag('move', 68, 450);
+    wm.dockDrag('end', 68, 450);
+    vi.advanceTimersByTime(32);
+    wm.dockDrag('start', 68, 450);
+    wm.dockDrag('move', 760, 450);
+    vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS * 2);
+    expectWindowBounds(dock, { x: 700, y: 200, width: 88, height: 500 });
     wm.dispose();
   });
 

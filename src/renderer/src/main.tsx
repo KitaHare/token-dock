@@ -8,7 +8,9 @@ function mountEdge(): void {
   const fallback = ':not(.edge-left,.edge-right,.edge-top,.edge-bottom)';
   style.textContent = [
     'html,body{margin:0;padding:0;background:transparent;overflow:hidden;user-select:none}',
-    '.edge-line{position:fixed;box-sizing:border-box;background:rgba(16,20,28,0.85);border:1px solid rgba(255,255,255,0.7);box-shadow:inset 0 0 0 1px rgba(0,0,0,0.25)}',
+    '.edge-line{position:fixed;box-sizing:border-box;background:rgba(16,20,28,0.85);border:1px solid rgba(255,255,255,0.7);box-shadow:inset 0 0 0 1px rgba(0,0,0,0.25);animation:edgeFade 140ms ease-out}',
+    '@keyframes edgeFade{from{opacity:0}to{opacity:1}}',
+    '@media (prefers-reduced-motion:reduce){.edge-line{animation:none}}',
     `.edge-right .edge-line,.orient-right${fallback} .edge-line{top:0;bottom:0;right:0;width:6px;border-radius:3px 0 0 3px;border-right:0}`,
     '.edge-left .edge-line{top:0;bottom:0;left:0;width:6px;border-radius:0 3px 3px 0;border-left:0}',
     `.edge-top .edge-line,.orient-top${fallback} .edge-line{left:0;right:0;top:0;height:6px;border-radius:0 0 3px 3px;border-top:0}`,
