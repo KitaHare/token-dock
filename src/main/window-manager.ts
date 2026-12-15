@@ -509,9 +509,14 @@ export class WindowManager {
       this.pendingSnapFrom = null;
       this.updateSettings({ dockEdge: null, dockPosition: snap.dockPosition });
     } else {
-      const sameOrient = snap.orientation === this.deps.store.get().orientation;
+      const currentOrient = this.deps.store.get().orientation;
+      const preview = snapPreviewRect(next, currentOrient, workArea, this.dockSizes);
+      const dockPosition = preview
+        ? { x: Math.round(preview.rect.x), y: Math.round(preview.rect.y) }
+        : snap.dockPosition;
+      const sameOrient = snap.orientation === currentOrient;
       this.pendingSnapFrom = sameOrient ? next : null;
-      this.updateSettings({ dockEdge: snap.edge, orientation: snap.orientation, dockPosition: snap.dockPosition });
+      this.updateSettings({ dockEdge: snap.edge, orientation: snap.orientation, dockPosition });
     }
   }
 

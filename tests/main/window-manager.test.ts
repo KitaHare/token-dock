@@ -173,13 +173,13 @@ describe('WindowManager 自由拖动与贴边', () => {
     },
     {
       edge: 'top', orientation: 'top', dx: -1204, dy: -350,
-      moving: { x: 300, y: 0 }, dock: { x: 300, y: 8 }, savedY: 8,
-      card: { x: 220, y: 72 }, hot: { x: 550, y: 0 }, line: { x: 490, y: 0, width: 120, height: 36 },
+      moving: { x: 300, y: 0 }, dock: { x: 57, y: 8 }, savedY: 8,
+      card: { x: 8, y: 72 }, hot: { x: 307, y: 0 }, line: { x: 247, y: 0, width: 120, height: 36 },
     },
     {
       edge: 'bottom', orientation: 'top', dx: -1204, dy: 350,
-      moving: { x: 300, y: 460 }, dock: { x: 300, y: 896 }, savedY: 452,
-      card: { x: 220, y: 768 }, hot: { x: 550, y: 999 }, line: { x: 490, y: 964, width: 120, height: 36 },
+      moving: { x: 300, y: 460 }, dock: { x: 57, y: 896 }, savedY: 896,
+      card: { x: 8, y: 768 }, hot: { x: 307, y: 999 }, line: { x: 247, y: 964, width: 120, height: 36 },
     },
   ] as const)('拖到 $edge 边后保存吸附，悬停卡向内展开并能从细线唤回小条', async (test) => {
     const { wm, dock, views, AUTOHIDE_POLL_MS, AUTOHIDE_COLLAPSED_POLL_MS, DOCK_SNAP_ANIM_MS } = await createAutohideManager();
