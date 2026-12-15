@@ -1,54 +1,163 @@
 // 窗口摆放的几何计算（逻辑像素）。纯函数，单元测试覆盖；主进程拿结果去摆窗口。
-import type { AnchorRect, DockOrientation, ResizeEdge } from '../shared/contracts';
-import { EDGE_LINE_LENGTH, EDGE_LINE_THICKNESS, GAP } from '../shared/layout';
+import type { AnchorRect, DockEdge, DockOrientation, ResizeEdge } from '../shared/contracts';
+import { EDGE_LINE_LENGTH, EDGE_LINE_THICKNESS, GAP, SNAP_THRESHOLD } from '../shared/layout';
 
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface Point { x: number; y: number }
 
 const inside = (p: Point, r: Rect) => p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height;
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max));
+const isVerticalEdge = (edge: DockEdge) => edge === 'left' || edge === 'right';
 
-/** 「一直在最上面」和自动隐藏展开时：竖条离右边 8、垂直居中；横条离顶边 8、水平居中。 */
-export function floatingDockRect(o: DockOrientation, workArea: Rect, size: { width: number; height: number }): Rect {
-  const { width, height } = size;
-  if (o === 'right') {
-    return { x: workArea.x + workArea.width - GAP - width, y: workArea.y + Math.round((workArea.height - height) / 2), width, height };
+type Size = Pick<Rect, 'width' | 'height'>;
+
+/** along 是平行于贴边方向的起点，gap 是垂直于边的距离。 */
+function placeAtEdge(edge: DockEdge, area: Rect, { width, height }: Size, along: number, gap = 0): Rect {
+  switch (edge) {
+    case 'left': return { x: area.x + gap, y: along, width, height };
+    case 'right': return { x: area.x + area.width - gap - width, y: along, width, height };
+    case 'top': return { x: along, y: area.y + gap, width, height };
+    case 'bottom': return { x: along, y: area.y + area.height - gap - height, width, height };
   }
-  return { x: workArea.x + Math.round((workArea.width - width) / 2), y: workArea.y + GAP, width, height };
+}
+
+/** 轴向位置的有效区间，空间不足时仍让小条留在工作区内。 */
+function dockAxisRange(start: number, span: number, length: number, gap = 0): { min: number; max: number } {
+  const end = start + span;
+  const min = Math.min(start + gap, end - Math.min(length, span));
+  return { min, max: Math.max(min, end - gap - length) };
+}
+
+/** 工作区比小条还小时，将超出的那一维缩到工作区大小。 */
+export function clampDockRect(rect: Rect, workArea: Rect): Rect {
+  const width = Math.min(rect.width, workArea.width);
+  const height = Math.min(rect.height, workArea.height);
+  const x = dockAxisRange(workArea.x, workArea.width, width);
+  const y = dockAxisRange(workArea.y, workArea.height, height);
+  return { x: clamp(rect.x, x.min, x.max), y: clamp(rect.y, y.min, y.max), width, height };
+}
+
+type DockSnap = Point & { dockPosition: Point } & (
+  | { edge: DockEdge; orientation: DockOrientation }
+  | { edge: null; orientation?: undefined }
+);
+
+/** 在边界朝区间外取整，重放时会再次夹到同一边界。 */
+function roundDockPosition(dock: Rect, workArea: Rect, edge: DockEdge | null): Point {
+  const xGap = edge === 'top' || edge === 'bottom' ? GAP : 0;
+  const yGap = edge === 'left' || edge === 'right' ? GAP : 0;
+  const x = dockAxisRange(workArea.x, workArea.width, dock.width, xGap);
+  const y = dockAxisRange(workArea.y, workArea.height, dock.height, yGap);
+  const roundAxis = (value: number, { min, max }: { min: number; max: number }) => {
+    if (value === min) return Math.floor(value);
+    if (value === max) return Math.ceil(value);
+    return Math.round(value);
+  };
+  return { x: roundAxis(dock.x, x), y: roundAxis(dock.y, y) };
+}
+
+/**
+ * 先用拖动中的矩形测距，换向后的尺寸由调用方传回 floatingDockRect。
+ * x、y 保留布局精度，写入设置时使用整数 dockPosition。
+ */
+export function snapDockToEdge(rect: Rect, workArea: Rect, threshold = SNAP_THRESHOLD): DockSnap {
+  // 距离相同时按左、右、上、下的顺序选边。
+  const distances: [DockEdge, number][] = [
+    ['left', Math.abs(rect.x - workArea.x)],
+    ['right', Math.abs(workArea.x + workArea.width - rect.x - rect.width)],
+    ['top', Math.abs(rect.y - workArea.y)],
+    ['bottom', Math.abs(workArea.y + workArea.height - rect.y - rect.height)],
+  ];
+  let nearest: DockEdge | null = null;
+  let distance = Infinity;
+  for (const [edge, candidate] of distances) {
+    if (candidate < distance) {
+      nearest = edge;
+      distance = candidate;
+    }
+  }
+  if (nearest === null || distance > threshold) {
+    const dock = clampDockRect(rect, workArea);
+    return { edge: null, x: dock.x, y: dock.y, dockPosition: roundDockPosition(dock, workArea, null) };
+  }
+  const orientation = isVerticalEdge(nearest) ? 'right' : 'top';
+  const dock = floatingDockRect(orientation, workArea, rect, nearest, rect);
+  return { edge: nearest, orientation, x: dock.x, y: dock.y, dockPosition: roundDockPosition(dock, workArea, nearest) };
+}
+
+/** 自由悬浮时使用保存的坐标，贴边时只沿该边使用保存的坐标。 */
+export function floatingDockRect(o: DockOrientation, workArea: Rect, size: Size, edge?: DockEdge | null, pos?: Point | null): Rect {
+  if (edge === null && pos) {
+    return clampDockRect({ x: pos.x, y: pos.y, width: size.width, height: size.height }, workArea);
+  }
+  const side = edge ?? o;
+  const vertical = isVerticalEdge(side);
+  const start = vertical ? workArea.y : workArea.x;
+  const span = vertical ? workArea.height : workArea.width;
+  const length = vertical ? size.height : size.width;
+  const range = dockAxisRange(start, span, length, GAP);
+  const along = pos
+    ? clamp(vertical ? pos.y : pos.x, range.min, range.max)
+    : start + Math.round((span - length) / 2);
+  const dock = placeAtEdge(side, workArea, size, along, GAP);
+  return edge === undefined && !pos ? dock : clampDockRect(dock, workArea);
 }
 
 /** 悬停卡放不下时最矮也留这么高（工作区再矮就不管了）。 */
 const CARD_MIN_HEIGHT = 120;
 
-/**
- * 悬停卡：竖条时放在小条左边、对着那一家垂直居中；横条时放在小条下面、水平居中。都不出工作区。
- * 内容比能用的高度还高（屏幕矮、会话多）时，卡片只给能用的高度，卡片里面滚动；横条时不压住小条。
- */
-export function cardRect(o: DockOrientation, dock: Rect, anchor: AnchorRect, size: { width: number; height: number }, workArea: Rect): Rect {
-  const { width } = size;
-  // 先定卡片顶边最高能放在哪（横条：小条下面，工作区上沿更低时从上沿算，比如同一边还有别的停靠栏），再算能用多高
-  const top = o === 'right' ? workArea.y + GAP : Math.max(dock.y + dock.height + GAP, workArea.y + GAP);
-  const room = workArea.y + workArea.height - GAP - top;
-  const height = Math.min(size.height, Math.max(room, CARD_MIN_HEIGHT));
-  let x: number;
-  let y: number;
+/** 返回小条靠近的一边。两侧空间相等时沿用默认的展开方向。 */
+function freeDockSide(o: DockOrientation, dock: Rect, area: Rect): DockEdge {
   if (o === 'right') {
-    x = dock.x - GAP - width;
-    y = dock.y + anchor.y + anchor.height / 2 - height / 2;
-  } else {
-    x = dock.x + anchor.x + anchor.width / 2 - width / 2;
-    y = dock.y + dock.height + GAP;
+    const left = dock.x - area.x;
+    const right = area.x + area.width - dock.x - dock.width;
+    return right > left ? 'left' : 'right';
   }
-  x = Math.max(workArea.x + GAP, Math.min(x, workArea.x + workArea.width - GAP - width));
-  y = Math.max(workArea.y + GAP, Math.min(y, workArea.y + workArea.height - GAP - height));
-  return { x: Math.round(x), y: Math.round(y), width, height };
+  const above = dock.y - area.y;
+  const below = area.y + area.height - dock.y - dock.height;
+  return above > below ? 'bottom' : 'top';
 }
 
-/** 自动隐藏收起时的细线：贴屏幕物理边、在工作区里居中（顶部统一贴 bounds.y，避免全屏悬空与甩顶难触发）。 */
-export function edgeLineRect(o: DockOrientation, bounds: Rect, workArea: Rect): Rect {
-  if (o === 'right') {
-    return { x: bounds.x + bounds.width - EDGE_LINE_THICKNESS, y: workArea.y + Math.round((workArea.height - EDGE_LINE_LENGTH) / 2), width: EDGE_LINE_THICKNESS, height: EDGE_LINE_LENGTH };
-  }
-  return { x: workArea.x + Math.round((workArea.width - EDGE_LINE_LENGTH) / 2), y: bounds.y, width: EDGE_LINE_LENGTH, height: EDGE_LINE_THICKNESS };
+/** 悬停卡朝工作区内侧展开，沿小条对齐触发悬停的按钮。 */
+export function cardRect(o: DockOrientation, dock: Rect, anchor: AnchorRect, size: Size, workArea: Rect, edge?: DockEdge | null): Rect {
+  const side = edge === null ? freeDockSide(o, dock, workArea) : edge ?? o;
+  const vertical = isVerticalEdge(side);
+  const minX = workArea.x + GAP;
+  const maxX = workArea.x + workArea.width - GAP;
+  const minY = workArea.y + GAP;
+  const maxY = workArea.y + workArea.height - GAP;
+  const left = side === 'left' ? Math.max(minX, dock.x + dock.width + GAP) : minX;
+  const right = side === 'right' ? Math.min(maxX, dock.x - GAP) : maxX;
+  const top = side === 'top' ? Math.max(minY, dock.y + dock.height + GAP) : minY;
+  const bottom = side === 'bottom' ? Math.min(maxY, dock.y - GAP) : maxY;
+  // 旧调用保留固定卡宽和最小卡高，显式指定停靠状态时将卡限制在展开侧的可用空间内。
+  const width = edge === undefined ? size.width : Math.min(size.width, Math.max(0, right - left));
+  const height = Math.min(size.height, Math.max(edge === undefined ? CARD_MIN_HEIGHT : 0, bottom - top));
+  const anchorX = dock.x + anchor.x + anchor.width / 2;
+  const anchorY = dock.y + anchor.y + anchor.height / 2;
+  const x = clamp(vertical ? (side === 'left' ? left : right - width) : anchorX - width / 2, minX, maxX - width);
+  const y = clamp(vertical ? anchorY - height / 2 : (side === 'top' ? top : bottom - height), minY, maxY - height);
+  if (edge === undefined) return { x: Math.round(x), y: Math.round(y), width, height };
+  return { x, y, width, height };
+}
+
+/** 细线贴住屏幕物理边，沿边对齐小条中心或工作区中心。自由悬浮时细线为空。 */
+export function edgeLineRect(o: DockOrientation, bounds: Rect, workArea: Rect, edge?: DockEdge | null, dockRect?: Rect | null): Rect {
+  if (edge === null) return { x: workArea.x, y: workArea.y, width: 0, height: 0 };
+  const side = edge ?? o;
+  const vertical = isVerticalEdge(side);
+  const start = vertical ? workArea.y : workArea.x;
+  const span = vertical ? workArea.height : workArea.width;
+  const length = edge === undefined && !dockRect ? EDGE_LINE_LENGTH : Math.min(EDGE_LINE_LENGTH, span);
+  const centered = start + Math.round((span - length) / 2);
+  const dockCenter = dockRect && (vertical ? dockRect.y + dockRect.height / 2 : dockRect.x + dockRect.width / 2);
+  const along = dockCenter === null || dockCenter === undefined
+    ? centered
+    : clamp(Math.round(dockCenter - length / 2), start, start + span - length);
+  const size = vertical
+    ? { width: EDGE_LINE_THICKNESS, height: length }
+    : { width: length, height: EDGE_LINE_THICKNESS };
+  return placeAtEdge(side, bounds, size, along);
 }
 
 /**
@@ -56,32 +165,51 @@ export function edgeLineRect(o: DockOrientation, bounds: Rect, workArea: Rect): 
  * 线只画在贴屏幕边的那 6 像素（styles.css .edge-line），其余透明、鼠标穿透。
  */
 export const EDGE_WINDOW_MIN = { width: 30, height: 36 };
-export function edgeWindowRect(o: DockOrientation, bounds: Rect, workArea: Rect): Rect {
-  const line = edgeLineRect(o, bounds, workArea);
-  if (o === 'right') return { ...line, x: line.x + line.width - EDGE_WINDOW_MIN.width, width: EDGE_WINDOW_MIN.width };
-  return { ...line, height: EDGE_WINDOW_MIN.height };
+export function edgeWindowRect(o: DockOrientation, bounds: Rect, workArea: Rect, edge?: DockEdge | null, dockRect?: Rect | null): Rect {
+  const line = edgeLineRect(o, bounds, workArea, edge, dockRect);
+  if (edge === null) return line;
+  const side = edge ?? o;
+  const size = {
+    width: Math.max(line.width, EDGE_WINDOW_MIN.width),
+    height: Math.max(line.height, EDGE_WINDOW_MIN.height),
+  };
+  return placeAtEdge(side, bounds, size, isVerticalEdge(side) ? line.y : line.x);
 }
 
 /** 只有鼠标在细线那一段上才算碰到（屏幕四角和标题栏不误触；设计稿 draft-5、Gemini 审稿第 2 条）。 */
-export function inHotZone(o: DockOrientation, p: Point, bounds: Rect, workArea: Rect): boolean {
-  return inside(p, edgeLineRect(o, bounds, workArea));
+export function inHotZone(o: DockOrientation, p: Point, bounds: Rect, workArea: Rect, edge?: DockEdge | null, dockRect?: Rect | null): boolean {
+  return edge !== null && inside(p, edgeLineRect(o, bounds, workArea, edge, dockRect));
+}
+
+function dockToEdge(dock: Rect, bounds: Rect, edge: DockEdge): Rect {
+  switch (edge) {
+    case 'left': return { ...dock, x: bounds.x, width: dock.x + dock.width - bounds.x };
+    case 'right': return { ...dock, width: bounds.x + bounds.width - dock.x };
+    case 'top': return { ...dock, y: bounds.y, height: dock.y + dock.height - bounds.y };
+    case 'bottom': return { ...dock, height: bounds.y + bounds.height - dock.y };
+  }
 }
 
 /**
- * 展开后的「安全区」：小条 + 它和屏幕边之间那 8px 空隙 + 悬停卡（含卡和小条之间的空隙）。鼠标在里面就不收起。
+ * 展开后的安全区包含小条、悬停卡、两者之间的通道，以及贴边时通向屏幕边的空隙。
  */
-export function inSafeZone(o: DockOrientation, p: Point, dock: Rect, bounds: Rect, card: Rect | null): boolean {
-  const toEdge: Rect = o === 'right'
-    ? { x: dock.x, y: dock.y, width: bounds.x + bounds.width - dock.x, height: dock.height }
-    : { x: dock.x, y: bounds.y, width: dock.width, height: dock.y + dock.height - bounds.y };
-  if (inside(p, toEdge)) return true;
+export function inSafeZone(o: DockOrientation, p: Point, dock: Rect, bounds: Rect, card: Rect | null, edge?: DockEdge | null): boolean {
+  const side = edge === undefined ? o : edge;
+  if (inside(p, side === null ? dock : dockToEdge(dock, bounds, side))) return true;
   if (!card) return false;
   if (inside(p, card)) return true;
-  // 卡和小条之间的空隙
-  const gap: Rect = o === 'right'
-    ? { x: card.x + card.width, y: Math.max(card.y, dock.y), width: dock.x - (card.x + card.width), height: Math.min(card.y + card.height, dock.y + dock.height) - Math.max(card.y, dock.y) }
-    : { x: Math.max(card.x, dock.x), y: dock.y + dock.height, width: Math.min(card.x + card.width, dock.x + dock.width) - Math.max(card.x, dock.x), height: card.y - (dock.y + dock.height) };
-  return gap.width >= 0 && gap.height >= 0 && inside(p, gap);
+
+  const vertical = isVerticalEdge(side ?? o);
+  const dockFirst = side === null
+    ? (vertical ? dock.x <= card.x : dock.y <= card.y)
+    : side === 'left' || side === 'top';
+  const [first, second] = dockFirst ? [dock, card] : [card, dock];
+  // 通道只覆盖小条与卡片在平行轴上的交集。
+  const x = vertical ? first.x + first.width : Math.max(dock.x, card.x);
+  const y = vertical ? Math.max(dock.y, card.y) : first.y + first.height;
+  const right = vertical ? second.x : Math.min(dock.x + dock.width, card.x + card.width);
+  const bottom = vertical ? Math.min(dock.y + dock.height, card.y + card.height) : second.y;
+  return inside(p, { x, y, width: right - x, height: bottom - y });
 }
 
 /**

@@ -10,7 +10,12 @@ export function sanitizeSettings(raw: unknown): Settings {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const d = DEFAULT_SETTINGS;
 
-  const orientation = r.orientation === 'top' || r.orientation === 'right' ? r.orientation : d.orientation;
+  const oldOrientation = r.orientation === 'top' || r.orientation === 'right' ? r.orientation : undefined;
+  const orientation = oldOrientation ?? d.orientation;
+  const edge = r.dockEdge;
+  const dockEdge = edge === 'left' || edge === 'right' || edge === 'top' || edge === 'bottom' || edge === null
+    ? edge
+    : oldOrientation ?? d.dockEdge;
   const layer = r.layer === 'topmost' || r.layer === 'appbar' || r.layer === 'autohide' ? r.layer : d.layer;
 
   // 顺序：去重、去掉不认识的，缺的按默认顺序补在后面
@@ -30,6 +35,8 @@ export function sanitizeSettings(raw: unknown): Settings {
 
   return {
     orientation,
+    dockEdge,
+    dockPosition: sanitizeDockPosition(r.dockPosition),
     layer,
     order,
     shown,
@@ -39,6 +46,16 @@ export function sanitizeSettings(raw: unknown): Settings {
     glassMode: r.glassMode === 'fallback' ? 'fallback' : 'auto',
     dashboardBounds: sanitizeBounds(r.dashboardBounds),
   };
+}
+
+function isDockCoordinate(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && Math.abs(value) < 100_000;
+}
+
+function sanitizeDockPosition(value: unknown): Settings['dockPosition'] {
+  if (!value || typeof value !== 'object') return null;
+  const { x, y } = value as Record<string, unknown>;
+  return isDockCoordinate(x) && isDockCoordinate(y) ? { x, y } : null;
 }
 
 /** 仪表盘的位置和大小：四个有限整数、宽高不小于最小尺寸 920×620（用户 1B），否则当没记过。 */

@@ -4,7 +4,7 @@ import { release } from 'node:os';
 import { BrowserWindow, Menu, nativeTheme, powerMonitor, screen, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import type { AnchorRect, DashboardAction, DockSnapshot, GlassStatus, HoverId, HoverState, ResizeEdge, Settings, SettingsTab, ViewName } from '../shared/contracts';
 import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, DOCK_HEIGHT, DOCK_WIDTH, HOVER_HIDE_DELAY, SETTINGS_WIDTH, dockLayoutKey } from '../shared/layout';
-import { cardRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, resizeDash, toPx, type Rect } from './geometry';
+import { cardRect, clampDockRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, resizeDash, snapDockToEdge, toPx, type Rect } from './geometry';
 import { afterApply, decideGlass, describeGlass, windowsBuildOf } from './glass-policy';
 import type { SettingsStore } from './settings-store';
 import { trayIcon } from './tray-icon';
@@ -88,6 +88,7 @@ export class WindowManager {
   private lastLayoutSkip: string | null = null;
   private cardReport: Size | null = null;
   private dockRect: Rect | null = null;
+  private dockDragging: { x: number; y: number; rect: Rect; display: Electron.Display } | null = null;
   private cardShownRect: Rect | null = null;
 
   private appbar: AppBar | null = null;
@@ -133,11 +134,12 @@ export class WindowManager {
       if (IS_WIN || IS_MAC) this.deps.log('收到系统会话结束通知 session-end');
       this.dispose();
     });
-    if (IS_WIN || IS_MAC) {
-      this.dock.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
-        this.deps.log(`小条渲染进程退出 render-process-gone reason=${reason} exitCode=${exitCode}`);
-      });
-    }
+    this.dock.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
+      if (IS_WIN || IS_MAC) this.deps.log(`小条渲染进程退出 render-process-gone reason=${reason} exitCode=${exitCode}`);
+      if (!this.dockDragging) return;
+      this.dockDragging = null;
+      this.layout();
+    });
 
     if (IS_WIN) {
       // 系统设置变了（透明效果、主题、高对比度、节能）：重新判断磨砂
@@ -162,19 +164,23 @@ export class WindowManager {
 
     screen.on('display-metrics-changed', () => {
       this.cachedDisplay = null;
+      this.dockDragging = null;
       this.scheduleGlass('显示器缩放变化');
       this.layout();
     });
     screen.on('display-added', () => {
       this.cachedDisplay = null;
+      this.dockDragging = null;
       this.layout();
     });
     screen.on('display-removed', () => {
       this.cachedDisplay = null;
+      this.dockDragging = null;
       this.layout();
     });
     powerMonitor.on('suspend', () => {
       this.suspended = true;
+      this.dockDragging = null;
       this.pauseAutohide();
       this.powerChanged('suspend');
     });
@@ -187,6 +193,7 @@ export class WindowManager {
     });
     powerMonitor.on('lock-screen', () => {
       this.screenLocked = true;
+      this.dockDragging = null;
       this.pauseAutohide();
       this.powerChanged('lock-screen');
     });
@@ -349,6 +356,10 @@ export class WindowManager {
     return isWindowSender(this.settingsWin, wc);
   }
 
+  isDockSender(wc: WebContents): boolean {
+    return isWindowSender(this.dock, wc);
+  }
+
   // ---------- 设置 ----------
 
   /** 给界面用的设置：拖滑块时带上还没写盘的透明度；非 Windows 平台没有 AppBar，自动按 topmost 处理。 */
@@ -390,17 +401,24 @@ export class WindowManager {
 
   updateSettings(patch: Partial<Settings>): Settings {
     const prev = this.deps.store.get();
+    const { orientation } = patch;
+    if ((orientation === 'right' || orientation === 'top') && orientation !== prev.orientation &&
+        !('dockEdge' in patch) && !('dockPosition' in patch)) {
+      patch = { ...patch, dockEdge: orientation, dockPosition: null };
+    }
     const next = this.deps.store.update(patch);
     if ('glassTransparency' in patch) this.previewTransparency = null;
-    const placeChanged = prev.layer !== next.layer || prev.orientation !== next.orientation;
+    const modeChanged = prev.layer !== next.layer || prev.orientation !== next.orientation;
+    const placeChanged = modeChanged || prev.dockEdge !== next.dockEdge || 'dockPosition' in patch;
     if (placeChanged) {
-      this.collapsed = false;
-      this.leaveSince = null;
+      this.dockDragging = null;
+      this.stopAutohide();
       this.hideHover();
       this.flushDockSnapshot();
       this.layout();
-      this.refreshGlass('换显示方式');
-    } else if (prev.glassMode !== next.glassMode) {
+    }
+    if (modeChanged) this.refreshGlass('换显示方式');
+    else if (prev.glassMode !== next.glassMode) {
       this.refreshGlass('应急项变化');
     }
     this.deps.onSettingsChanged(next, prev);
@@ -438,6 +456,40 @@ export class WindowManager {
     return d;
   }
 
+  /** 移动时使用起拖时的逻辑坐标和工作区，松开后再保存贴边状态和位置。 */
+  dockDrag(phase: 'start' | 'move' | 'end', x: number, y: number): void {
+    const dock = this.dock;
+    const rect = this.dockRect;
+    if (this.disposed || this.isPowerPaused() || !dock || dock.isDestroyed() || !rect || !dock.isVisible() ||
+        this.effectiveSettings().layer === 'appbar') return;
+
+    if (phase === 'start') {
+      this.dockDragging = { x, y, rect, display: this.display() };
+      this.leaveSince = null;
+      this.hideHover();
+      return;
+    }
+
+    const drag = this.dockDragging;
+    if (!drag) return;
+    const { workArea, scaleFactor } = drag.display;
+    const next = clampDockRect({
+      ...drag.rect,
+      x: drag.rect.x + (x - drag.x),
+      y: drag.rect.y + (y - drag.y),
+    }, workArea);
+    if (phase === 'move') {
+      this.dockRect = next;
+      this.setWindowBounds(dock, next, scaleFactor);
+      return;
+    }
+
+    this.dockDragging = null;
+    const snap = snapDockToEdge(next, workArea);
+    if (snap.edge === null) this.updateSettings({ dockEdge: null, dockPosition: snap.dockPosition });
+    else this.updateSettings({ dockEdge: snap.edge, orientation: snap.orientation, dockPosition: snap.dockPosition });
+  }
+
   reportContentSize(wc: WebContents, size: Size): void {
     if (this.dock && wc === this.dock.webContents) {
       this.dockReport = size;
@@ -466,14 +518,21 @@ export class WindowManager {
   layout(): void {
     if (this.disposed) return this.logLayoutSkip('窗口管理器已释放');
     if (!this.dock || this.dock.isDestroyed() || !this.ready.dock) return this.logLayoutSkip('小条没就绪');
+    if (this.dockDragging) return;
     const s = this.effectiveSettings();
     const d = this.display();
     const sf = d.scaleFactor;
+    const autohide = s.layer === 'autohide' && s.dockEdge !== null;
+
+    if (!autohide) {
+      this.stopAutohide();
+      this.destroyEdge();
+    } else if (!this.collapsed) {
+      this.edge?.hide();
+    }
 
     if (IS_WIN && s.layer === 'appbar') {
       const hwnd = hwndOf(this.dock);
-      this.stopAutohide();
-      this.destroyEdge();
       this.appbar ??= new AppBar(hwnd);
       if (!this.appbar.register()) {
         this.deps.log('停靠栏注册失败，改成浮在最上面');
@@ -498,29 +557,30 @@ export class WindowManager {
 
     const key = dockLayoutKey(s.orientation, s.layer);
     const report = this.dockReport;
-    if (!report || report.key !== key) return this.logLayoutSkip(`等尺寸报告 当前=${key} 已有=${this.reportKeyForLog()}`);
+    if (!report || report.key !== key) {
+      if (!this.collapsed && this.dockRect) this.showDock();
+      return this.logLayoutSkip(`等尺寸报告 当前=${key} 已有=${this.reportKeyForLog()}`);
+    }
     this.lastLayoutSkip = null;
-    const rect = floatingDockRect(s.orientation, d.workArea, report);
+    const rect = s.layer === 'appbar'
+      ? floatingDockRect(s.orientation, d.workArea, report)
+      : floatingDockRect(s.orientation, d.workArea, report, s.dockEdge, s.dockPosition);
     this.dockRect = rect;
     this.setWindowBounds(this.dock, rect, sf);
     if (IS_WIN) setCorners(hwndOf(this.dock), true);
 
-    if (s.layer === 'autohide') {
+    if (autohide) {
       const edge = this.ensureEdge();
       this.startAutohide();
       if (this.collapsed) {
         this.hideHover();
         this.dock.hide();
-        const line = edgeWindowRect(s.orientation, d.bounds, d.workArea);
+        const line = edgeWindowRect(s.orientation, d.bounds, d.workArea, s.dockEdge, this.dockRect);
         this.setWindowBounds(edge, line, sf);
         edge.webContents.send(IPC.settingsChanged, this.effectiveSettings());
         edge.showInactive();
         return;
       }
-      edge.hide();
-    } else {
-      this.stopAutohide();
-      this.destroyEdge();
     }
     this.showDock();
     this.positionCard();
@@ -545,7 +605,7 @@ export class WindowManager {
   // ---------- 悬停卡 ----------
 
   hoverEnter(id: HoverId, rect: AnchorRect): void {
-    if (this.hover?.pinned) return;
+    if (this.dockDragging || this.hover?.pinned) return;
     this.clearHideTimer();
     this.setHover({ id, pinned: false }, rect);
   }
@@ -563,6 +623,7 @@ export class WindowManager {
 
   /** 点一下固定住悬停卡；再点同一家、点空白处或按 Esc 收起（设计稿 draft-5）。 */
   togglePin(id: HoverId, rect: AnchorRect): void {
+    if (this.dockDragging) return;
     this.clearHideTimer();
     if (this.hover?.pinned && this.hover.id === id) this.unpin();
     else this.setHover({ id, pinned: true }, rect);
@@ -622,7 +683,7 @@ export class WindowManager {
     if (!r || r.key !== this.hover.id) return;
     const s = this.effectiveSettings();
     const d = this.display();
-    const rect = cardRect(s.orientation, this.dockRect, this.anchor, r, d.workArea);
+    const rect = cardRect(s.orientation, this.dockRect, this.anchor, r, d.workArea, s.layer === 'appbar' ? undefined : s.dockEdge);
     this.setWindowBounds(this.card, rect, d.scaleFactor);
     this.cardShownRect = rect;
     if (!this.card.isVisible()) {
@@ -731,28 +792,31 @@ export class WindowManager {
   private isBusy(): boolean {
     // 设置窗口一开始创建就算「忙」，不等它显示出来（审查第 1 轮第 9 条：显示得慢时小条会先收回去）
     const settingsOpen = this.settingsWin !== null && !this.settingsWin.isDestroyed();
-    return this.menuOpen || settingsOpen || Boolean(this.hover?.pinned) || (this.keyboardFocus && this.dock.isFocused());
+    return this.dockDragging !== null || this.menuOpen || settingsOpen || Boolean(this.hover?.pinned) || (this.keyboardFocus && this.dock.isFocused());
   }
 
   private autohideTick(): void {
     if (this.disposed || this.isPowerPaused()) return;
     const s = this.deps.store.get();
-    if (s.layer !== 'autohide') return this.stopAutohide();
+    if (s.layer !== 'autohide' || s.dockEdge === null) {
+      if (this.collapsed) this.expand();
+      else this.stopAutohide();
+      return;
+    }
     const d = this.cachedDisplay ?? this.display();
     const p = screen.getCursorScreenPoint();
     const now = Date.now();
     if (IS_WIN || IS_MAC) this.lastAutohideTickAt = now;
     if (this.collapsed) {
-      if (inHotZone(s.orientation, p, d.bounds, d.workArea)) {
+      if (inHotZone(s.orientation, p, d.bounds, d.workArea, s.dockEdge, this.dockRect)) {
         this.clearAutohideIdle();
         this.hotSince ??= now;
         if (now - this.hotSince >= AUTOHIDE_SHOW_DELAY) this.expand();
       } else {
         this.hotSince = null;
         if (IS_MAC) {
-          const dist = s.orientation === 'right'
-            ? Math.max(0, d.bounds.x + d.bounds.width - p.x)
-            : Math.max(0, p.y - d.bounds.y);
+          const { x, y, width, height } = d.bounds;
+          const dist = { left: p.x - x, right: x + width - p.x, top: p.y - y, bottom: y + height - p.y }[s.dockEdge];
           if (this.lastCursor && this.lastCursor.x === p.x && this.lastCursor.y === p.y) {
             this.cursorStillSince ??= now;
           } else {
@@ -773,7 +837,7 @@ export class WindowManager {
       return;
     }
     const card = this.card && !this.card.isDestroyed() && this.card.isVisible() ? this.cardShownRect : null;
-    if (this.isBusy() || inSafeZone(s.orientation, p, this.dockRect, d.bounds, card)) {
+    if (this.isBusy() || inSafeZone(s.orientation, p, this.dockRect, d.bounds, card, s.dockEdge)) {
       this.leaveSince = null;
       this.startAutohide();
       return;
@@ -1090,7 +1154,8 @@ export class WindowManager {
       label, type: 'radio', checked: s.layer === value, click: () => this.updateSettings({ layer: value }),
     });
     const orient = (value: Settings['orientation'], label: string): MenuItemConstructorOptions => ({
-      label, type: 'radio', checked: s.orientation === value, click: () => this.updateSettings({ orientation: value }),
+      label, type: 'radio', checked: (s.layer === 'appbar' ? s.orientation : s.dockEdge) === value,
+      click: () => this.updateSettings({ orientation: value, dockEdge: value, dockPosition: null }),
     });
     return [
       { label: '打开仪表盘', click: () => this.openDashboard() },
@@ -1098,9 +1163,9 @@ export class WindowManager {
       { label: '设置…', click: () => this.openSettings() },
       { type: 'separator' },
       { label: '显示方式', enabled: false },
-      layer('topmost', '一直在最上面'),
+      layer('topmost', '悬浮'),
       ...(IS_MAC ? [] : [layer('appbar', '占一条屏幕边')]),
-      layer('autohide', '自动隐藏'),
+      layer('autohide', '靠边时自动隐藏'),
       { type: 'separator' },
       { label: '位置', enabled: false },
       orient('right', '屏幕右侧'),
