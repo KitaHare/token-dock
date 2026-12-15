@@ -753,12 +753,12 @@ export class WindowManager {
 
     this.dockDragging = null;
     this.clearSnapPreview(true);
-    const snap = snapDockToEdge(next, workArea);
+    const currentOrient = this.deps.store.get().orientation;
+    const snap = snapDockToEdge(next, workArea, undefined, currentOrient);
     if (snap.edge === null) {
       this.pendingSnapFrom = null;
       this.updateSettings({ dockEdge: null, dockPosition: snap.dockPosition });
     } else {
-      const currentOrient = this.deps.store.get().orientation;
       const preview = snapPreviewRect(next, currentOrient, workArea, this.dockSizes);
       const dockPosition = preview
         ? { x: Math.round(preview.rect.x), y: Math.round(preview.rect.y) }
@@ -1562,6 +1562,15 @@ export class WindowManager {
       { label: '位置', enabled: false },
       orient('right', '屏幕右侧'),
       orient('top', '屏幕顶部'),
+      ...(s.layer !== 'appbar' ? [{
+        label: s.dockEdge === null ? '回边居中' : '居中对齐',
+        enabled: s.dockEdge === null || s.dockPosition !== null,
+        click: () => this.updateSettings(
+          s.dockEdge === null
+            ? { dockEdge: s.orientation, dockPosition: null }
+            : { dockPosition: null },
+        ),
+      }] : []),
       { type: 'separator' },
       { label: '退出 TokenDock', click: () => this.deps.quit() },
     ];
