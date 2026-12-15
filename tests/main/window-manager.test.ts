@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, type Settings, type ViewName } from '../../src/shared/contracts';
 import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, dockLayoutKey } from '../../src/shared/layout';
+import { setWindowRectPx } from '../../src/main/win32/window-pos';
 
 const display = {
   bounds: { x: 0, y: 0, width: 1600, height: 1000 },
@@ -83,9 +84,9 @@ vi.mock('../../src/main/tray-icon', () => ({ trayIcon: vi.fn() }));
 
 async function createAutohideManager(orientation: Settings['orientation'] = 'right') {
   const {
-    WindowManager, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS, POWER_RECHECK_MS, POWER_RECHECK_IDLE_SECONDS,
+    WindowManager, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS, DOCK_SNAP_ANIM_MS, POWER_RECHECK_MS, POWER_RECHECK_IDLE_SECONDS,
   } = await import('../../src/main/window-manager');
-  let settings: Settings = { ...DEFAULT_SETTINGS, orientation, layer: 'autohide' };
+  let settings: Settings = { ...DEFAULT_SETTINGS, orientation, dockEdge: orientation, layer: 'autohide' };
   const store = {
     get: () => settings,
     update: (patch: Partial<Settings>) => { settings = { ...settings, ...patch }; return settings; },
@@ -111,9 +112,19 @@ async function createAutohideManager(orientation: Settings['orientation'] = 'rig
   const size = orientation === 'right' ? { width: 88, height: 500 } : { width: 500, height: 56 };
   wm.reportContentSize(dock.webContents as never, { ...size, key: dockLayoutKey(orientation, 'autohide') });
   return {
-    wm, dock, views, log, onPowerRecovered, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS,
+    wm, dock, views, log, onPowerRecovered, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS, DOCK_SNAP_ANIM_MS,
     POWER_RECHECK_MS, POWER_RECHECK_IDLE_SECONDS,
   };
+}
+
+function expectWindowBounds(win: FakeWindow, bounds: Electron.Rectangle): void {
+  if (process.platform === 'win32') {
+    const { x, y, width, height } = bounds;
+    const scale = display.scaleFactor;
+    expect(setWindowRectPx).toHaveBeenLastCalledWith(1, { x: x * scale, y: y * scale, width: width * scale, height: height * scale });
+  } else {
+    expect(win.getBounds()).toEqual(bounds);
+  }
 }
 
 beforeEach(() => {
@@ -131,6 +142,176 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('WindowManager 自由拖动与贴边', () => {
+  it.each([
+    {
+      edge: 'left', orientation: 'right', dx: -1600, dy: -130,
+      moving: { x: 0, y: 100 }, dock: { x: 8, y: 100 }, savedY: 100,
+      card: { x: 104, y: 60 }, hot: { x: 0, y: 350 }, line: { x: 0, y: 290, width: 30, height: 120 },
+    },
+    {
+      edge: 'right', orientation: 'right', dx: 200, dy: -130,
+      moving: { x: 1512, y: 100 }, dock: { x: 1504, y: 100 }, savedY: 100,
+      card: { x: 1296, y: 60 }, hot: { x: 1599, y: 350 }, line: { x: 1570, y: 290, width: 30, height: 120 },
+    },
+    {
+      edge: 'top', orientation: 'top', dx: -1204, dy: -350,
+      moving: { x: 300, y: 0 }, dock: { x: 300, y: 8 }, savedY: 8,
+      card: { x: 220, y: 72 }, hot: { x: 550, y: 0 }, line: { x: 490, y: 0, width: 120, height: 36 },
+    },
+    {
+      edge: 'bottom', orientation: 'top', dx: -1204, dy: 350,
+      moving: { x: 300, y: 460 }, dock: { x: 300, y: 896 }, savedY: 452,
+      card: { x: 220, y: 768 }, hot: { x: 550, y: 999 }, line: { x: 490, y: 964, width: 120, height: 36 },
+    },
+  ] as const)('拖到 $edge 边后保存吸附，悬停卡向内展开并能从细线唤回小条', async (test) => {
+    const { wm, dock, views, AUTOHIDE_POLL_MS, AUTOHIDE_COLLAPSED_POLL_MS, DOCK_SNAP_ANIM_MS } = await createAutohideManager();
+    const sender = dock.webContents as never;
+    const x = 1548;
+    const y = 480;
+    wm.dockDrag('start', x, y);
+    wm.dockDrag('move', x + test.dx, y + test.dy);
+    const moving = { ...test.moving, width: 88, height: 500 };
+    expectWindowBounds(dock, moving);
+    expect(wm.effectiveSettings().dockPosition).toBeNull();
+    wm.dockDrag('end', x + test.dx, y + test.dy);
+    expect(wm.effectiveSettings()).toMatchObject({
+      dockEdge: test.edge, orientation: test.orientation, dockPosition: { x: test.dock.x, y: test.savedY },
+    });
+    const size = test.orientation === 'top' ? { width: 500, height: 56 } : { width: 88, height: 500 };
+    if (test.orientation === 'top') {
+      wm.reportContentSize(sender, { width: 90, height: 500, key: 'right/float' });
+      expectWindowBounds(dock, moving);
+      wm.reportContentSize(sender, { ...size, key: 'top/float' });
+    } else {
+      vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS);
+    }
+    expectWindowBounds(dock, { ...test.dock, ...size });
+
+    wm.hoverEnter('claude', { x: 10, y: 10, width: 20, height: 20 });
+    const card = views.get('card')!;
+    card.emit('ready-to-show');
+    wm.reportContentSize(card.webContents as never, { width: 200, height: 120, key: 'claude' });
+    expectWindowBounds(card, { ...test.card, width: 200, height: 120 });
+    expect(card.isVisible()).toBe(true);
+
+    cursor = test.hot;
+    vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY + AUTOHIDE_POLL_MS);
+    expect(dock.isVisible()).toBe(true);
+    cursor = { x: 500, y: 500 };
+    vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY + AUTOHIDE_POLL_MS);
+    const line = views.get('edge')!;
+    expect(line.isVisible()).toBe(true);
+    expectWindowBounds(line, test.line);
+    expect(dock.isVisible()).toBe(false);
+    expect(card.isVisible()).toBe(false);
+
+    cursor = test.hot;
+    vi.advanceTimersByTime(AUTOHIDE_COLLAPSED_POLL_MS + AUTOHIDE_SHOW_DELAY + AUTOHIDE_POLL_MS);
+    expect(dock.isVisible()).toBe(true);
+    expect(line.isVisible()).toBe(false);
+    wm.dispose();
+  });
+
+  it.each([
+    { lastX: 25, releaseX: 24, edge: 'left', finalX: 8 },
+    { lastX: 24, releaseX: 25, edge: null, finalX: 25 },
+  ] as const)('最后一次移动到 x=$lastX、松手时到 x=$releaseX，按松手坐标保存位置', async (test) => {
+    const { wm, dock, DOCK_SNAP_ANIM_MS } = await createAutohideManager();
+    // 起拖时鼠标距小条左侧 44 像素，两个坐标分处 24 像素吸附阈值两侧。
+    wm.dockDrag('start', 1548, 480);
+    wm.dockDrag('move', test.lastX + 44, 460);
+    expectWindowBounds(dock, { x: test.lastX, y: 210, width: 88, height: 500 });
+
+    wm.dockDrag('end', test.releaseX + 44, 450);
+    expect(wm.effectiveSettings()).toMatchObject({
+      dockEdge: test.edge, dockPosition: { x: test.finalX, y: 200 },
+    });
+    if (test.edge !== null) vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS);
+    expectWindowBounds(dock, { x: test.finalX, y: 200, width: 88, height: 500 });
+    wm.dispose();
+  });
+
+  it('同向吸附时平滑过渡到目标位置，新拖动或销毁会立即取消动画', async () => {
+    const { wm, dock, DOCK_SNAP_ANIM_MS } = await createAutohideManager();
+    wm.dockDrag('start', 1548, 480);
+    wm.dockDrag('move', 68, 450);
+    wm.dockDrag('end', 68, 450);
+    // 动画中段位于起点 x=24 与终点 x=8 之间，动画结束后精确落到 x=8
+    vi.advanceTimersByTime(Math.round(DOCK_SNAP_ANIM_MS / 2));
+    if (process.platform !== 'win32') {
+      const midX = dock.getBounds().x;
+      expect(midX).toBeGreaterThan(8);
+      expect(midX).toBeLessThan(24);
+    }
+    vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS);
+    expectWindowBounds(dock, { x: 8, y: 200, width: 88, height: 500 });
+
+    // 再次触发吸附后中途开始新拖动，动画被取消不会把窗口拉回
+    wm.dockDrag('start', 52, 450);
+    wm.dockDrag('move', 68, 450);
+    wm.dockDrag('end', 68, 450);
+    vi.advanceTimersByTime(32);
+    wm.dockDrag('start', 68, 450);
+    wm.dockDrag('move', 760, 450);
+    vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS * 2);
+    expectWindowBounds(dock, { x: 700, y: 200, width: 88, height: 500 });
+    wm.dispose();
+  });
+
+  it('拖动中不收起，移到屏幕中央后保存自由位置并停止自动隐藏', async () => {
+    const { wm, dock, views } = await createAutohideManager();
+    wm.togglePin('claude', { x: 10, y: 10, width: 20, height: 20 });
+    const line = views.get('edge')!;
+    wm.dockDrag('start', 1548, 480);
+    expect(wm.getHover()).toBeNull();
+    wm.dockDrag('move', 744, 450);
+    wm.reportContentSize(dock.webContents as never, { width: 88, height: 500, key: 'right/float' });
+    expectWindowBounds(dock, { x: 700, y: 200, width: 88, height: 500 });
+    vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY * 3);
+    expect(dock.isVisible()).toBe(true);
+
+    wm.dockDrag('end', 744, 450);
+    expect(wm.effectiveSettings()).toMatchObject({ orientation: 'right', dockEdge: null, dockPosition: { x: 700, y: 200 }, layer: 'autohide' });
+    expect(line.isDestroyed()).toBe(true);
+    getCursorScreenPoint.mockClear();
+    vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY * 3);
+    expect(dock.isVisible()).toBe(true);
+    expect(getCursorScreenPoint).not.toHaveBeenCalled();
+
+    wm.updateSettings({ orientation: 'top' });
+    expect(wm.effectiveSettings()).toMatchObject({ orientation: 'top', dockEdge: 'top', dockPosition: null });
+    wm.reportContentSize(dock.webContents as never, { width: 500, height: 56, key: 'top/float' });
+    expectWindowBounds(dock, { x: 550, y: 8, width: 500, height: 56 });
+    wm.dispose();
+  });
+
+  it('收起后改为自由悬浮会立即展开并销毁细线', async () => {
+    const { wm, dock, views, AUTOHIDE_POLL_MS } = await createAutohideManager();
+    vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY + AUTOHIDE_POLL_MS);
+    expect(dock.isVisible()).toBe(false);
+
+    wm.updateSettings({ dockEdge: null, dockPosition: { x: 400, y: 200 } });
+    expect(views.get('edge')?.isDestroyed()).toBe(true);
+    expectWindowBounds(dock, { x: 400, y: 200, width: 88, height: 500 });
+    vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY * 3);
+    expect(dock.isVisible()).toBe(true);
+    wm.dispose();
+  });
+
+  it.skipIf(process.platform !== 'win32')('占用屏幕边时忽略整个拖动序列', async () => {
+    const { wm } = await createAutohideManager();
+    const initial = wm.updateSettings({ layer: 'appbar' });
+    vi.mocked(setWindowRectPx).mockClear();
+    wm.dockDrag('start', 1548, 480);
+    wm.dockDrag('move', 900, 350);
+    wm.dockDrag('end', 900, 350);
+    expect(setWindowRectPx).not.toHaveBeenCalled();
+    expect(wm.effectiveSettings()).toEqual(initial);
+    wm.dispose();
+  });
 });
 
 describe('WindowManager 自动隐藏轮询与锁屏/睡眠暂停（M1）', () => {

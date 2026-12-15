@@ -70,6 +70,27 @@ describe('设置校验', () => {
     expect(sanitizeSettings(null)).toEqual(DEFAULT_SETTINGS);
     expect(sanitizeSettings('x')).toEqual(DEFAULT_SETTINGS);
   });
+  it('旧设置沿用原朝向，显式停靠边和自由悬浮状态保留', () => {
+    expect(sanitizeSettings(null)).toStrictEqual(DEFAULT_SETTINGS);
+    expect(sanitizeSettings({ orientation: 'top' }).dockEdge).toBe('top');
+    expect(sanitizeSettings({ orientation: 'right', dockEdge: 'invalid' }).dockEdge).toBe('right');
+    expect(sanitizeSettings({ orientation: 'invalid', dockEdge: false }).dockEdge).toBe(DEFAULT_SETTINGS.dockEdge);
+    for (const edge of ['left', 'right', 'top', 'bottom', null]) {
+      expect(sanitizeSettings({ orientation: 'top', dockEdge: edge }).dockEdge).toBe(edge);
+    }
+  });
+  it('只保留范围内的整数坐标，同时支持负坐标', () => {
+    const dockPosition = { x: -99_999, y: 99_999 };
+    expect(sanitizeSettings({ dockPosition }).dockPosition).toEqual(dockPosition);
+    expect(applySettingsPatch(DEFAULT_SETTINGS, { dockEdge: null, dockPosition })).toMatchObject({ dockEdge: null, dockPosition });
+    for (const value of [
+      undefined, null, '0,0', [0, 0], { x: 0 },
+      { x: 100_000, y: 0 }, { x: 0, y: -100_000 },
+      { x: '0', y: 0 }, { x: 0, y: 0.5 }, { x: Number.NaN, y: 0 }, { x: 0, y: Infinity },
+    ]) {
+      expect(sanitizeSettings({ dockPosition: value }).dockPosition).toBeNull();
+    }
+  });
   it('缺 glassTransparency 用 80；越界夹到 40–100；应急项只认 fallback', () => {
     const s = sanitizeSettings({ orientation: 'top', layer: 'appbar', glassTransparency: 7, glassMode: 'weird' });
     expect(s.orientation).toBe('top');

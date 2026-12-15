@@ -3,6 +3,7 @@
 
 export type ProviderId = 'claude' | 'codex' | 'gemini' | 'deepseek';
 export type DockOrientation = 'right' | 'top';
+export type DockEdge = 'left' | 'right' | 'top' | 'bottom';
 export type DockLayerMode = 'topmost' | 'appbar' | 'autohide';
 
 export const PROVIDER_IDS: readonly ProviderId[] = ['claude', 'codex', 'gemini', 'deepseek'];
@@ -111,6 +112,9 @@ export const DEEPSEEK_INTERVALS: readonly DeepSeekInterval[] = [5, 15, 30, 60, 3
 
 export interface Settings {
   orientation: DockOrientation;
+  dockEdge: DockEdge | null;
+  /** 小条左上角的屏幕逻辑坐标，null 时使用默认位置。 */
+  dockPosition: { x: number; y: number } | null;
   layer: DockLayerMode;
   order: ProviderId[];
   shown: Record<ProviderId, boolean>;
@@ -126,6 +130,8 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   orientation: 'right',
+  dockEdge: 'right',
+  dockPosition: null,
   layer: 'topmost',
   order: ['claude', 'codex', 'gemini', 'deepseek'],
   shown: { claude: true, codex: true, gemini: true, deepseek: true },
@@ -340,6 +346,8 @@ export interface TokenDockApi {
   previewSettings(patch: Partial<Settings>): void;
   /** 小条、悬停卡、设置窗口报告内容尺寸（逻辑像素）；key 用来分辨悬停卡换了哪一家。 */
   reportContentSize(size: { width: number; height: number; key?: string }): void;
+  /** 拖动小条时报告屏幕上的逻辑坐标。 */
+  dockDrag(phase: 'start' | 'move' | 'end', screenX: number, screenY: number): void;
   openSettings(tab?: SettingsTab): void;
   closeSettings(): void;
   /** 打开或还原仪表盘（已开着就提到前面、给焦点）。 */
@@ -393,6 +401,7 @@ export const IPC = {
   updateSettings: 'settings:update',
   previewSettings: 'settings:preview',
   reportContentSize: 'window:contentSize',
+  dockDrag: 'dock:drag',
   openSettings: 'window:openSettings',
   closeSettings: 'window:closeSettings',
   hoverEnter: 'hover:enter',

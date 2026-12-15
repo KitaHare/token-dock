@@ -467,6 +467,54 @@ it('开发版的 IPC 只接受开发服务的来源', async () => {
   }
 });
 
+it('小条拖动 IPC 只接受小条主帧发来的合法阶段和屏幕坐标', async () => {
+  await startMain(true);
+  const { WindowManager } = await import('../../src/main/window-manager');
+  const drag = vi.spyOn(WindowManager.prototype, 'dockDrag');
+  try {
+    const dock = windowFor('dock');
+    setLayer(dock, 'autohide');
+    hoverFrom(dock);
+    openFrom(dock, IPC.openSettings);
+    openFrom(dock, IPC.openDashboard);
+    const send = on.mock.calls.find(([name]) => name === IPC.dockDrag)![1];
+    for (const view of ['card', 'edge', 'settings', 'dashboard'] as const) {
+      const { webContents } = windowFor(view);
+      send({ sender: webContents, senderFrame: webContents.mainFrame }, 'start', 1500, 480);
+    }
+    const { webContents } = dock;
+    send({ sender: webContents, senderFrame: { ...webContents.mainFrame } }, 'start', 1500, 480);
+    const mainFrame = { sender: webContents, senderFrame: webContents.mainFrame };
+    for (const args of [['cancel', 1500, 480], ['move', NaN, 480], ['move', 900, Infinity], ['end', 900, '480'], ['end', 100_000, 480]]) {
+      send(mainFrame, ...args);
+    }
+    expect(drag).not.toHaveBeenCalled();
+
+    send(mainFrame, 'start', 1548, 480);
+    send(mainFrame, 'move', 744, 450);
+    send(mainFrame, 'end', 744, 450);
+    expect(drag.mock.calls).toEqual([['start', 1548, 480], ['move', 744, 450], ['end', 744, 450]]);
+    expect(getInitial(dock).settings).toMatchObject({ dockEdge: null, dockPosition: { x: 700, y: 220 } });
+  } finally {
+    drag.mockRestore();
+  }
+});
+
+it('设置 IPC 允许显式更新停靠边和位置，切换方向时保留这次指定的坐标', async () => {
+  await startMain(true);
+  const dock = windowFor('dock');
+  openFrom(dock, IPC.openSettings);
+  const { webContents } = windowFor('settings');
+  const update = handle.mock.calls.find(([name]) => name === IPC.updateSettings)![1];
+  const event = { sender: webContents, senderFrame: webContents.mainFrame };
+  const dockPosition = { x: 470, y: 930 };
+  update(event, { orientation: 'top', dockEdge: 'bottom', dockPosition, glassMode: 'fallback' });
+  expect(getInitial(dock).settings).toMatchObject({ orientation: 'top', dockEdge: 'bottom', dockPosition, glassMode: DEFAULT_SETTINGS.glassMode });
+
+  update(event, { dockEdge: null });
+  expect(getInitial(dock).settings).toMatchObject({ dockEdge: null, dockPosition });
+});
+
 it('Claude 插件状态和安装的 IPC 只接受设置窗口的主帧', async () => {
   await startMain(true);
   const dock = windowFor('dock');

@@ -11,11 +11,6 @@ import { api } from './state';
 import { UpdateRow } from './UpdateRow';
 import { FALLBACK_TEXT, INTERVAL_LABEL, NAMES, SETTING_NAMES } from './text';
 
-const LAYERS: Array<{ value: Settings['layer']; label: string; hint: string }> = [
-  { value: 'topmost', label: '一直在最上面', hint: '盖在其他窗口上面' },
-  { value: 'appbar', label: '占一条屏幕边', hint: '其他窗口最大化时会让开，谁也不挡谁' },
-  { value: 'autohide', label: '自动隐藏', hint: '平时只露一条细线，鼠标移到屏幕边上时出现' },
-];
 const ORIENTS: Array<{ value: Settings['orientation']; label: string }> = [
   { value: 'right', label: '屏幕右侧' },
   { value: 'top', label: '屏幕顶部' },
@@ -85,6 +80,24 @@ function ClaudePluginRow() {
   );
 }
 
+const FLOAT_LAYER_KEY = 'tokendock:last-float-layer';
+
+function readStoredFloatLayer(): 'topmost' | 'autohide' {
+  try {
+    return window.localStorage.getItem(FLOAT_LAYER_KEY) === 'autohide' ? 'autohide' : 'topmost';
+  } catch {
+    return 'topmost';
+  }
+}
+
+function saveStoredFloatLayer(layer: 'topmost' | 'autohide'): void {
+  try {
+    window.localStorage.setItem(FLOAT_LAYER_KEY, layer);
+  } catch {
+    // 忽略受限环境下的存储异常
+  }
+}
+
 export function SettingsView({ settings: initial, glass }: { settings: Settings; glass: GlassStatus }) {
   const [settings, setSettings] = useState(initial);
   const [glassValue, setGlassValue] = useState(initial.glassTransparency);
@@ -92,6 +105,7 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
   const [tab, setTab] = useState<SettingsTab>(() => (new URLSearchParams(location.search).get('tab') === 'pricing' ? 'pricing' : 'general'));
   const [live, setLive] = useState('');
   const focusAfter = useRef<string | null>(null);
+  const floatingLayer = useRef<'topmost' | 'autohide'>(settings.layer === 'appbar' ? readStoredFloatLayer() : settings.layer);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
@@ -122,6 +136,15 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
     setSettings(initial);
     setGlassValue(initial.glassTransparency);
   }, [initial]);
+
+  const layer = settings.layer;
+  useEffect(() => {
+    // 返回悬浮模式时恢复上次的自动隐藏选项（跨设置窗口重开保留）。
+    if (layer !== 'appbar') {
+      floatingLayer.current = layer;
+      saveStoredFloatLayer(layer);
+    }
+  }, [layer]);
 
   // 列表重画后把焦点还给刚才操作的那个控件
   useEffect(() => {
@@ -178,14 +201,21 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
     void update({ order }, `[data-move="${id}:${delta}"]`);
   }
 
-  function onSegKey(e: React.KeyboardEvent) {
-    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
-    e.preventDefault();
-    const next = settings.orientation === 'right' ? 'top' : 'right';
-    void update({ orientation: next }, `[data-orient="${next}"]`);
+  function snapTo(orientation: Settings['orientation'], focusSel?: string) {
+    void update({ orientation, dockEdge: orientation, dockPosition: null }, focusSel);
   }
 
-  const layers = api.platform === 'darwin' ? LAYERS.filter((l) => l.value !== 'appbar') : LAYERS;
+  function onSegKey(e: React.KeyboardEvent, orientation: Settings['orientation']) {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    const next = orientation === 'right' ? 'top' : 'right';
+    snapTo(next, `[data-orient="${next}"]`);
+  }
+
+  const appbar = layer === 'appbar';
+  const autohide = layer === 'autohide';
+  const position = appbar ? settings.orientation : settings.dockEdge;
+  const positionTabStop = position === 'top' ? 'top' : 'right';
 
   return (
     <div className="settings" ref={rootRef} role="dialog" aria-labelledby="settingsTitle">
@@ -204,25 +234,56 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
         {tab === 'pricing' ? <PricingPage onLive={setLive} /> : <>
         <section>
           <h2>位置</h2>
-          <div className="seg" role="radiogroup" aria-label="位置" onKeyDown={onSegKey}>
+          <div className="seg" role="radiogroup" aria-label="位置">
             {ORIENTS.map((o) => {
-              const on = settings.orientation === o.value;
+              const on = position === o.value;
               return (
-                <button key={o.value} role="radio" data-orient={o.value} aria-checked={on} tabIndex={on ? 0 : -1} className={on ? 'on' : ''} onClick={() => void update({ orientation: o.value })}>
+                <button
+                  key={o.value}
+                  role="radio"
+                  data-orient={o.value}
+                  aria-checked={on}
+                  tabIndex={positionTabStop === o.value ? 0 : -1}
+                  className={on ? 'on' : ''}
+                  onClick={() => snapTo(o.value)}
+                  onKeyDown={(e) => onSegKey(e, o.value)}
+                >
                   {o.label}
                 </button>
               );
             })}
           </div>
+          {!appbar && <div className="hint">按住小条的非按钮区域可以自由拖动，拖到屏幕四边会自动吸附。</div>}
         </section>
         <section>
           <h2>显示方式</h2>
-          {layers.map((l) => (
-            <label className="radio" key={l.value}>
-              <input type="radio" name="layer" value={l.value} checked={settings.layer === l.value} onChange={() => void update({ layer: l.value })} />
-              <span>{l.label}<span className="hint">{l.hint}</span></span>
-            </label>
-          ))}
+          {api.platform !== 'darwin' && (
+            <div role="radiogroup" aria-label="显示方式">
+              <label className="radio">
+                <input type="radio" name="layer" value="topmost" checked={!appbar} onChange={() => void update({ layer: floatingLayer.current })} />
+                <span>悬浮（可自由拖动）</span>
+              </label>
+              <label className="radio">
+                <input type="radio" name="layer" value="appbar" checked={appbar} onChange={() => void update({ layer: 'appbar' })} />
+                <span>占一条屏幕边<span className="hint">其他窗口最大化时会让开，谁也不挡谁</span></span>
+              </label>
+            </div>
+          )}
+          <div className={`line${appbar ? ' disabled' : ''}`}>
+            <span id="autohideLabel">靠边时自动隐藏</span>
+            <button
+              className={`switch${autohide ? ' on' : ''}`}
+              role="switch"
+              aria-checked={autohide}
+              aria-labelledby="autohideLabel"
+              aria-describedby="autohideHint"
+              disabled={appbar}
+              onClick={() => void update({ layer: autohide ? 'topmost' : 'autohide' })}
+            >
+              <i />
+            </button>
+          </div>
+          <div className="hint" id="autohideHint">仅当小条吸附在屏幕四边时自动收起为细线，拖到屏幕中间自由悬浮时不隐藏。</div>
         </section>
         <section>
           <h2><label htmlFor="glass">玻璃透明度</label></h2>

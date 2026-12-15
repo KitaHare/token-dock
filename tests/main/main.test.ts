@@ -2,9 +2,10 @@ import { mkdtempDisposable, readFile, readdir, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cardRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, toPx } from '../../src/main/geometry';
+import { cardRect, clampDockRect, edgeLineRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, snapDockToEdge, toPx } from '../../src/main/geometry';
 import { afterApply, decideGlass, windowsBuildOf, type GlassEnv } from '../../src/main/glass-policy';
 import { SettingsStore, WRITE_DEBOUNCE_MS } from '../../src/main/settings-store';
+import { sanitizeSettings } from '../../src/shared/settings';
 
 describe('磨砂判断（第 02 轮 PLAN.md 2.2）', () => {
   const ok: GlassEnv = { forced: false, windowsBuild: 26200, highContrast: false, transparencyEnabled: true, energySaver: false };
@@ -89,6 +90,179 @@ describe('窗口几何', () => {
   it('换成实际像素时宽高往上取整，窗口不会比内容小', () => {
     expect(toPx({ x: 1464, y: 246, width: 88, height: 588.25 }, 2)).toEqual({ x: 2928, y: 492, width: 176, height: 1177 });
     expect(toPx({ x: 10, y: 10, width: 100, height: 100 }, 1.5)).toEqual({ x: 15, y: 15, width: 150, height: 150 });
+  });
+});
+
+describe('小条四边吸附与自由定位', () => {
+  const bounds = { x: -800, y: 20, width: 1040, height: 880 };
+  const wa = { x: -780, y: 50, width: 1000, height: 800 };
+  const vertical = { width: 40, height: 180 };
+  const horizontal = { width: 180, height: 40 };
+
+  it.each([
+    { edge: 'left', orientation: 'right', drag: { x: -756, y: 300, ...horizontal }, x: -772, y: 300 },
+    { edge: 'right', orientation: 'right', drag: { x: 16, y: 300, ...horizontal }, x: 32, y: 300 },
+    { edge: 'top', orientation: 'top', drag: { x: -500, y: 74, ...vertical }, x: -500, y: 58 },
+    { edge: 'bottom', orientation: 'top', drag: { x: -500, y: 646, ...vertical }, x: -500, y: 662 },
+  ])('离 $edge 恰好 24 像素时吸附并返回相应方向', ({ edge, orientation, drag, x, y }) => {
+    expect(snapDockToEdge(drag, wa)).toMatchObject({ edge, orientation, x, y });
+    expect(snapDockToEdge(drag, wa, 23)).toMatchObject({ edge: null, x: drag.x, y: drag.y });
+  });
+
+  it('选最近的边并保留沿边坐标，重测尺寸后贴住原边', () => {
+    const drag = { x: 37, y: 60, ...horizontal };
+    const snap = snapDockToEdge(drag, wa);
+    expect(snap).toMatchObject({ edge: 'right', orientation: 'right', x: 32, y: 60 });
+    expect(floatingDockRect('right', wa, vertical, snap.edge, snap)).toEqual({ x: 172, y: 60, ...vertical });
+    expect(snapDockToEdge({ x: -780, y: 53, ...vertical }, wa)).toMatchObject({
+      edge: 'left', orientation: 'right', x: -772, y: 58,
+    });
+  });
+
+  it.each([
+    {
+      name: '右边吸附',
+      drag: { x: 702, y: 340, width: 288.25, height: 56 },
+      edge: 'right',
+      layout: { x: 703.75, y: 340 },
+    },
+    {
+      name: '吸附后沿边方向夹紧',
+      drag: { x: 711.75, y: 737, width: 288.25, height: 56.75 },
+      edge: 'right',
+      layout: { x: 703.75, y: 735.25 },
+    },
+    {
+      name: '右边吸附且拖动坐标恰好是小数上界',
+      drag: { x: 711.75, y: 735.25, width: 288.25, height: 56.75 },
+      edge: 'right',
+      layout: { x: 703.75, y: 735.25 },
+    },
+    {
+      name: '自由悬浮越过工作区右沿',
+      drag: { x: 1200, y: 340, width: 288.75, height: 56 },
+      edge: null,
+      layout: { x: 711.25, y: 340 },
+    },
+  ])('$name 时小数尺寸仍能保存并复现位置', ({ drag, edge, layout }) => {
+    const area = { x: 0, y: 0, width: 1000, height: 800 };
+    const snap = snapDockToEdge(drag, area);
+    expect(snap).toMatchObject({ edge, ...layout });
+    const serialized = JSON.stringify({ dockEdge: snap.edge, dockPosition: snap.dockPosition });
+    const saved = sanitizeSettings(JSON.parse(serialized));
+    expect(saved.dockPosition).toEqual(snap.dockPosition);
+    expect(floatingDockRect('right', area, drag, saved.dockEdge, saved.dockPosition)).toEqual({
+      ...drag,
+      ...layout,
+    });
+  });
+
+  it('自由悬浮保留坐标，越界时贴到工作区内沿', () => {
+    const drag = { x: -755, y: 280, ...vertical };
+    expect(snapDockToEdge(drag, wa)).toMatchObject({ edge: null, x: -755, y: 280 });
+    expect(floatingDockRect('right', wa, vertical, null, drag)).toEqual(drag);
+    const outside = { x: -900, y: 890, ...vertical };
+    expect(clampDockRect(outside, wa)).toEqual({ x: -780, y: 670, ...vertical });
+    expect(snapDockToEdge(outside, wa)).toMatchObject({ edge: null, x: -780, y: 670 });
+    expect(floatingDockRect('right', wa, vertical, null, outside)).toEqual({ x: -780, y: 670, ...vertical });
+    expect(clampDockRect({ ...outside, width: 1200 }, wa)).toEqual({ x: -780, y: 670, width: 1000, height: 180 });
+  });
+
+  it('沿边坐标到工作区端点时保留间距，缺少坐标时居中', () => {
+    expect(floatingDockRect('right', wa, vertical, 'left', { x: 200, y: 1000 })).toEqual({ x: -772, y: 662, ...vertical });
+    expect(floatingDockRect('top', wa, horizontal, 'bottom', { x: -1000, y: 300 })).toEqual({ x: -772, y: 802, ...horizontal });
+    expect(floatingDockRect('top', wa, horizontal, 'bottom')).toEqual({ x: -370, y: 802, ...horizontal });
+  });
+
+  const edges = [
+    {
+      edge: 'left', orientation: 'right', dock: { x: -772, y: 300, ...vertical },
+      card: { x: -724, y: 340 }, line: { x: -800, y: 330, width: 6, height: 120 },
+      window: { x: -800, y: 330, width: 30, height: 120 },
+      hot: { x: -798, y: 390 }, cold: { x: -785, y: 390 },
+      edgeGap: { x: -780, y: 390 }, cardGap: { x: -728, y: 390 }, outsideGap: { x: -728, y: 320 },
+    },
+    {
+      edge: 'right', orientation: 'right', dock: { x: 172, y: 300, ...vertical },
+      card: { x: 4, y: 340 }, line: { x: 234, y: 330, width: 6, height: 120 },
+      window: { x: 210, y: 330, width: 30, height: 120 },
+      hot: { x: 238, y: 390 }, cold: { x: 220, y: 390 },
+      edgeGap: { x: 227, y: 390 }, cardGap: { x: 168, y: 390 }, outsideGap: { x: 168, y: 320 },
+    },
+    {
+      edge: 'top', orientation: 'top', dock: { x: -500, y: 58, ...horizontal },
+      card: { x: -490, y: 106 }, line: { x: -470, y: 20, width: 120, height: 6 },
+      window: { x: -470, y: 20, width: 120, height: 36 },
+      hot: { x: -410, y: 22 }, cold: { x: -410, y: 40 },
+      edgeGap: { x: -410, y: 40 }, cardGap: { x: -410, y: 102 }, outsideGap: { x: -495, y: 102 },
+    },
+    {
+      edge: 'bottom', orientation: 'top', dock: { x: -500, y: 802, ...horizontal },
+      card: { x: -490, y: 694 }, line: { x: -470, y: 894, width: 120, height: 6 },
+      window: { x: -470, y: 864, width: 120, height: 36 },
+      hot: { x: -410, y: 898 }, cold: { x: -410, y: 880 },
+      edgeGap: { x: -410, y: 860 }, cardGap: { x: -410, y: 798 }, outsideGap: { x: -495, y: 798 },
+    },
+  ] as const;
+
+  it.each(edges)('$edge 侧的卡片向内展开，自由悬浮时选空间更大的一侧', ({ edge, orientation, dock, card }) => {
+    const anchor = orientation === 'right'
+      ? { x: 0, y: 70, width: 40, height: 40 }
+      : { x: 70, y: 0, width: 40, height: 40 };
+    const size = { width: 160, height: 100 };
+    expect(cardRect(orientation, dock, anchor, size, wa, edge)).toEqual({ ...card, ...size });
+    expect(cardRect(orientation, dock, anchor, size, wa, null)).toEqual({ ...card, ...size });
+  });
+
+  it.each([
+    { edge: 'left', orientation: 'right', dock: { x: 8, y: 300, width: 56.25, height: 180 } },
+    { edge: 'top', orientation: 'top', dock: { x: 300, y: 8, width: 180, height: 56.25 } },
+  ] as const)('$edge 侧的小条尺寸含小数时保留展开间距', ({ edge, orientation, dock }) => {
+    const area = { x: 0, y: 0, width: 1000, height: 800 };
+    const anchor = { x: 0, y: 0, width: 40, height: 40 };
+    const size = { width: 160, height: 100 };
+    for (const state of [edge, null]) {
+      const card = cardRect(orientation, dock, anchor, size, area, state);
+      const gap = edge === 'left' ? card.x - (dock.x + dock.width) : card.y - (dock.y + dock.height);
+      expect(gap).toBe(8);
+    }
+  });
+
+  it('底边展开时高度不足则缩短卡片，保留与小条的间隔', () => {
+    const dock = { x: -500, y: 142, ...horizontal };
+    const anchor = { x: 70, y: 0, width: 40, height: 40 };
+    expect(cardRect('top', dock, anchor, { width: 160, height: 200 }, wa, 'bottom')).toEqual({
+      x: -490, y: 58, width: 160, height: 76,
+    });
+  });
+
+  it.each(edges)('$edge 侧的细线和热区沿小条中心摆放', ({ edge, orientation, dock, line, window, hot, cold }) => {
+    expect(edgeLineRect(orientation, bounds, wa, edge, dock)).toEqual(line);
+    expect(edgeWindowRect(orientation, bounds, wa, edge, dock)).toEqual(window);
+    expect(inHotZone(orientation, hot, bounds, wa, edge, dock)).toBe(true);
+    expect(inHotZone(orientation, cold, bounds, wa, edge, dock)).toBe(false);
+    expect(inHotZone(orientation, hot, bounds, wa, null, dock)).toBe(false);
+  });
+
+  it('细线沿边夹紧在工作区内，缺少小条位置时居中', () => {
+    expect(edgeLineRect('right', bounds, wa, 'left', { x: -772, y: 812, width: 40, height: 20 })).toEqual({
+      x: -800, y: 730, width: 6, height: 120,
+    });
+    expect(edgeLineRect('top', bounds, wa, 'bottom', { x: -772, y: 802, width: 20, height: 40 })).toEqual({
+      x: -780, y: 894, width: 120, height: 6,
+    });
+    expect(edgeLineRect('right', bounds, wa, 'left')).toEqual({ x: -800, y: 390, width: 6, height: 120 });
+    expect(edgeWindowRect('right', bounds, wa, null)).toEqual({ x: -780, y: 50, width: 0, height: 0 });
+  });
+
+  it.each(edges)('$edge 侧的安全区包含有效间隙', ({ edge, orientation, dock, card, edgeGap, cardGap, outsideGap }) => {
+    const cardBounds = { ...card, width: 160, height: 100 };
+    expect(inSafeZone(orientation, edgeGap, dock, bounds, null, edge)).toBe(true);
+    expect(inSafeZone(orientation, cardGap, dock, bounds, cardBounds, edge)).toBe(true);
+    expect(inSafeZone(orientation, outsideGap, dock, bounds, cardBounds, edge)).toBe(false);
+    expect(inSafeZone(orientation, edgeGap, dock, bounds, cardBounds, null)).toBe(false);
+    expect(inSafeZone(orientation, cardGap, dock, bounds, cardBounds, null)).toBe(true);
+    expect(inSafeZone(orientation, cardGap, dock, bounds, null, null)).toBe(false);
   });
 });
 

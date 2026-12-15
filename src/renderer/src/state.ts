@@ -39,9 +39,9 @@ export function useAppState(): AppState {
 export function useBodyClasses(view: string, settings: Settings, glass: GlassStatus): void {
   useLayoutEffect(() => {
     const fallback = glass.mode === 'fallback';
-    document.body.className = `view-${view} orient-${settings.orientation} layer-${settings.layer}${fallback ? ' glass-fallback' : ''}`;
+    document.body.className = `view-${view} orient-${settings.orientation} layer-${settings.layer} edge-${settings.dockEdge ?? 'float'}${fallback ? ' glass-fallback' : ''}`;
     document.documentElement.style.setProperty('--tint', String(tintFor(settings.glassTransparency, fallback)));
-  }, [view, settings.orientation, settings.layer, settings.glassTransparency, glass]);
+  }, [view, settings.orientation, settings.layer, settings.dockEdge, settings.glassTransparency, glass]);
 }
 
 /** 每隔一段时间刷新一次「几分钟前」这类文字。 */

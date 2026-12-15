@@ -9,7 +9,9 @@ export const DOCK_HEIGHT = 56;
 export const CARD_WIDTH = 288;
 /** 浮空时离屏幕边、悬停卡离小条都是 8。 */
 export const GAP = 8;
-/** 自动隐藏收起时的细线：长 120、厚 6，在屏幕边居中。 */
+/** 小条拖动到离工作区边缘 24 个逻辑像素内时吸附。 */
+export const SNAP_THRESHOLD = 24;
+/** 自动隐藏收起时贴屏幕边的细线尺寸。 */
 export const EDGE_LINE_LENGTH = 120;
 export const EDGE_LINE_THICKNESS = 6;
 /** 设置窗口宽度。 */

@@ -25,6 +25,7 @@ const api: TokenDockApi = {
   updateSettings: (patch) => ipcRenderer.invoke(IPC.updateSettings, patch),
   previewSettings: (patch) => ipcRenderer.send(IPC.previewSettings, patch),
   reportContentSize: (size) => ipcRenderer.send(IPC.reportContentSize, size),
+  dockDrag: (phase, screenX, screenY) => ipcRenderer.send(IPC.dockDrag, phase, screenX, screenY),
   openSettings: (tab) => ipcRenderer.send(IPC.openSettings, tab),
   closeSettings: () => ipcRenderer.send(IPC.closeSettings),
   openDashboard: () => ipcRenderer.send(IPC.openDashboard),

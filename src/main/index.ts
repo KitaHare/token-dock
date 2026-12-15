@@ -407,7 +407,7 @@ const isRect = (v: unknown): v is AnchorRect => {
   return !!r && isNum(r.x) && isNum(r.y) && isNum(r.width) && isNum(r.height);
 };
 /** 界面能改的设置项；glassMode 是应急项，只能手改配置文件。 */
-const EDITABLE: ReadonlyArray<keyof Settings> = ['orientation', 'layer', 'order', 'shown', 'deepseekIntervalMinutes', 'autostart', 'glassTransparency'];
+const EDITABLE: ReadonlyArray<keyof Settings> = ['orientation', 'dockEdge', 'dockPosition', 'layer', 'order', 'shown', 'deepseekIntervalMinutes', 'autostart', 'glassTransparency'];
 function cleanPatch(v: unknown): Partial<Settings> {
   if (!v || typeof v !== 'object') return {};
   const out: Record<string, unknown> = {};
@@ -473,6 +473,8 @@ on(IPC.reportContentSize, (e, size) => {
   if (!s || !isNum(s.width) || !isNum(s.height) || s.width <= 0 || s.height <= 0) return;
   wm.reportContentSize(e.sender, { width: s.width, height: s.height, key: typeof s.key === 'string' ? s.key.slice(0, 64) : '' });
 });
+on(IPC.dockDrag, (e, phase, x, y) =>
+  wm.isDockSender(e.sender) && oneOf(phase, ['start', 'move', 'end'] as const) && isNum(x) && isNum(y) && wm.dockDrag(phase, x, y));
 on(IPC.openSettings, (_e, tab) => wm.openSettings(tab === 'pricing' ? 'pricing' : undefined));
 on(IPC.openDashboard, () => wm.openDashboard());
 on(IPC.dashboardAction, (_e, action) => (action === 'minimize' || action === 'close') && wm.dashboardAction(action));
