@@ -19,6 +19,7 @@ class FakeWindow extends EventEmitter {
   destroyed = false;
   focused = false;
   bounds = { x: 0, y: 0, width: 0, height: 0 };
+  readonly options: Record<string, unknown>;
   readonly webContents = Object.assign(new EventEmitter(), {
     setWindowOpenHandler: vi.fn(),
     send: vi.fn(),
@@ -30,8 +31,9 @@ class FakeWindow extends EventEmitter {
   readonly setVibrancy = vi.fn();
   readonly moveTop = vi.fn();
 
-  constructor() {
+  constructor(options: Record<string, unknown> = {}) {
     super();
+    this.options = options;
     windows.push(this);
   }
 
@@ -57,6 +59,16 @@ const isSessionLocked = vi.fn<() => boolean | null>(() => true);
 const themeEmitter = new EventEmitter();
 const getCursorScreenPoint = vi.fn(() => cursor);
 const getPrimaryDisplay = vi.fn(() => display);
+const workspaceListeners = new Map<number, { event: string; cb: () => void }>();
+let nextWorkspaceSubId = 0;
+const subscribeWorkspaceNotification = vi.fn((event: string, cb: () => void) => {
+  const id = nextWorkspaceSubId++;
+  workspaceListeners.set(id, { event, cb });
+  return id;
+});
+const unsubscribeWorkspaceNotification = vi.fn((id: number) => {
+  workspaceListeners.delete(id);
+});
 
 vi.mock('electron', () => ({
   BrowserWindow: FakeWindow,
@@ -70,6 +82,10 @@ vi.mock('electron', () => ({
     dipToScreenRect: (_w: unknown, r: unknown) => r,
     screenToDipRect: (_w: unknown, r: unknown) => r,
   }),
+  systemPreferences: {
+    subscribeWorkspaceNotification,
+    unsubscribeWorkspaceNotification,
+  },
 }));
 
 vi.mock('../../src/main/win32/ffi', () => ({
@@ -105,6 +121,7 @@ async function createAutohideManager(orientation: Settings['orientation'] = 'rig
     quit: vi.fn(),
     log,
     onMenuChanged: vi.fn(),
+    queryMacChrome: vi.fn(async () => ({ dockVisible: true, menuBarVisible: true, safeAreaTop: 0 })),
   });
   wm.create();
   const dock = views.get('dock')!;
@@ -811,6 +828,107 @@ describe('WindowManager 自动隐藏轮询与锁屏/睡眠暂停（M1）', () =>
       vi.advanceTimersByTime(2 * POWER_RECHECK_MS);
       expect(getSystemIdleState).toHaveBeenCalledTimes(1);
       expect(onPowerRecovered).not.toHaveBeenCalled();
+    });
+
+    it('macOS 底边/顶边吸附在全屏程序坞或菜单栏隐藏时贴物理边，呼出时平滑让位，dispose 退订空间通知（含 id=0）', async () => {
+      const macDisplay = {
+        bounds: { x: 0, y: 0, width: 1408, height: 881 },
+        workArea: { x: 0, y: 30, width: 1408, height: 762 },
+        scaleFactor: 2,
+      };
+      getPrimaryDisplay.mockReturnValue(macDisplay);
+      workspaceListeners.clear();
+      nextWorkspaceSubId = 0;
+      subscribeWorkspaceNotification.mockClear();
+      unsubscribeWorkspaceNotification.mockClear();
+
+      let chrome = { dockVisible: false, menuBarVisible: false, safeAreaTop: 0 };
+      const queryMacChrome = vi.fn(async () => ({ ...chrome }));
+      const {
+        WindowManager, DOCK_SNAP_ANIM_MS, MAC_CHROME_WATCH_MS,
+        MAC_CHROME_PREEMPT_DELAY_MS, MAC_CHROME_PREEMPT_HOLD_MS,
+      } = await import('../../src/main/window-manager');
+      let settings: Settings = { ...DEFAULT_SETTINGS, orientation: 'top', dockEdge: 'bottom', layer: 'autohide' };
+      const store = {
+        get: () => settings,
+        update: (patch: Partial<Settings>) => { settings = { ...settings, ...patch }; return settings; },
+        flush: vi.fn(),
+      };
+      const views = new Map<ViewName, FakeWindow>();
+      const wm = new WindowManager({
+        preload: '/synthetic/preload.cjs',
+        load: (win, view) => { views.set(view, win as unknown as FakeWindow); },
+        store: store as never,
+        onSettingsChanged: vi.fn(),
+        refreshNow: vi.fn(async () => ({ ok: true })),
+        quit: vi.fn(),
+        log: vi.fn(),
+        onMenuChanged: vi.fn(),
+        queryMacChrome,
+      });
+      wm.create();
+      const dock = views.get('dock')!;
+      expect(dock.options.enableLargerThanScreen).toBe(true);
+      expect(subscribeWorkspaceNotification).toHaveBeenCalledWith('NSWorkspaceActiveSpaceDidChangeNotification', expect.any(Function));
+
+      dock.emit('ready-to-show');
+      cursor = { x: 700, y: 840 };
+      wm.reportContentSize(dock.webContents as never, { width: 500, height: 56, key: dockLayoutKey('top', 'autohide') });
+      await Promise.resolve();
+      await Promise.resolve();
+      vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS + 32);
+      // 全屏隐藏程序坞时：贴物理底边（881 - 8 - 56 = 817）
+      expect(dock.getBounds()).toEqual({ x: 454, y: 817, width: 500, height: 56 });
+
+      // 光标压到物理底边（y=880）时，即使系统程序坞还没真正出现（chrome.dockVisible 仍为 false），也提前上移让位
+      cursor = { x: 700, y: 880 };
+      vi.advanceTimersByTime(MAC_CHROME_WATCH_MS + MAC_CHROME_PREEMPT_DELAY_MS + DOCK_SNAP_ANIM_MS + 32);
+      expect(dock.getBounds()).toEqual({ x: 454, y: 728, width: 500, height: 56 });
+
+      // 若是误触（移回小条上且系统程序坞一直未呼出），过保持期后平滑落回底边
+      cursor = { x: 700, y: 750 };
+      vi.advanceTimersByTime(MAC_CHROME_PREEMPT_HOLD_MS + MAC_CHROME_WATCH_MS + DOCK_SNAP_ANIM_MS + 32);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(dock.getBounds()).toEqual({ x: 454, y: 817, width: 500, height: 56 });
+
+      // 再次压边且随后真实程序坞呼出：无抖动无缝交接给真实状态并保持在程序坞上方
+      cursor = { x: 700, y: 880 };
+      vi.advanceTimersByTime(MAC_CHROME_WATCH_MS + MAC_CHROME_PREEMPT_DELAY_MS + DOCK_SNAP_ANIM_MS + 32);
+      expect(dock.getBounds()).toEqual({ x: 454, y: 728, width: 500, height: 56 });
+      chrome = { dockVisible: true, menuBarVisible: false, safeAreaTop: 0 };
+      vi.advanceTimersByTime(250);
+      await Promise.resolve();
+      await Promise.resolve();
+      cursor = { x: 700, y: 750 };
+      vi.advanceTimersByTime(MAC_CHROME_PREEMPT_HOLD_MS + 250);
+      expect(dock.getBounds()).toEqual({ x: 454, y: 728, width: 500, height: 56 });
+
+      // 切换到顶边且菜单栏隐藏：贴物理顶边（0 + 8 = 8）；未抵到最顶（y=3）不误让位，真正抵到 y=0 才提前让到 38
+      cursor = { x: 700, y: 36 };
+      wm.updateSettings({ dockEdge: 'top', dockPosition: null });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(dock.getBounds()).toEqual({ x: 454, y: 8, width: 500, height: 56 });
+
+      cursor = { x: 700, y: 3 };
+      vi.advanceTimersByTime(MAC_CHROME_WATCH_MS + MAC_CHROME_PREEMPT_DELAY_MS + DOCK_SNAP_ANIM_MS + 32);
+      expect(dock.getBounds()).toEqual({ x: 454, y: 8, width: 500, height: 56 });
+
+      cursor = { x: 700, y: 0 };
+      vi.advanceTimersByTime(MAC_CHROME_WATCH_MS + MAC_CHROME_PREEMPT_DELAY_MS + DOCK_SNAP_ANIM_MS + 32);
+      expect(dock.getBounds()).toEqual({ x: 454, y: 38, width: 500, height: 56 });
+
+      chrome = { dockVisible: false, menuBarVisible: true, safeAreaTop: 0 };
+      for (const { cb } of workspaceListeners.values()) cb();
+      await Promise.resolve();
+      await Promise.resolve();
+      vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS + 32);
+      expect(dock.getBounds()).toEqual({ x: 454, y: 38, width: 500, height: 56 });
+
+      wm.dispose();
+      expect(unsubscribeWorkspaceNotification).toHaveBeenCalledWith(0);
+      getPrimaryDisplay.mockReturnValue(display);
     });
   });
 

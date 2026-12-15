@@ -55,6 +55,10 @@ vi.mock('electron', () => ({
     dipToScreenRect: (_w: unknown, r: unknown) => r,
     screenToDipRect: (_w: unknown, r: unknown) => r,
   }),
+  systemPreferences: {
+    subscribeWorkspaceNotification: vi.fn(() => 0),
+    unsubscribeWorkspaceNotification: vi.fn(),
+  },
 }));
 
 vi.mock('../../src/main/win32/ffi', () => ({ hwndOf: vi.fn(() => 1) }));

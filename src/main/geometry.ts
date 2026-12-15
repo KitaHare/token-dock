@@ -4,6 +4,37 @@ import { EDGE_LINE_LENGTH, EDGE_LINE_THICKNESS, GAP, SNAP_THRESHOLD } from '../s
 
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface Point { x: number; y: number }
+export interface SystemChromeVisibility {
+  dockVisible: boolean;
+  menuBarVisible: boolean;
+  safeAreaTop?: number;
+}
+
+const SYSTEM_INSET_THRESHOLD = 12;
+
+/** 判断指定贴边上 workArea 相对物理屏 bounds 是否存在系统栏（如 macOS 程序坞或菜单栏）留空。 */
+export function edgeHasSystemInset(bounds: Rect, workArea: Rect, edge: DockEdge | null): boolean {
+  if (edge === null) return false;
+  switch (edge) {
+    case 'left': return workArea.x - bounds.x > SYSTEM_INSET_THRESHOLD;
+    case 'right': return (bounds.x + bounds.width) - (workArea.x + workArea.width) > SYSTEM_INSET_THRESHOLD;
+    case 'top': return workArea.y - bounds.y > SYSTEM_INSET_THRESHOLD;
+    case 'bottom': return (bounds.y + bounds.height) - (workArea.y + workArea.height) > SYSTEM_INSET_THRESHOLD;
+  }
+}
+
+/**
+ * macOS 全屏空间里系统程序坞与菜单栏会收起，但 display.workArea 仍保留桌面时的留空。
+ * 未显示时把对应边扩回物理屏边界（顶部避开刘海 safeAreaTop），呼出后自动让回 workArea。
+ */
+export function effectiveDockWorkArea(bounds: Rect, workArea: Rect, chrome: SystemChromeVisibility): Rect {
+  const safeTop = Math.max(0, chrome.safeAreaTop ?? 0);
+  const left = chrome.dockVisible ? workArea.x : bounds.x;
+  const top = chrome.menuBarVisible ? workArea.y : Math.min(workArea.y, bounds.y + safeTop);
+  const right = chrome.dockVisible ? workArea.x + workArea.width : bounds.x + bounds.width;
+  const bottom = chrome.dockVisible ? workArea.y + workArea.height : bounds.y + bounds.height;
+  return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+}
 
 const inside = (p: Point, r: Rect) => p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height;
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max));

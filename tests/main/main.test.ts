@@ -2,7 +2,7 @@ import { mkdtempDisposable, readFile, readdir, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cardRect, clampDockRect, edgeLineRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, snapDockToEdge, toPx } from '../../src/main/geometry';
+import { cardRect, clampDockRect, edgeHasSystemInset, edgeLineRect, edgeWindowRect, effectiveDockWorkArea, floatingDockRect, inHotZone, inSafeZone, snapDockToEdge, toPx } from '../../src/main/geometry';
 import { afterApply, decideGlass, windowsBuildOf, type GlassEnv } from '../../src/main/glass-policy';
 import { SettingsStore, WRITE_DEBOUNCE_MS } from '../../src/main/settings-store';
 import { sanitizeSettings } from '../../src/shared/settings';
@@ -87,6 +87,31 @@ describe('窗口几何', () => {
     expect(inSafeZone('right', { x: 1200, y: 300 }, dock, bounds, null)).toBe(false);
     expect(inSafeZone('right', { x: 1500, y: 100 }, dock, bounds, card)).toBe(false);
   });
+  it('macOS 系统栏留空检测与全屏工作区扩展：未显示时贴物理边并避开刘海，呼出后退回 workArea', () => {
+    const macBounds = { x: 0, y: 0, width: 1408, height: 881 };
+    const macWorkArea = { x: 0, y: 30, width: 1408, height: 762 }; // 顶 30px 菜单栏 + 底 89px 程序坞
+    expect(edgeHasSystemInset(macBounds, macWorkArea, 'bottom')).toBe(true);
+    expect(edgeHasSystemInset(macBounds, macWorkArea, 'top')).toBe(true);
+    expect(edgeHasSystemInset(macBounds, macWorkArea, 'left')).toBe(false);
+    expect(edgeHasSystemInset(macBounds, macWorkArea, 'right')).toBe(false);
+    expect(edgeHasSystemInset(macBounds, macWorkArea, null)).toBe(false);
+
+    // 桌面态：保持 workArea
+    expect(effectiveDockWorkArea(macBounds, macWorkArea, { dockVisible: true, menuBarVisible: true }))
+      .toEqual(macWorkArea);
+    // 全屏程序坞和菜单栏都隐藏：扩回物理屏边界
+    expect(effectiveDockWorkArea(macBounds, macWorkArea, { dockVisible: false, menuBarVisible: false, safeAreaTop: 0 }))
+      .toEqual(macBounds);
+    // 全屏只呼出程序坞：底边让回 workArea，顶边仍贴屏顶
+    expect(effectiveDockWorkArea(macBounds, macWorkArea, { dockVisible: true, menuBarVisible: false, safeAreaTop: 0 }))
+      .toEqual({ x: 0, y: 0, width: 1408, height: 792 });
+    // 刘海屏全屏隐藏菜单栏：顶部仍避开 safeAreaTop（不超过 workArea.y）
+    const notchWa = { x: 0, y: 38, width: 1512, height: 860 };
+    const notchBounds = { x: 0, y: 0, width: 1512, height: 982 };
+    expect(effectiveDockWorkArea(notchBounds, notchWa, { dockVisible: false, menuBarVisible: false, safeAreaTop: 32 }))
+      .toEqual({ x: 0, y: 32, width: 1512, height: 950 });
+  });
+
   it('换成实际像素时宽高往上取整，窗口不会比内容小', () => {
     expect(toPx({ x: 1464, y: 246, width: 88, height: 588.25 }, 2)).toEqual({ x: 2928, y: 492, width: 176, height: 1177 });
     expect(toPx({ x: 10, y: 10, width: 100, height: 100 }, 1.5)).toEqual({ x: 15, y: 15, width: 150, height: 150 });

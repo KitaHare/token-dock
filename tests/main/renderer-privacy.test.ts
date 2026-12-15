@@ -82,6 +82,7 @@ vi.mock('electron', () => {
     powerMonitor,
     nativeTheme: { on: vi.fn(), shouldUseHighContrastColors: false },
     Menu: { buildFromTemplate: vi.fn() },
+    systemPreferences: { subscribeWorkspaceNotification: vi.fn(() => 0), unsubscribeWorkspaceNotification: vi.fn() },
     Tray: class { setToolTip = vi.fn(); setContextMenu = vi.fn(); on = vi.fn(); },
   };
 });
