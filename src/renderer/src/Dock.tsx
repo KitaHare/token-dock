@@ -73,6 +73,7 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
   const [refresh, setRefresh] = useState<RefreshState>('idle');
   const [live, setLive] = useState('');
   const prevShape = useRef<string | null>(null);
+  const enterRaf = useRef<number | null>(null);
   const enterTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const appbar = settings.layer === 'appbar';
   const key = dockLayoutKey(settings.orientation, settings.layer);
@@ -80,9 +81,11 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
 
   // 形态切换（横竖/贴边变化）或从隐藏重新显示时触发轻微滑入淡入过渡
   const triggerEnter = () => {
+    if (enterRaf.current !== null) cancelAnimationFrame(enterRaf.current);
     if (enterTimer.current) clearTimeout(enterTimer.current);
     setEntering(false);
-    requestAnimationFrame(() => {
+    enterRaf.current = requestAnimationFrame(() => {
+      enterRaf.current = null;
       setEntering(true);
       enterTimer.current = setTimeout(() => {
         enterTimer.current = null;
@@ -105,6 +108,7 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
     document.addEventListener('visibilitychange', onVis);
     return () => {
       document.removeEventListener('visibilitychange', onVis);
+      if (enterRaf.current !== null) cancelAnimationFrame(enterRaf.current);
       if (enterTimer.current) clearTimeout(enterTimer.current);
     };
   }, []);
@@ -158,8 +162,13 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
     let x = startX;
     let y = startY;
     let started = false;
+    let moveRaf: number | null = null;
 
     function finish() {
+      if (moveRaf !== null) {
+        cancelAnimationFrame(moveRaf);
+        moveRaf = null;
+      }
       listeners.abort();
       finishDrag.current = null;
       if (dock.hasPointerCapture(pointerId)) dock.releasePointerCapture(pointerId);
@@ -179,8 +188,15 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
         suppressClick.current = true;
         setDragging(true);
         api.dockDrag('start', startX, startY);
+        api.dockDrag('move', x, y);
+        return;
       }
-      api.dockDrag('move', x, y);
+      if (moveRaf === null) {
+        moveRaf = requestAnimationFrame(() => {
+          moveRaf = null;
+          api.dockDrag('move', x, y);
+        });
+      }
     }
 
     function end(event: PointerEvent) {
