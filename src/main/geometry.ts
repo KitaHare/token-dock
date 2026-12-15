@@ -93,11 +93,11 @@ export interface SnapPreview {
 
 /**
  * 拖动过程中（鼠标未松）计算目标边缘的半透明预览框：
- * 未进入吸附阈值时返回 null；同向吸附复用当前小条尺寸，异向吸附优先使用已知尺寸，否则按对向尺寸估算。
+ * 未进入吸附阈值时返回 null；始终按目标边方向输出横/竖预览尺寸（绝不因旧状态在顶/底边画出竖向预览）。
  */
 export function snapPreviewRect(
   moving: Rect,
-  currentOrientation: DockOrientation,
+  _currentOrientation: DockOrientation,
   workArea: Rect,
   knownSizes?: Partial<Record<DockOrientation, Size>>,
   threshold = SNAP_THRESHOLD,
@@ -105,19 +105,33 @@ export function snapPreviewRect(
   const snap = snapDockToEdge(moving, workArea, threshold);
   if (snap.edge === null) return null;
   const targetOrient = snap.orientation;
+  const movingOrient: DockOrientation = moving.height > moving.width ? 'right' : 'top';
   const maxW = Math.max(DOCK_WIDTH, workArea.width - GAP * 2);
   const maxH = Math.max(DOCK_HEIGHT, workArea.height - GAP * 2);
+  const cached = knownSizes?.[targetOrient];
+  const validCached = cached && (targetOrient === 'right' ? cached.height > cached.width : cached.width > cached.height)
+    ? cached
+    : null;
+
   let size: Size;
-  if (targetOrient === currentOrientation) {
+  if (targetOrient === movingOrient) {
     size = { width: moving.width, height: moving.height };
-  } else if (knownSizes?.[targetOrient]) {
-    size = knownSizes[targetOrient]!;
+  } else if (validCached) {
+    size = validCached;
   } else if (targetOrient === 'right') {
     size = { width: DOCK_WIDTH, height: clamp(Math.round(moving.width * 0.85), 240, maxH) };
   } else {
     size = { width: clamp(Math.round(moving.height * 1.15), 320, maxW), height: DOCK_HEIGHT };
   }
-  const rect = floatingDockRect(targetOrient, workArea, size, snap.edge, moving);
+
+  // 异向预览时以当前小条中心为锚点，让横/竖预览框自然对齐在指针附近
+  const anchor: Point = targetOrient === movingOrient
+    ? { x: moving.x, y: moving.y }
+    : {
+      x: Math.round(moving.x + (moving.width - size.width) / 2),
+      y: Math.round(moving.y + (moving.height - size.height) / 2),
+    };
+  const rect = floatingDockRect(targetOrient, workArea, size, snap.edge, anchor);
   return { edge: snap.edge, orientation: targetOrient, rect };
 }
 

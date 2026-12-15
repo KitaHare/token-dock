@@ -284,7 +284,7 @@ describe('WindowManager 自由拖动与贴边', () => {
     wm.dockDrag('move', 344, 130);
     expect(edge.isVisible()).toBe(true);
     expect(edge.webContents.send).toHaveBeenCalledWith(IPC.edgeMode, 'preview');
-    expectWindowBounds(edge, { x: 300, y: 8, width: 575, height: 56 });
+    expectWindowBounds(edge, { x: 57, y: 8, width: 575, height: 56 });
 
     wm.dockDrag('move', 744, 450);
     expect(edge.isVisible()).toBe(false);

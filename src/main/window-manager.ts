@@ -530,6 +530,7 @@ export class WindowManager {
     if (this.snapPreviewEdge !== preview.edge || !edge.isVisible()) {
       edge.webContents.send(IPC.edgeMode, 'preview');
       edge.showInactive();
+      if (IS_WIN) this.dock.setAlwaysOnTop(true);
       this.dock.moveTop();
     }
     this.snapPreviewEdge = preview.edge;
@@ -578,8 +579,8 @@ export class WindowManager {
   reportContentSize(wc: WebContents, size: Size): void {
     if (this.dock && wc === this.dock.webContents) {
       this.dockReport = size;
-      if (size.key === 'right/float') this.dockSizes.right = { width: size.width, height: size.height };
-      else if (size.key === 'top/float') this.dockSizes.top = { width: size.width, height: size.height };
+      if (size.key === 'right/float' && size.height > size.width) this.dockSizes.right = { width: size.width, height: size.height };
+      else if (size.key === 'top/float' && size.width > size.height) this.dockSizes.top = { width: size.width, height: size.height };
       this.layout();
     } else if (this.card && !this.card.isDestroyed() && wc === this.card.webContents) {
       this.cardReport = size;

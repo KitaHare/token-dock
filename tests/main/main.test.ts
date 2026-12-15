@@ -265,18 +265,22 @@ describe('小条四边吸附与自由定位', () => {
     expect(inSafeZone(orientation, cardGap, dock, bounds, null, null)).toBe(false);
   });
 
-  it('snapPreviewRect 在未进入吸附区返回 null，异向拖边按已知或估算尺寸返回目标边缘预览框', () => {
+  it('snapPreviewRect 在未进入吸附区返回 null，异向拖边按已知或估算尺寸返回目标边缘预览框且拒绝脏尺寸', () => {
     expect(snapPreviewRect({ x: -300, y: 300, width: 88, height: 400 }, 'right', wa)).toBeNull();
-    // 竖条拖到顶边：未缓存横条尺寸时按估算尺寸，有缓存时用已知横条尺寸
+    // 竖条拖到顶边：以小条水平中心对齐横向预览框（-500 + (88 - 460)/2 = -686）
     expect(snapPreviewRect({ x: -500, y: 55, width: 88, height: 400 }, 'right', wa)).toEqual({
-      edge: 'top', orientation: 'top', rect: { x: -500, y: 58, width: 460, height: 56 },
+      edge: 'top', orientation: 'top', rect: { x: -686, y: 58, width: 460, height: 56 },
     });
     expect(snapPreviewRect({ x: -500, y: 55, width: 88, height: 400 }, 'right', wa, { top: { width: 520, height: 56 } })).toEqual({
-      edge: 'top', orientation: 'top', rect: { x: -500, y: 58, width: 520, height: 56 },
+      edge: 'top', orientation: 'top', rect: { x: -716, y: 58, width: 520, height: 56 },
     });
-    // 横条拖到左边：返回竖向预览框
+    // 即使 currentOrientation 已变或缓存里混入竖向脏尺寸，顶边预览仍强制输出横向尺寸
+    expect(snapPreviewRect({ x: -500, y: 55, width: 88, height: 400 }, 'top', wa, { top: { width: 88, height: 400 } })).toEqual({
+      edge: 'top', orientation: 'top', rect: { x: -686, y: 58, width: 460, height: 56 },
+    });
+    // 横条拖到左边：以小条垂直中心对齐纵向预览框（260 + (56 - 420)/2 = 78）
     expect(snapPreviewRect({ x: -775, y: 260, width: 500, height: 56 }, 'top', wa, { right: { width: 88, height: 420 } })).toEqual({
-      edge: 'left', orientation: 'right', rect: { x: -772, y: 260, width: 88, height: 420 },
+      edge: 'left', orientation: 'right', rect: { x: -772, y: 78, width: 88, height: 420 },
     });
   });
 });
