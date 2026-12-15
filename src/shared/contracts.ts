@@ -156,6 +156,7 @@ export type HoverState = { id: HoverId; pinned: boolean } | null;
 export interface AnchorRect { x: number; y: number; width: number; height: number }
 
 export type ViewName = 'dock' | 'card' | 'settings' | 'edge' | 'dashboard';
+export type EdgeWindowMode = 'line' | 'preview';
 
 export interface InitialState {
   snapshot: DockSnapshot | null;
@@ -339,6 +340,7 @@ export interface TokenDockApi {
   onSettingsChanged(cb: (s: Settings) => void): () => void;
   onGlassStatus(cb: (s: GlassStatus) => void): () => void;
   onHover(cb: (h: HoverState) => void): () => void;
+  onEdgeMode(cb: (mode: EdgeWindowMode) => void): () => void;
   /** 立即刷新；返回 ok=false 表示有的数据这次没读到。 */
   refreshNow(): Promise<{ ok: boolean }>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
@@ -397,6 +399,7 @@ export const IPC = {
   settingsChanged: 'settings:changed',
   glassStatus: 'glass:status',
   hover: 'hover:state',
+  edgeMode: 'edge:mode',
   refreshNow: 'dock:refreshNow',
   updateSettings: 'settings:update',
   previewSettings: 'settings:preview',

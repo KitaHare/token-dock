@@ -2,7 +2,7 @@ import { mkdtempDisposable, readFile, readdir, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cardRect, clampDockRect, edgeLineRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, snapDockToEdge, toPx } from '../../src/main/geometry';
+import { cardRect, clampDockRect, edgeLineRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, snapDockToEdge, snapPreviewRect, toPx } from '../../src/main/geometry';
 import { afterApply, decideGlass, windowsBuildOf, type GlassEnv } from '../../src/main/glass-policy';
 import { SettingsStore, WRITE_DEBOUNCE_MS } from '../../src/main/settings-store';
 import { sanitizeSettings } from '../../src/shared/settings';
@@ -263,6 +263,21 @@ describe('小条四边吸附与自由定位', () => {
     expect(inSafeZone(orientation, edgeGap, dock, bounds, cardBounds, null)).toBe(false);
     expect(inSafeZone(orientation, cardGap, dock, bounds, cardBounds, null)).toBe(true);
     expect(inSafeZone(orientation, cardGap, dock, bounds, null, null)).toBe(false);
+  });
+
+  it('snapPreviewRect 在未进入吸附区返回 null，异向拖边按已知或估算尺寸返回目标边缘预览框', () => {
+    expect(snapPreviewRect({ x: -300, y: 300, width: 88, height: 400 }, 'right', wa)).toBeNull();
+    // 竖条拖到顶边：未缓存横条尺寸时按估算尺寸，有缓存时用已知横条尺寸
+    expect(snapPreviewRect({ x: -500, y: 55, width: 88, height: 400 }, 'right', wa)).toEqual({
+      edge: 'top', orientation: 'top', rect: { x: -500, y: 58, width: 460, height: 56 },
+    });
+    expect(snapPreviewRect({ x: -500, y: 55, width: 88, height: 400 }, 'right', wa, { top: { width: 520, height: 56 } })).toEqual({
+      edge: 'top', orientation: 'top', rect: { x: -500, y: 58, width: 520, height: 56 },
+    });
+    // 横条拖到左边：返回竖向预览框
+    expect(snapPreviewRect({ x: -775, y: 260, width: 500, height: 56 }, 'top', wa, { right: { width: 88, height: 420 } })).toEqual({
+      edge: 'left', orientation: 'right', rect: { x: -772, y: 260, width: 88, height: 420 },
+    });
   });
 });
 

@@ -21,6 +21,7 @@ const api: TokenDockApi = {
   onSettingsChanged: (cb) => subscribe(IPC.settingsChanged, cb),
   onGlassStatus: (cb) => subscribe(IPC.glassStatus, cb),
   onHover: (cb) => subscribe(IPC.hover, cb),
+  onEdgeMode: (cb) => subscribe(IPC.edgeMode, cb),
   refreshNow: () => ipcRenderer.invoke(IPC.refreshNow),
   updateSettings: (patch) => ipcRenderer.invoke(IPC.updateSettings, patch),
   previewSettings: (patch) => ipcRenderer.send(IPC.previewSettings, patch),

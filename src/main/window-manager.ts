@@ -2,9 +2,9 @@
 // 第 01 轮 PLAN.md 2.2；第 02 轮 plan/02-frosted-glass/PLAN.md 2.2；第 04 轮 plan/04-dashboard/PLAN.md 2.2；设计稿 design/draft-5、draft-8。
 import { release } from 'node:os';
 import { BrowserWindow, Menu, nativeTheme, powerMonitor, screen, type MenuItemConstructorOptions, type WebContents } from 'electron';
-import type { AnchorRect, DashboardAction, DockSnapshot, GlassStatus, HoverId, HoverState, ResizeEdge, Settings, SettingsTab, ViewName } from '../shared/contracts';
+import type { AnchorRect, DashboardAction, DockEdge, DockOrientation, DockSnapshot, EdgeWindowMode, GlassStatus, HoverId, HoverState, ResizeEdge, Settings, SettingsTab, ViewName } from '../shared/contracts';
 import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, DOCK_HEIGHT, DOCK_WIDTH, HOVER_HIDE_DELAY, SETTINGS_WIDTH, dockLayoutKey } from '../shared/layout';
-import { cardRect, clampDockRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, resizeDash, snapDockToEdge, toPx, type Rect } from './geometry';
+import { cardRect, clampDockRect, edgeWindowRect, floatingDockRect, inHotZone, inSafeZone, resizeDash, snapDockToEdge, snapPreviewRect, toPx, type Rect } from './geometry';
 import { afterApply, decideGlass, describeGlass, windowsBuildOf } from './glass-policy';
 import type { SettingsStore } from './settings-store';
 import { trayIcon } from './tray-icon';
@@ -87,12 +87,15 @@ export class WindowManager {
   private cardPointerInside = false;
 
   private dockReport: Size | null = null;
+  private dockSizes: Partial<Record<DockOrientation, { width: number; height: number }>> = {};
   private lastLayoutSkip: string | null = null;
   private cardReport: Size | null = null;
   private dockRect: Rect | null = null;
   private dockDragging: { x: number; y: number; rect: Rect; display: Electron.Display } | null = null;
   private dockAnimTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSnapFrom: Rect | null = null;
+  private snapPreviewEdge: DockEdge | null = null;
+  private previewOwnsEdge = false;
   private cardShownRect: Rect | null = null;
 
   private appbar: AppBar | null = null;
@@ -262,19 +265,25 @@ export class WindowManager {
     if (win && !win.isDestroyed()) win.destroy?.();
   }
 
-  private ensureEdge(): BrowserWindow {
+  private ensureEdge(initialMode: EdgeWindowMode = 'line'): BrowserWindow {
     if (this.edge && !this.edge.isDestroyed()) return this.edge;
-    const win = this.makeGlassWindow('edge', false);
+    const win = this.makeGlassWindow('edge', false, initialMode === 'preview' ? { mode: 'preview' } : undefined);
     win.setIgnoreMouseEvents(true);
     win.once('ready-to-show', () => {
-      if (IS_WIN && !win.isDestroyed()) setCorners(hwndOf(win), false);
+      if (win.isDestroyed()) return;
+      const isPreview = this.snapPreviewEdge !== null;
+      if (IS_WIN) setCorners(hwndOf(win), isPreview);
+      win.webContents.send(IPC.edgeMode, isPreview ? 'preview' : 'line');
     });
     if (IS_MAC) {
       // 细线窗口需要能贴到物理顶边 bounds.y（不被 macOS 菜单栏强制下推），且已开启鼠标穿透
       this.configureMacOverlay(win, 'screen-saver');
     }
     win.on('closed', () => {
-      if (this.edge === win) this.edge = null;
+      if (this.edge === win) {
+        this.edge = null;
+        this.previewOwnsEdge = false;
+      }
     });
     this.edge = win;
     return win;
@@ -283,6 +292,8 @@ export class WindowManager {
   private destroyEdge(): void {
     const win = this.edge;
     this.edge = null;
+    this.previewOwnsEdge = false;
+    this.snapPreviewEdge = null;
     if (win && !win.isDestroyed()) win.destroy?.();
   }
 
@@ -304,7 +315,7 @@ export class WindowManager {
     });
   }
 
-  private makeGlassWindow(view: ViewName, focusable: boolean): BrowserWindow {
+  private makeGlassWindow(view: ViewName, focusable: boolean, query?: Record<string, string>): BrowserWindow {
     const macGlass = IS_MAC && view !== 'edge';
     const win = new BrowserWindow({
       width: view === 'dock' ? DOCK_WIDTH : 10,
@@ -330,7 +341,7 @@ export class WindowManager {
       webPreferences: this.webPreferences(),
     });
     this.guard(win.webContents);
-    this.deps.load(win, view);
+    this.deps.load(win, view, query);
     return win;
   }
 
@@ -487,10 +498,12 @@ export class WindowManager {
     if (phase === 'move') {
       this.dockRect = next;
       this.setWindowBounds(dock, next, scaleFactor);
+      this.updateSnapPreview(next, workArea, scaleFactor);
       return;
     }
 
     this.dockDragging = null;
+    this.clearSnapPreview(true);
     const snap = snapDockToEdge(next, workArea);
     if (snap.edge === null) {
       this.pendingSnapFrom = null;
@@ -500,6 +513,39 @@ export class WindowManager {
       this.pendingSnapFrom = sameOrient ? next : null;
       this.updateSettings({ dockEdge: snap.edge, orientation: snap.orientation, dockPosition: snap.dockPosition });
     }
+  }
+
+  private updateSnapPreview(moving: Rect, workArea: Rect, scaleFactor: number): void {
+    const s = this.effectiveSettings();
+    const preview = snapPreviewRect(moving, s.orientation, workArea, this.dockSizes);
+    if (!preview) {
+      this.clearSnapPreview(false);
+      return;
+    }
+    const hadEdge = this.edge !== null && !this.edge.isDestroyed();
+    const edge = this.ensureEdge('preview');
+    if (!hadEdge) this.previewOwnsEdge = !(s.layer === 'autohide' && s.dockEdge !== null);
+    if (IS_WIN) setCorners(hwndOf(edge), true);
+    this.setWindowBounds(edge, preview.rect, scaleFactor);
+    if (this.snapPreviewEdge !== preview.edge || !edge.isVisible()) {
+      edge.webContents.send(IPC.edgeMode, 'preview');
+      edge.showInactive();
+      this.dock.moveTop();
+    }
+    this.snapPreviewEdge = preview.edge;
+  }
+
+  private clearSnapPreview(releaseTempEdge: boolean): void {
+    const wasPreview = this.snapPreviewEdge !== null;
+    this.snapPreviewEdge = null;
+    if (releaseTempEdge && this.previewOwnsEdge) {
+      this.destroyEdge();
+      return;
+    }
+    if (!wasPreview || !this.edge || this.edge.isDestroyed()) return;
+    this.edge.hide();
+    this.edge.webContents.send(IPC.edgeMode, 'line');
+    if (IS_WIN) setCorners(hwndOf(this.edge), false);
   }
 
   private cancelDockAnim(): void {
@@ -532,6 +578,8 @@ export class WindowManager {
   reportContentSize(wc: WebContents, size: Size): void {
     if (this.dock && wc === this.dock.webContents) {
       this.dockReport = size;
+      if (size.key === 'right/float') this.dockSizes.right = { width: size.width, height: size.height };
+      else if (size.key === 'top/float') this.dockSizes.top = { width: size.width, height: size.height };
       this.layout();
     } else if (this.card && !this.card.isDestroyed() && wc === this.card.webContents) {
       this.cardReport = size;
@@ -626,7 +674,9 @@ export class WindowManager {
         this.hideHover();
         this.dock.hide();
         const line = edgeWindowRect(s.orientation, d.bounds, d.workArea, s.dockEdge, this.dockRect);
+        if (IS_WIN) setCorners(hwndOf(edge), false);
         this.setWindowBounds(edge, line, sf);
+        edge.webContents.send(IPC.edgeMode, 'line');
         edge.webContents.send(IPC.settingsChanged, this.effectiveSettings());
         edge.showInactive();
         return;

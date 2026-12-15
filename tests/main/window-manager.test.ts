@@ -1,7 +1,7 @@
 // 自动隐藏轮询节奏与锁屏/睡眠暂停（M1）的单元测试。
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_SETTINGS, type Settings, type ViewName } from '../../src/shared/contracts';
+import { DEFAULT_SETTINGS, IPC, type Settings, type ViewName } from '../../src/shared/contracts';
 import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, dockLayoutKey } from '../../src/shared/layout';
 import { setWindowRectPx } from '../../src/main/win32/window-pos';
 
@@ -72,8 +72,20 @@ vi.mock('electron', () => ({
   }),
 }));
 
+const hwnds = new WeakMap<object, number>();
+let nextHwnd = 1;
+function fakeHwnd(win: unknown): number {
+  if (!win || typeof win !== 'object') return 1;
+  let id = hwnds.get(win);
+  if (!id) {
+    id = nextHwnd++;
+    hwnds.set(win, id);
+  }
+  return id;
+}
+
 vi.mock('../../src/main/win32/ffi', () => ({
-  hwndOf: vi.fn(() => 1),
+  hwndOf: vi.fn((win: unknown) => fakeHwnd(win)),
   isSessionLocked,
   win32: () => ({ sizeof: () => 48, SHAppBarMessage: () => 1 }),
 }));
@@ -121,7 +133,10 @@ function expectWindowBounds(win: FakeWindow, bounds: Electron.Rectangle): void {
   if (process.platform === 'win32') {
     const { x, y, width, height } = bounds;
     const scale = display.scaleFactor;
-    expect(setWindowRectPx).toHaveBeenLastCalledWith(1, { x: x * scale, y: y * scale, width: width * scale, height: height * scale });
+    const hwnd = fakeHwnd(win);
+    const calls = vi.mocked(setWindowRectPx).mock.calls.filter(([id]) => id === hwnd);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls[calls.length - 1]).toEqual([hwnd, { x: x * scale, y: y * scale, width: width * scale, height: height * scale }]);
   } else {
     expect(win.getBounds()).toEqual(bounds);
   }
@@ -258,6 +273,36 @@ describe('WindowManager 自由拖动与贴边', () => {
     wm.dockDrag('move', 760, 450);
     vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS * 2);
     expectWindowBounds(dock, { x: 700, y: 200, width: 88, height: 500 });
+    wm.dispose();
+  });
+
+  it('拖动进入吸附区时复用 edge 显示预览框，拉回中间隐藏；非自动隐藏模式松手后销毁临时窗口', async () => {
+    const { wm, dock, views } = await createAutohideManager();
+    const edge = views.get('edge')!;
+    // 自动隐藏模式下复用现有 edge，拖到顶边预览横向框，拉回中间隐藏，松手不销毁 edge
+    wm.dockDrag('start', 1548, 480);
+    wm.dockDrag('move', 344, 130);
+    expect(edge.isVisible()).toBe(true);
+    expect(edge.webContents.send).toHaveBeenCalledWith(IPC.edgeMode, 'preview');
+    expectWindowBounds(edge, { x: 300, y: 8, width: 575, height: 56 });
+
+    wm.dockDrag('move', 744, 450);
+    expect(edge.isVisible()).toBe(false);
+    expect(edge.webContents.send).toHaveBeenLastCalledWith(IPC.edgeMode, 'line');
+    wm.dockDrag('end', 744, 450);
+    expect(edge.isDestroyed()).toBe(true);
+
+    // 切回非自动隐藏（topmost）并靠右：此时无 edge 窗口；拖动进顶边临时创建，松手后立即销毁（零常驻）
+    wm.updateSettings({ layer: 'topmost', orientation: 'right', dockEdge: 'right', dockPosition: null });
+    expect(views.get('edge')?.isDestroyed()).toBe(true);
+    wm.dockDrag('start', 1548, 480);
+    wm.dockDrag('move', 344, 130);
+    const tempEdge = views.get('edge')!;
+    expect(tempEdge).not.toBe(edge);
+    expect(tempEdge.isVisible()).toBe(true);
+    expect(tempEdge.isDestroyed()).toBe(false);
+    wm.dockDrag('end', 744, 450);
+    expect(tempEdge.isDestroyed()).toBe(true);
     wm.dispose();
   });
 
