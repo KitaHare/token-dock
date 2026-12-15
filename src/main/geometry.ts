@@ -1,6 +1,6 @@
 // 窗口摆放的几何计算（逻辑像素）。纯函数，单元测试覆盖；主进程拿结果去摆窗口。
 import type { AnchorRect, DockEdge, DockOrientation, ResizeEdge } from '../shared/contracts';
-import { EDGE_LINE_LENGTH, EDGE_LINE_THICKNESS, GAP, SNAP_THRESHOLD } from '../shared/layout';
+import { DOCK_HEIGHT, DOCK_WIDTH, EDGE_LINE_LENGTH, EDGE_LINE_THICKNESS, GAP, SNAP_THRESHOLD } from '../shared/layout';
 
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface Point { x: number; y: number }
@@ -114,6 +114,56 @@ export function snapDockToEdge(rect: Rect, workArea: Rect, threshold = SNAP_THRE
   const orientation = isVerticalEdge(nearest) ? 'right' : 'top';
   const dock = floatingDockRect(orientation, workArea, rect, nearest, rect);
   return { edge: nearest, orientation, x: dock.x, y: dock.y, dockPosition: roundDockPosition(dock, workArea, nearest) };
+}
+
+export interface SnapPreview {
+  edge: DockEdge;
+  orientation: DockOrientation;
+  rect: Rect;
+}
+
+/**
+ * 拖动过程中（鼠标未松）计算目标边缘的半透明预览框：
+ * 未进入吸附阈值时返回 null；始终按目标边方向输出横/竖预览尺寸（绝不因旧状态在顶/底边画出竖向预览）。
+ */
+export function snapPreviewRect(
+  moving: Rect,
+  _currentOrientation: DockOrientation,
+  workArea: Rect,
+  knownSizes?: Partial<Record<DockOrientation, Size>>,
+  threshold = SNAP_THRESHOLD,
+): SnapPreview | null {
+  const snap = snapDockToEdge(moving, workArea, threshold);
+  if (snap.edge === null) return null;
+  const targetOrient = snap.orientation;
+  const movingOrient: DockOrientation = moving.height > moving.width ? 'right' : 'top';
+  const maxW = Math.max(DOCK_WIDTH, workArea.width - GAP * 2);
+  const maxH = Math.max(DOCK_HEIGHT, workArea.height - GAP * 2);
+  const cached = knownSizes?.[targetOrient];
+  const validCached = cached && (targetOrient === 'right' ? cached.height > cached.width : cached.width > cached.height)
+    ? cached
+    : null;
+
+  let size: Size;
+  if (targetOrient === movingOrient) {
+    size = { width: moving.width, height: moving.height };
+  } else if (validCached) {
+    size = validCached;
+  } else if (targetOrient === 'right') {
+    size = { width: DOCK_WIDTH, height: clamp(Math.round(moving.width * 0.85), 240, maxH) };
+  } else {
+    size = { width: clamp(Math.round(moving.height * 1.15), 320, maxW), height: DOCK_HEIGHT };
+  }
+
+  // 异向预览时以当前小条中心为锚点，让横/竖预览框自然对齐在指针附近
+  const anchor: Point = targetOrient === movingOrient
+    ? { x: moving.x, y: moving.y }
+    : {
+      x: Math.round(moving.x + (moving.width - size.width) / 2),
+      y: Math.round(moving.y + (moving.height - size.height) / 2),
+    };
+  const rect = floatingDockRect(targetOrient, workArea, size, snap.edge, anchor);
+  return { edge: snap.edge, orientation: targetOrient, rect };
 }
 
 /** 自由悬浮时使用保存的坐标，贴边时只沿该边使用保存的坐标。 */
