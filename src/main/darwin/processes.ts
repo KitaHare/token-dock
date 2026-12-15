@@ -157,6 +157,117 @@ function runFixed(file: string, args: string[], options?: { allowExit1?: boolean
 
 const LSOF_ARGS = ['-nP', '-l', '-F', 'ptn', '-i4TCP', '-sTCP:LISTEN', '-a', '-p'] as const;
 
+export interface MacChromeVisibility {
+  dockVisible: boolean;
+  menuBarVisible: boolean;
+  safeAreaTop?: number;
+}
+
+const MAC_CHROME_JXA = [
+  'ObjC.import("CoreGraphics");',
+  'ObjC.import("AppKit");',
+  'const arr = ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0));',
+  'const w = [];',
+  'const n = arr ? arr.count : 0;',
+  'for (let i = 0; i < n; i++) {',
+  '  const item = arr.objectAtIndex(i);',
+  '  const layer = ObjC.unwrap(item.objectForKey("kCGWindowLayer"));',
+  '  if (layer !== 20 && layer !== 24) continue;',
+  '  const alpha = ObjC.unwrap(item.objectForKey("kCGWindowAlpha"));',
+  '  if (!(alpha > 0)) continue;',
+  '  const b = ObjC.deepUnwrap(item.objectForKey("kCGWindowBounds"));',
+  '  if (b) w.push([layer, b.X, b.Y, b.Width, b.Height]);',
+  '}',
+  'const screens = $.NSScreen.screens;',
+  'const h0 = screens && screens.count > 0 ? screens.objectAtIndex(0).frame.size.height : 0;',
+  'const s = [];',
+  'for (let i = 0; i < (screens ? screens.count : 0); i++) {',
+  '  const sc = screens.objectAtIndex(i);',
+  '  const f = sc.frame;',
+  '  const top = typeof sc.safeAreaInsets !== "undefined" ? sc.safeAreaInsets.top : 0;',
+  '  s.push([f.origin.x, h0 - (f.origin.y + f.size.height), f.size.width, f.size.height, top]);',
+  '}',
+  'JSON.stringify({ w, s });',
+].join(' ');
+
+interface DisplayBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function rectsIntersect(ax: number, ay: number, aw: number, ah: number, b: DisplayBounds): boolean {
+  return aw > 0 && ah > 0
+    && ax < b.x + b.width && ax + aw > b.x
+    && ay < b.y + b.height && ay + ah > b.y;
+}
+
+/** 解析 CoreGraphics 屏幕上层窗口与屏幕安全区：只看 Dock（layer 20）、菜单栏（layer 24）与刘海高度。 */
+export function parseMacChromeOutput(output: string, bounds: DisplayBounds): MacChromeVisibility | null {
+  const trimmed = output.trim();
+  if (!trimmed) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  const windows = Array.isArray(parsed)
+    ? parsed
+    : (parsed && typeof parsed === 'object' && Array.isArray((parsed as { w?: unknown }).w)
+      ? (parsed as { w: unknown[] }).w
+      : null);
+  if (!windows) return null;
+
+  let dockVisible = false;
+  let menuBarVisible = false;
+  for (const entry of windows) {
+    if (!Array.isArray(entry) || entry.length < 5) continue;
+    const [layer, x, y, width, height] = entry;
+    if (typeof layer !== 'number' || typeof x !== 'number' || typeof y !== 'number'
+      || typeof width !== 'number' || typeof height !== 'number') continue;
+    if (layer === 20 && rectsIntersect(x, y, width, height, bounds)) {
+      dockVisible = true;
+    } else if (
+      layer === 24
+      && width > 0 && height > 0
+      && x < bounds.x + bounds.width && x + width > bounds.x
+      && y + height > bounds.y + 4 && y < bounds.y + 40
+    ) {
+      menuBarVisible = true;
+    }
+  }
+
+  let safeAreaTop = 0;
+  const screens = !Array.isArray(parsed) && parsed && typeof parsed === 'object'
+    && Array.isArray((parsed as { s?: unknown }).s)
+    ? (parsed as { s: unknown[] }).s
+    : [];
+  for (const sc of screens) {
+    if (!Array.isArray(sc) || sc.length < 5) continue;
+    const [sx, sy, sw, sh, top] = sc;
+    if (typeof sx !== 'number' || typeof sy !== 'number' || typeof sw !== 'number'
+      || typeof sh !== 'number' || typeof top !== 'number') continue;
+    if (Math.abs(sx - bounds.x) <= 2 && Math.abs(sy - bounds.y) <= 2
+      && Math.abs(sw - bounds.width) <= 2 && Math.abs(sh - bounds.height) <= 2) {
+      safeAreaTop = Math.max(0, top);
+      break;
+    }
+  }
+
+  return { dockVisible, menuBarVisible, safeAreaTop };
+}
+
+/** 查询当前屏幕上 macOS 程序坞与菜单栏是否可见（无需辅助功能或录屏权限）。 */
+export async function queryMacChromeVisibility(
+  bounds: DisplayBounds,
+  run: ProcessRunner = runFixed,
+): Promise<MacChromeVisibility | null> {
+  const out = await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', MAC_CHROME_JXA]);
+  return parseMacChromeOutput(out, bounds);
+}
+
 export async function listAntigravityServers(
   run: ProcessRunner = runFixed,
   options?: ListAntigravityOptions,

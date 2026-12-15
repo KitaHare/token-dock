@@ -13,9 +13,11 @@ import {
   listAntigravityServers,
   parseLsofFieldOutput,
   parseLsofOutput,
+  parseMacChromeOutput,
   parsePsCommOutput,
   parsePsCommandOutput,
   parsePsUidCommOutput,
+  queryMacChromeVisibility,
   resetAntigravityServerCache,
   type ProcessRunner,
 } from '../../src/main/darwin/processes';
@@ -173,6 +175,38 @@ describe('macOS Antigravity 两步进程与端口解析', () => {
     const ports = parseLsofOutput(lsof);
     expect(ports.get(123)).toEqual([64292, 64293]);
     expect(ports.get(1024)).toEqual([5555]);
+  });
+
+  it('macOS 系统栏可见状态解析：区分全屏隐藏、程序坞/菜单栏呼出、离屏菜单栏、多屏与刘海安全区', async () => {
+    const primary = { x: 0, y: 0, width: 1408, height: 881 };
+    // 全屏且程序坞与菜单栏都隐藏
+    expect(parseMacChromeOutput('{"w":[],"s":[[0,0,1408,881,0]]}', primary))
+      .toEqual({ dockVisible: false, menuBarVisible: false, safeAreaTop: 0 });
+    // 普通桌面或全屏呼出：layer 20 程序坞 + layer 24 菜单栏 + 刘海高度 37
+    expect(parseMacChromeOutput(JSON.stringify({
+      w: [
+        [20, 0, 0, 1408, 881],
+        [24, 0, 0, 1408, 30],
+      ],
+      s: [[0, 0, 1408, 881, 37]],
+    }), primary)).toEqual({ dockVisible: true, menuBarVisible: true, safeAreaTop: 37 });
+    // 离屏隐藏的菜单栏（Y=-30）与另一块屏幕上的程序坞不误报为主屏可见
+    expect(parseMacChromeOutput(JSON.stringify({
+      w: [
+        [20, 1408, 0, 1920, 1080],
+        [24, 0, -30, 1408, 30],
+        [24, 1408, 0, 1920, 30],
+      ],
+      s: [[0, 0, 1408, 881, 0]],
+    }), primary)).toEqual({ dockVisible: false, menuBarVisible: false, safeAreaTop: 0 });
+    // 命令失败或非法输出返回 null，由调用方维持安全默认态
+    expect(parseMacChromeOutput('', primary)).toBeNull();
+    expect(parseMacChromeOutput('not-json', primary)).toBeNull();
+
+    const run = vi.fn<ProcessRunner>(async () => '{"w":[[20,0,0,1408,881]],"s":[[0,0,1408,881,0]]}');
+    expect(await queryMacChromeVisibility(primary, run))
+      .toEqual({ dockVisible: true, menuBarVisible: false, safeAreaTop: 0 });
+    expect(run).toHaveBeenCalledWith('/usr/bin/osascript', ['-l', 'JavaScript', '-e', expect.stringContaining('CGWindowListCopyWindowInfo')]);
   });
 });
 
