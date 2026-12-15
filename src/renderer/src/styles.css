@@ -63,6 +63,8 @@ button { font: inherit; color: inherit; }
 .layer-appbar .dock.glass { border-radius: 0; }
 .orient-right.layer-appbar .dock.glass { box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.18); }
 .orient-top.layer-appbar .dock.glass { box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.18); }
+.view-dock:not(.layer-appbar) .dock { cursor: grab; touch-action: none; }
+.view-dock:not(.layer-appbar) .dock.dragging { cursor: grabbing; }
 
 .dock-inner { position: absolute; left: 0; top: 0; display: flex; align-items: center; }
 /* 竖条 */
@@ -174,8 +176,10 @@ button { font: inherit; color: inherit; }
 /* ---------- 自动隐藏收起时的细线（不模糊） ---------- */
 /* 窗口比线宽（Windows 的最小窗口尺寸），线只画在贴屏幕边的 6 像素，其余透明 */
 .edge-line { position: fixed; background: rgba(16, 20, 28, 0.85); border: 1px solid rgba(255, 255, 255, 0.7); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25); }
-.orient-right .edge-line { top: 0; bottom: 0; right: 0; width: 6px; border-radius: 3px 0 0 3px; border-right: 0; }
-.orient-top .edge-line { left: 0; right: 0; top: 0; height: 6px; border-radius: 0 0 3px 3px; border-top: 0; }
+.edge-right .edge-line { top: 0; bottom: 0; right: 0; width: 6px; border-radius: 3px 0 0 3px; border-right: 0; }
+.edge-left .edge-line { top: 0; bottom: 0; left: 0; width: 6px; border-radius: 0 3px 3px 0; border-left: 0; }
+.edge-top .edge-line { left: 0; right: 0; top: 0; height: 6px; border-radius: 0 0 3px 3px; border-top: 0; }
+.edge-bottom .edge-line { left: 0; right: 0; bottom: 0; height: 6px; border-radius: 3px 3px 0 0; border-bottom: 0; }
 
 /* ---------- 设置窗口（不透明） ---------- */
 body.view-settings { background: var(--surface); }
@@ -192,6 +196,7 @@ body.view-settings { background: var(--surface); }
 .seg { display: inline-flex; background: rgba(255, 255, 255, 0.06); border-radius: 6px; padding: 2px; }
 .seg button { border: 0; background: none; padding: 5px 14px; border-radius: 4px; font-size: var(--fs-m); color: var(--text-2); cursor: pointer; }
 .seg button.on { background: rgba(255, 255, 255, 0.14); color: var(--text); }
+.seg + .hint { margin-top: 4px; }
 .seg button:focus-visible, .btn:focus-visible, .switch:focus-visible, select:focus-visible, .radio input:focus-visible, .plist input:focus-visible { outline: 2px solid #8fb3ff; outline-offset: 2px; }
 .line.disabled { color: var(--text-3); }
 .slider-row { display: flex; align-items: center; gap: 12px; }
@@ -219,6 +224,7 @@ select option { background: var(--surface); }
 .switch i { position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: left 0.1s; }
 .switch.on { background: #4f7fe0; }
 .switch.on i { left: 19px; }
+.switch:disabled { opacity: 0.4; cursor: default; }
 .settings footer { display: flex; align-items: center; justify-content: space-between; padding: 10px 20px 14px; }
 .btn { border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.08); border-radius: 6px; padding: 5px 18px; font-size: var(--fs-m); cursor: pointer; }
 .btn:hover { background: rgba(255, 255, 255, 0.14); }

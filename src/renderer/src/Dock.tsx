@@ -1,5 +1,5 @@
 // 小条（R-001、R-002、R-009）：今日 token 和费用（R-010）、各家双圈、会话数、每秒 token、仪表盘（R-005）、刷新和设置。
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { ChartColumn, Check, RefreshCw, Settings as SettingsIcon } from 'lucide-react';
 import type { AnchorRect, DockSnapshot, HoverId, ProviderCard, Settings } from '@shared/contracts';
 import { formatPercent, formatTokens, formatUsd } from '@shared/format';
@@ -66,8 +66,12 @@ type RefreshState = 'idle' | 'busy' | 'done';
 export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot | null; settings: Settings; hoverId: HoverId | null }) {
   const now = useNow();
   const innerRef = useRef<HTMLElement | null>(null);
+  const finishDrag = useRef<(() => void) | null>(null);
+  const suppressClick = useRef(false);
+  const [dragging, setDragging] = useState(false);
   const [refresh, setRefresh] = useState<RefreshState>('idle');
   const [live, setLive] = useState('');
+  const appbar = settings.layer === 'appbar';
   const key = dockLayoutKey(settings.orientation, settings.layer);
   const providers = snapshot?.providers ?? [];
 
@@ -107,6 +111,63 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
     };
   }, []);
 
+  useEffect(() => () => finishDrag.current?.(), [appbar]);
+
+  function onPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
+    if (e.button !== 0 || finishDrag.current) return;
+    suppressClick.current = false;
+    if (appbar || (e.target instanceof Element && e.target.closest('button'))) return;
+
+    const dock = e.currentTarget;
+    const { pointerId, screenX: startX, screenY: startY } = e;
+    const listeners = new AbortController();
+    let x = startX;
+    let y = startY;
+    let started = false;
+
+    function finish() {
+      listeners.abort();
+      finishDrag.current = null;
+      if (dock.hasPointerCapture(pointerId)) dock.releasePointerCapture(pointerId);
+      if (started) {
+        api.dockDrag('end', x, y);
+        setDragging(false);
+      }
+    }
+
+    function move(event: PointerEvent) {
+      if (event.pointerId !== pointerId) return;
+      x = event.screenX;
+      y = event.screenY;
+      if (!started) {
+        if (Math.hypot(x - startX, y - startY) < 4) return;
+        started = true;
+        suppressClick.current = true;
+        setDragging(true);
+        api.dockDrag('start', startX, startY);
+      }
+      api.dockDrag('move', x, y);
+    }
+
+    function end(event: PointerEvent) {
+      if (event.pointerId !== pointerId) return;
+      x = event.screenX;
+      y = event.screenY;
+      finish();
+    }
+
+    // 小条随指针一起移动，捕获指针后移出原区域也能收到松手事件。
+    dock.setPointerCapture(pointerId);
+    finishDrag.current = finish;
+    const { signal } = listeners;
+    window.addEventListener('pointermove', move, { signal });
+    window.addEventListener('pointerup', end, { signal });
+    window.addEventListener('pointercancel', end, { signal });
+    dock.addEventListener('lostpointercapture', (event) => {
+      if (event instanceof PointerEvent && event.pointerId === pointerId && event.target === dock) finish();
+    }, { signal });
+  }
+
   const loading = snapshot === null || (snapshot.todayTokens === null && providers.every((p) => p.status === 'loading'));
 
   async function onRefresh() {
@@ -137,7 +198,18 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
   const refreshTitle = refresh === 'done' ? live : '立即刷新';
 
   return (
-    <div className="dock glass" onClick={() => api.unpin()} onContextMenu={(e) => { e.preventDefault(); api.showContextMenu(); }}>
+    <div
+      className={`dock glass${dragging ? ' dragging' : ''}`}
+      onPointerDown={onPointerDown}
+      onClickCapture={(e) => {
+        if (!suppressClick.current || e.detail === 0) return;
+        suppressClick.current = false;
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      onClick={() => api.unpin()}
+      onContextMenu={(e) => { e.preventDefault(); api.showContextMenu(); }}
+    >
       <nav className="dock-inner" ref={innerRef} aria-label="TokenDock 额度小条">
         <div className="stat" title={todayTitle}>
           <div className="label" aria-hidden="true">今日</div>
