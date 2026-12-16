@@ -47,12 +47,23 @@ export function freqText(minutes: DeepSeekInterval): string {
   return `每 ${INTERVAL_LABEL[minutes]}刷新一次`;
 }
 
+/**
+ * 这个套餐没有 5 小时限制（Codex 的 Pro、Pro Lite 等）：读到了额度、但没有 5 小时窗口（第 17 轮 BUGFIX.md）。
+ * 读取中、从没读到时不算，那时两个窗口都还不知道。
+ */
+export function noFiveHour(card: ProviderCard): boolean {
+  return card.status !== 'loading' && card.status !== 'never' && Boolean(card.week) && !card.fiveHour;
+}
+
 /** 进度条下面那一行：什么时候重置。 */
 export function resetLine(card: ProviderCard, kind: 'fiveHour' | 'week', now: number): string {
   const w = card[kind];
   const other = card[kind === 'fiveHour' ? 'week' : 'fiveHour'];
   if (!w) return '';
-  if (w.isReset && other?.isReset) return '已过重置时间';
+  // 只有这一个窗口（Codex 没有 5 小时限制、Claude 只读到一个窗口）且好久没用时，顶部提示已经说了「…已过重置时间，按满额显示」，
+  // 这里只写短句；刚用过、没有顶部提示时照旧写完整的一句（审查第 1 轮第 2 条）
+  const single = !other || other.remainingPercent === null;
+  if (w.isReset && (other?.isReset || (single && card.issue === 'idle'))) return '已过重置时间';
   if (w.isReset) return `已过重置时间，下次使用 ${SOURCE_TOOL[card.id]} 时更新`;
   if (w.remainingPercent !== null && w.remainingPercent >= 100) return kind === 'fiveHour' ? '5 小时内无用量' : '本周内无用量';
   return w.resetsAt ? resetText(Date.parse(w.resetsAt), now) : '';
@@ -109,7 +120,7 @@ export function srText(card: ProviderCard, now: number, interval: DeepSeekInterv
   }
   if (card.status === 'never') return notice;
   const plan = card.plan ? `${card.plan} 套餐；` : '';
-  const five = `5 小时剩 ${pct(card.fiveHour)}${card.fiveHour?.isReset ? '（已重置）' : ''}，${resetLine(card, 'fiveHour', now)}`;
+  const five = noFiveHour(card) ? '没有 5 小时限制' : `5 小时剩 ${pct(card.fiveHour)}${card.fiveHour?.isReset ? '（已重置）' : ''}，${resetLine(card, 'fiveHour', now)}`;
   const week = `一周剩 ${pct(card.week)}${card.week?.isReset ? '（已重置）' : ''}，${resetLine(card, 'week', now)}`;
   const cost = (v: number | null, unpriced: readonly string[] | undefined) => {
     if (v === null) return '（当前模型缺少单价）';

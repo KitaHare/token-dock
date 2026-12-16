@@ -6,7 +6,7 @@ import type { ActiveSession, DockSnapshot, HoverState, ProviderCard, ResetCredit
 import { formatMoney, formatPercent, formatRemaining, formatTokens, formatUsd } from '@shared/format';
 import { barColor, Logo } from './components';
 import { api, useNow, useReportSize } from './state';
-import { LOADING_TEXT, NAMES, costTip, freqText, liveResets, resetLine, sessionMeta, sessionTitle, updatedLine } from './text';
+import { LOADING_TEXT, NAMES, costTip, freqText, liveResets, noFiveHour, resetLine, sessionMeta, sessionTitle, updatedLine } from './text';
 
 function WinBlock({ card, kind, now }: { card: ProviderCard; kind: 'fiveHour' | 'week'; now: number }) {
   const w = card[kind];
@@ -15,7 +15,7 @@ function WinBlock({ card, kind, now }: { card: ProviderCard; kind: 'fiveHour' | 
   return (
     <div className="win">
       <div className="row1">
-        <span className="title">{kind === 'fiveHour' ? '5 小时（内圈）' : '一周（外圈）'}</span>
+        <span className="title">{kind === 'fiveHour' ? '5 小时（内圈）' : noFiveHour(card) ? '一周' : '一周（外圈）'}</span>
         <span className={`pct num${low ? ' low' : ''}`}>
           {formatPercent(pct)}
           <small>剩余{w?.isReset ? ' · 已重置' : ''}</small>
@@ -23,15 +23,16 @@ function WinBlock({ card, kind, now }: { card: ProviderCard; kind: 'fiveHour' | 
       </div>
       <div className="bar"><i style={{ width: `${pct ?? 0}%`, background: barColor(card.id, low) }} /></div>
       <div className="reset">{resetLine(card, kind, now)}</div>
+      {kind === 'week' && noFiveHour(card) && <div className="note">这个套餐没有 5 小时限制</div>}
     </div>
   );
 }
 
 /** reset 张数，右边是每张卡还剩多久过期（早的在前）；没有卡写「reset 0」；resets 为 null（读不到、这一家还没有来源）不显示（R-021）。 */
-function ResetRow({ resets, now }: { resets: ResetCredits | null; now: number }) {
+function ResetRow({ resets, weekOnly, now }: { resets: ResetCredits | null; weekOnly: boolean; now: number }) {
   if (!resets) return null;
   const { count, left } = liveResets(resets, now);
-  const tip = count ? `${count} 张重置卡，使用后可重置 5 小时与一周额度；右侧为各卡剩余有效期` : '暂无可用重置卡';
+  const tip = count ? `${count} 张重置卡，使用后可重置${weekOnly ? '一周额度' : ' 5 小时与一周额度'}；右侧为各卡剩余有效期` : '暂无可用重置卡';
   return (
     <div className="reset-row" title={tip}>
       <span className="rl">reset<b className="num">{count}</b></span>
@@ -99,7 +100,7 @@ function Body({ card, settings, now }: { card: ProviderCard; settings: Settings;
   return (
     <>
       {notice}
-      {quota && <WinBlock card={card} kind="fiveHour" now={now} />}
+      {quota && !noFiveHour(card) && <WinBlock card={card} kind="fiveHour" now={now} />}
       {quota && <WinBlock card={card} kind="week" now={now} />}
       {card.today.tokens !== null && (
         <div className="totals">
@@ -115,7 +116,7 @@ function Body({ card, settings, now }: { card: ProviderCard; settings: Settings;
           </div>
         </div>
       )}
-      <ResetRow resets={card.resets} now={now} />
+      <ResetRow resets={card.resets} weekOnly={noFiveHour(card)} now={now} />
       <Sessions list={card.sessions} total={card.activeSessions} now={now} />
     </>
   );

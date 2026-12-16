@@ -59,6 +59,51 @@ it('用事件时间选择较新额度，即使活动文件的修改时间早于�
   });
 });
 
+it('Codex Pro Lite 日志只有一周：primary 是周额度，secondary 为空', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-codex-'));
+  const file = join(dir.path, 'rollout-prolite.jsonl');
+  const timestamp = '2026-12-16T07:22:00.000Z';
+  await writeFile(file, JSON.stringify({
+    timestamp, type: 'event_msg',
+    payload: {
+      type: 'token_count',
+      rate_limits: {
+        limit_id: 'codex', limit_name: null,
+        primary: { used_percent: 14.0, window_minutes: 10080, resets_at: 1798003198 },
+        secondary: null,
+        credits: { has_credits: false, unlimited: false, balance: '0' },
+        individual_limit: null, spend_control_reached: null, plan_type: 'prolite', rate_limit_reached_type: null,
+      },
+    },
+  }));
+  await utimes(file, new Date(timestamp), new Date(timestamp));
+  const { reading } = await readCodexQuota([dir.path], Date.parse(timestamp));
+  expect(reading).toEqual({
+    provider: 'codex', plan: 'Pro Lite', seenAt: Date.parse(timestamp),
+    fiveHour: null, week: { usedPercent: 14, resetsAt: 1798003198 * 1_000 },
+  });
+});
+
+it.each([
+  ['promax', 'Pro Max'], ['ProLite', 'Pro Lite'], ['PROMAX', 'Pro Max'],
+  ['plus', 'Plus'], ['pro', 'Pro'], ['team_v2-B', 'Team_v2-B'],
+])('Codex 套餐名 %s 显示为 %s', async (plan, expected) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-codex-'));
+  const file = join(dir.path, 'rollout-plan.jsonl');
+  await writeFile(file, logLine(now, 5, { plan_type: plan }));
+  await utimes(file, new Date(now), new Date(now));
+  expect((await readCodexQuota([dir.path], now)).reading?.plan).toBe(expected);
+});
+
+it('有 5 小时窗口但数值坏了：整行不用，沿用上一条好的读数', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-codex-'));
+  const file = join(dir.path, 'rollout-bad.jsonl');
+  const bad = logLine(now, 0, { secondary: { used_percent: null, window_minutes: 300, resets_at: fiveHourReset } });
+  await writeFile(file, `${logLine(now - 60_000, 5)}\n${bad}\n`);
+  await utimes(file, new Date(now), new Date(now));
+  expect((await readCodexQuota([dir.path], now)).reading).toMatchObject({ seenAt: now - 60_000, fiveHour: { usedPercent: 5 } });
+});
+
 it('扫描近期写过的归档文件，并读取没有 limit_id 的老事件', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-codex-'));
   const archive = join(dir.path, '2026', '10', '15');

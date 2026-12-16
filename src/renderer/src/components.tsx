@@ -1,5 +1,6 @@
 // 小部件：各家 Logo、双圈、功能图标。
 import type { ProviderCard, ProviderId } from '@shared/contracts';
+import { noFiveHour } from './text';
 import claudeSvg from './assets/logos/claude.svg?raw';
 import deepseekSvg from './assets/logos/deepseek.svg?raw';
 import geminiSvg from './assets/logos/gemini.svg?raw';
@@ -29,7 +30,7 @@ function Arc({ r, pct, color }: { r: number; pct: number | null; color: string }
   );
 }
 
-/** 外圈周额度、内圈 5 小时额度，圈越满剩得越多；剩余低于 10% 变红（R-002）。 */
+/** 外圈周额度、内圈 5 小时额度，圈越满剩得越多；剩余低于 10% 变红（R-002）。套餐没有 5 小时限制时不画内圈（第 17 轮）。 */
 export function Rings({ card }: { card: ProviderCard }) {
   const known = card.status !== 'loading' && card.status !== 'never';
   const week = known ? (card.week?.remainingPercent ?? null) : null;
@@ -37,7 +38,7 @@ export function Rings({ card }: { card: ProviderCard }) {
   return (
     <svg className="rings" viewBox="0 0 48 48" aria-hidden="true">
       <Arc r={21} pct={week} color={barColor(card.id, Boolean(card.week?.isLow))} />
-      <Arc r={15} pct={five} color={barColor(card.id, Boolean(card.fiveHour?.isLow))} />
+      {!noFiveHour(card) && <Arc r={15} pct={five} color={barColor(card.id, Boolean(card.fiveHour?.isLow))} />}
     </svg>
   );
 }

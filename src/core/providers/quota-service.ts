@@ -123,7 +123,7 @@ export class QuotaService {
         if (stored && stored.seenAt > read.seenAt) result = { reading: stored, status: result.status };
         else this.deps.store.saveBalance(read);
       } else if (read) {
-        // 额度：5 小时和一周逐个窗口和库里的比新旧，哪个新用哪个（库里存了每个窗口的读数时间，重启后也不倒退）
+        // Codex 比整条读数的时间，Claude、Gemini 分窗口比，重启后也不倒退。
         const merged = mergeNewestWindows(read, stored?.provider === 'deepseek' ? null : stored);
         result = { reading: merged, status: result.status };
         this.deps.store.saveQuota(merged);
@@ -185,8 +185,20 @@ function windowSeenAt(w: QuotaWindowReading, reading: QuotaReading): number {
   return w.seenAt ?? reading.seenAt;
 }
 
-/** 逐个窗口取更新的那份；整条的 seenAt 是两个窗口里最新的。 */
+/**
+ * Claude、Gemini 逐个窗口取更新的那份，整条的 seenAt 是两个窗口里最新的。
+ * Codex 每行日志是服务端一次给齐的完整快照，套餐没有 5 小时限制时不能拼上旧的 5 小时。
+ */
 export function mergeNewestWindows(read: QuotaReading, stored: QuotaReading | null): QuotaReading {
+  if (read.provider === 'codex') {
+    const latest = !stored || read.seenAt >= stored.seenAt ? read : stored;
+    const out = { ...latest, plan: latest.plan ?? stored?.plan ?? null };
+    for (const key of WINDOW_KEYS) {
+      const w = latest[key];
+      if (w) out[key] = { ...w, seenAt: windowSeenAt(w, latest) };
+    }
+    return out;
+  }
   if (!stored) return read;
   const out: QuotaReading = { ...read, plan: read.plan ?? stored.plan };
   for (const key of WINDOW_KEYS) {

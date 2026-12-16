@@ -1,9 +1,9 @@
 import { mkdtempDisposable, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createGuardedHttp, type RawRequest } from '../../../src/core/net/guarded-fetch';
-import { QuotaService, type QuotaServiceDeps } from '../../../src/core/providers/quota-service';
+import { mergeNewestWindows, QuotaService, type QuotaServiceDeps } from '../../../src/core/providers/quota-service';
 import type { BalanceReading, QuotaProvider, QuotaReading, QuotaStore } from '../../../src/core/types';
 
 const now = Date.parse('2026-11-25T03:52:00Z');
@@ -191,6 +191,80 @@ it('mod 文件没写 seenAt 时用整数毫秒的修改时间（库里是整数�
   await service.refresh(['claude']);
   const seenAt = store.latestQuota('claude')?.seenAt;
   expect(Number.isInteger(seenAt)).toBe(true);
+});
+
+describe('额度读数合并', () => {
+  const plus: QuotaReading = {
+    provider: 'codex', plan: 'Plus', seenAt: now,
+    fiveHour: { usedPercent: 73, resetsAt: now + 60_000 },
+    week: { usedPercent: 25, resetsAt: now + 120_000 },
+  };
+  const lite: QuotaReading = {
+    provider: 'codex', plan: 'Pro Lite', seenAt: now,
+    fiveHour: null, week: { usedPercent: 14, resetsAt: now + 180_000 },
+  };
+
+  it('Codex 升到 Pro Lite 后去掉 Plus 留下的 5 小时，套餐和一周都取新读数', () => {
+    expect(mergeNewestWindows(lite, { ...plus, seenAt: now - 1_000 })).toEqual({
+      ...lite, week: { ...lite.week, seenAt: now },
+    });
+  });
+
+  it('Codex 首次刷新读到同一条日志时，库里误拼的 5 小时也会消失', async () => {
+    await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-service-'));
+    const path = join(dir.path, 'rollout-prolite.jsonl');
+    await writeFile(path, JSON.stringify({
+      timestamp: new Date(now).toISOString(), type: 'event_msg',
+      payload: { type: 'token_count', rate_limits: {
+        plan_type: 'prolite', primary: { used_percent: 14, window_minutes: 10080, resets_at: (now + 180_000) / 1_000 }, secondary: null,
+      } },
+    }));
+    const { UsageStore } = await import('../../../src/core/storage/usage-store');
+    const store = UsageStore.open(':memory:');
+    try {
+      store.saveQuota({ ...lite, plan: 'Prolite', fiveHour: plus.fiveHour });
+      const service = new QuotaService({
+        ...setupDeps(dir.path, store, vi.fn<RawRequest>()),
+        codexRollouts: () => [{ path, dateFolder: null, compressed: false, knownMtimeMs: now }],
+      });
+      await service.refresh(['codex']);
+      const expected = { ...lite, week: { ...lite.week, seenAt: now } };
+      expect(service.states().find((s) => s.provider === 'codex')?.reading).toEqual(expected);
+      expect(store.latestQuota('codex')).toEqual(expected);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('Codex 更新的日志没写套餐时只沿用套餐名，不补旧窗口', () => {
+    const read = { ...lite, plan: null, seenAt: now + 1_000 };
+    expect(mergeNewestWindows(read, plus)).toEqual({
+      ...read, plan: 'Plus', week: { ...read.week, seenAt: read.seenAt },
+    });
+  });
+
+  it('Codex 只读到旧日志时保留库里的整条读数，包括套餐和各窗口的时间', () => {
+    const stored = { ...plus, fiveHour: { usedPercent: 73, resetsAt: now + 60_000, seenAt: now - 2_000 } };
+    const older = { ...lite, seenAt: now - 1_000, fiveHour: { usedPercent: 8, resetsAt: now } };
+    expect(mergeNewestWindows(older, stored)).toEqual({ ...stored, week: { ...stored.week, seenAt: now } });
+    expect(mergeNewestWindows({ ...plus, seenAt: now - 1_000 }, lite)).toEqual({ ...lite, week: { ...lite.week, seenAt: now } });
+  });
+
+  it('Codex 降回 Plus 时恢复 5 小时和一周，两个窗口都取新读数', () => {
+    expect(mergeNewestWindows(plus, { ...lite, seenAt: now - 1_000 })).toEqual({
+      ...plus, fiveHour: { ...plus.fiveHour, seenAt: now }, week: { ...plus.week, seenAt: now },
+    });
+  });
+
+  it('Claude 只读到一周时更新周额度，保留库里时间更晚的 5 小时', () => {
+    const stored: QuotaReading = {
+      provider: 'claude', plan: null, seenAt: now,
+      fiveHour: { usedPercent: 73, resetsAt: now + 60_000, seenAt: now },
+      week: { usedPercent: 25, resetsAt: now + 120_000, seenAt: now - 2_000 },
+    };
+    const read = { ...stored, fiveHour: null, week: { usedPercent: 50, resetsAt: now + 120_000 }, seenAt: now - 1_000 };
+    expect(mergeNewestWindows(read, stored)).toEqual({ ...stored, week: { ...read.week, seenAt: read.seenAt } });
+  });
 });
 
 it('5 小时和一周分开比新旧：一个窗口这次只读到更旧的，沿用更新的那份（审查第 2 轮第 3 条）', async () => {

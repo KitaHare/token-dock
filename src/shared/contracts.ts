@@ -63,6 +63,7 @@ export interface ProviderCard {
   displayName: string;
   /** 套餐名，绝不含账号、邮箱（C-001）。 */
   plan: string | null;
+  /** 读到了额度却没有这个字段 = 这个套餐没有 5 小时限制（Codex 的 Pro、Pro Lite 等，第 17 轮）：界面不画内圈。 */
   fiveHour?: QuotaWindow;
   week?: QuotaWindow;
   /** 只有 DeepSeek。 */

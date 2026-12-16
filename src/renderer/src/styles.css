@@ -180,6 +180,7 @@ button { font: inherit; color: inherit; }
 .card-inner .bar { height: 4px; border-radius: 2px; background: var(--track); margin: 6px 0 5px; overflow: hidden; }
 .card-inner .bar i { display: block; height: 100%; border-radius: 2px; }
 .card-inner .win .reset { font-size: var(--fs-s); color: var(--text-2); }
+.card-inner .win .note { font-size: var(--fs-s); color: var(--text-3); margin-top: 4px; }
 .card-inner .totals { display: flex; gap: 12px; margin-top: 14px; }
 .card-inner .totals > div { flex: 1; }
 .card-inner .totals .label { font-size: var(--fs-s); color: var(--text-2); }

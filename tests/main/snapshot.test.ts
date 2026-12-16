@@ -48,10 +48,26 @@ describe('小条数据拼装', () => {
     expect(claude.fiveHour?.remainingPercent).toBe(88);
     expect(claude.week?.remainingPercent).toBe(61);
     expect(claude.today.tokens).toBe(41_200_000);
-    expect(card(snap, 'codex').plan).toBe('Plus');
+    expect(card(snap, 'codex')).toMatchObject({
+      plan: 'Plus', fiveHour: { remainingPercent: 88 }, week: { remainingPercent: 61 },
+    });
     expect(card(snap, 'deepseek').balance).toEqual({ amount: 42.5, currency: 'CNY', isLow: false, granted: 0, toppedUp: 42.5 });
     expect(snap.todayTokens).toBe(185_700_000);
     expect(snap.runningSessions).toBe(3);
+  });
+
+  it('Codex 只有一周时卡片不带 fiveHour 字段，周额度照常显示', () => {
+    const reading = { ...quota('codex', now), plan: 'Pro Lite', fiveHour: null, week: { usedPercent: 14, resetsAt: now + H } };
+    const snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ codex: { reading } }), metrics, backfillPercent: null });
+    const c = card(snap, 'codex');
+    expect('fiveHour' in c).toBe(false);
+    expect(c).toMatchObject({ status: 'live', plan: 'Pro Lite', week: { remainingPercent: 86, isReset: false } });
+  });
+
+  it('Claude 只读到一周时照旧带 fiveHour（没读到，不算没有 5 小时限制）', () => {
+    const reading = { ...quota('claude', now), fiveHour: null, week: { usedPercent: 14, resetsAt: now + H } };
+    const c = card(buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ claude: { reading } }), metrics, backfillPercent: null }), 'claude');
+    expect(c.fiveHour).toMatchObject({ remainingPercent: null });
   });
 
   it('会话悬停卡按速率和最后活动保留前 8 条，并保留运行总数', () => {
@@ -132,6 +148,26 @@ describe('小条数据拼装', () => {
     expect(c.fiveHour).toMatchObject({ remainingPercent: 100, isReset: true, isLow: false });
     expect(c.notice?.text).toBe('5 小时与一周额度均已过重置时间，按满额显示，下次使用 Claude Code 时自动更新。');
     expect(resetLine(c, 'fiveHour', now)).toBe('已过重置时间');
+  });
+
+  describe('Codex 最近没在用时只判断存在的窗口', () => {
+    const reset = { usedPercent: 14, resetsAt: now };
+    const pending = { usedPercent: 14, resetsAt: now + H };
+    const lastRead = '当前显示上次记录，下次使用 Codex 时自动更新。';
+    it.each([
+      { name: '只有一周，已重置', fiveHour: null, week: reset, text: '一周额度已过重置时间，按满额显示，下次使用 Codex 时自动更新。' },
+      { name: '只有一周，未重置', fiveHour: null, week: pending, text: lastRead },
+      { name: '两个窗口都已重置', fiveHour: reset, week: reset, text: '5 小时与一周额度均已过重置时间，按满额显示，下次使用 Codex 时自动更新。' },
+      { name: '仅 5 小时已重置', fiveHour: reset, week: pending, text: lastRead },
+      { name: '仅一周已重置', fiveHour: pending, week: reset, text: lastRead },
+      { name: '两个窗口都未重置', fiveHour: pending, week: pending, text: lastRead },
+      { name: '一周重置时间未知', fiveHour: reset, week: { usedPercent: 14, resetsAt: null }, text: lastRead },
+      { name: '没有窗口', fiveHour: null, week: null, text: lastRead },
+    ])('$name', ({ fiveHour, week, text }) => {
+      const reading = { ...quota('codex', now - H), fiveHour, week };
+      const snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ codex: { reading } }), metrics, backfillPercent: null });
+      expect(card(snap, 'codex')).toMatchObject({ status: 'stale', issue: 'idle', notice: { text } });
+    });
   });
 
   it('剩余低于 10% 标红（按四舍五入后的数）', () => {

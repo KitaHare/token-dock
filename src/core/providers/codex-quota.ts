@@ -78,6 +78,15 @@ async function readTail(file: Awaited<ReturnType<typeof open>>, size: number): P
   return buffer.toString('utf8', 0, offset);
 }
 
+function planName(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^[a-z][a-z0-9_-]*$/i.test(value)) return null;
+  switch (value.toLowerCase()) {
+    case 'prolite': return 'Pro Lite';
+    case 'promax': return 'Pro Max';
+    default: return value.charAt(0).toUpperCase() + value.slice(1);
+  }
+}
+
 function parseReading(line: string): QuotaReading | null {
   const event = record(parseJson(line));
   if (event?.type !== 'event_msg') return null;
@@ -93,7 +102,8 @@ function parseReading(line: string): QuotaReading | null {
   let week: QuotaWindowReading | null = null;
   for (const value of [limits.primary, limits.secondary]) {
     const data = record(value);
-    if (!data || !isPercentage(data.used_percent)) continue;
+    if (!data) continue;
+    if (!isPercentage(data.used_percent)) return null; // 有窗口但数值坏了：整行不用，沿用上一条好的（审查第 1 轮第 1 条）
     const resetTime = typeof data.resets_at === 'number' ? new Date(data.resets_at * 1_000).getTime() : NaN;
     const window = { usedPercent: data.used_percent, resetsAt: Number.isFinite(resetTime) ? resetTime : null };
     if (data.window_minutes === 300) fiveHour = window;
@@ -101,12 +111,11 @@ function parseReading(line: string): QuotaReading | null {
   }
   if (!fiveHour && !week) return null;
 
-  const plan = limits.plan_type;
   return {
     provider: 'codex',
     fiveHour,
     week,
-    plan: typeof plan === 'string' && /^[a-z][a-z0-9_-]*$/i.test(plan) ? plan.charAt(0).toUpperCase() + plan.slice(1) : null,
+    plan: planName(limits.plan_type),
     seenAt,
   };
 }

@@ -6,7 +6,7 @@ import { formatPercent, formatTokens, formatUsd } from '@shared/format';
 import { dockLayoutKey } from '@shared/layout';
 import { Logo, Rings } from './components';
 import { api, useNow } from './state';
-import { NAMES, deepseekDockLabel, srText, unpricedNote } from './text';
+import { NAMES, deepseekDockLabel, noFiveHour, srText, unpricedNote } from './text';
 
 function anchorOf(el: HTMLElement): AnchorRect {
   const r = el.getBoundingClientRect();
@@ -25,6 +25,9 @@ function ProviderButton({ card, active, now, interval }: { card: ProviderCard; a
       : <span className="vals muted">{label}</span>;
   } else if (card.status === 'loading' || card.status === 'never') {
     vals = <span className="vals muted num">—<span className="sep">/</span>—</span>;
+  } else if (noFiveHour(card)) {
+    // 套餐没有 5 小时限制：只写周额度（第 17 轮）
+    vals = <span className={`vals num${stale ? ' stale' : ''}`}><span className={card.week?.isLow ? 'low' : ''}>{formatPercent(card.week?.remainingPercent)}</span></span>;
   } else {
     vals = (
       <span className={`vals num${stale ? ' stale' : ''}`}>
