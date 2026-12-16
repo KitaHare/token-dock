@@ -118,11 +118,11 @@ describe('小条数据拼装', () => {
     expect(snap.tokensPerSecond).toBeNull();
   });
 
-  it('超过 30 分钟没更新：旧数据 + 提示；超过一天写「N 天没用了」', () => {
+  it('超过 30 分钟没更新：旧数据 + 提示；超过一天写「已闲置 N 天」', () => {
     let snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ codex: { reading: quota('codex', now - STALE_MS - 1) } }), metrics, backfillPercent: null });
-    expect(card(snap, 'codex')).toMatchObject({ status: 'stale', issue: 'idle', notice: { title: 'Codex 最近没在用', badge: '最近没更新，悬停看详情' } });
+    expect(card(snap, 'codex')).toMatchObject({ status: 'stale', issue: 'idle', notice: { title: 'Codex 近期未使用', badge: '近期未更新，悬停查看详情' } });
     snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ claude: { reading: quota('claude', now - 9 * 24 * H) } }), metrics, backfillPercent: null });
-    expect(card(snap, 'claude').notice?.title).toBe('Claude Code 9 天没用了');
+    expect(card(snap, 'claude').notice?.title).toBe('Claude Code 已闲置 9 天');
   });
 
   it('过了重置时间按 100% 并标已重置；两项都过了时提示说全', () => {
@@ -130,7 +130,7 @@ describe('小条数据拼装', () => {
     const snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ claude: { reading: old } }), metrics, backfillPercent: null });
     const c = card(snap, 'claude');
     expect(c.fiveHour).toMatchObject({ remainingPercent: 100, isReset: true, isLow: false });
-    expect(c.notice?.text).toBe('5 小时和一周都已过重置时间，按满额显示；下次用 Claude Code 时自动更新。');
+    expect(c.notice?.text).toBe('5 小时与一周额度均已过重置时间，按满额显示，下次使用 Claude Code 时自动更新。');
     expect(resetLine(c, 'fiveHour', now)).toBe('已过重置时间');
   });
 
@@ -139,25 +139,25 @@ describe('小条数据拼装', () => {
     expect(quotaWindow({ usedPercent: 90.4, resetsAt: now + H }, now, now).isLow).toBe(false);
   });
 
-  it('Antigravity 没开：有旧数据时显示旧数据 + 提示；从没读到过时提示打开', () => {
+  it('Antigravity 未运行：有旧数据时显示旧数据 + 提示；从没读到过时提示打开', () => {
     let snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ gemini: { reading: quota('gemini', now - 2 * H), status: { ok: false, code: 'not-running' } } }), metrics, backfillPercent: null });
-    expect(card(snap, 'gemini')).toMatchObject({ status: 'stale', issue: 'not-running', notice: { title: 'Antigravity 没开' } });
+    expect(card(snap, 'gemini')).toMatchObject({ status: 'stale', issue: 'not-running', notice: { title: 'Antigravity 未运行' } });
     snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ gemini: { reading: null, status: { ok: false, code: 'not-running' } } }), metrics, backfillPercent: null });
-    expect(card(snap, 'gemini')).toMatchObject({ status: 'never', notice: { title: '还没读到 Gemini 的额度', text: '打开 Antigravity 后自动读取。' } });
+    expect(card(snap, 'gemini')).toMatchObject({ status: 'never', notice: { title: '暂未获取 Gemini 额度', text: '打开 Antigravity 后自动读取。' } });
     // 第二期起 Gemini 的 token 从 Antigravity 本机库来（R-020），和额度读不读得到无关
     expect(card(snap, 'gemini').today.tokens).toBe(0);
   });
 
-  it('DeepSeek：没设 Key、查不到、余额低', () => {
+  it('DeepSeek：未配置 Key、获取失败、余额低', () => {
     let snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ deepseek: { reading: null, status: { ok: false, code: 'no-key' } } }), metrics, backfillPercent: null });
     const noKey = card(snap, 'deepseek');
-    expect(noKey).toMatchObject({ status: 'never', issue: 'no-key', notice: { title: '没设 DeepSeek 的 API Key', badge: '没设 API Key，悬停看详情' } });
-    expect(deepseekDockLabel(noKey)).toBe('没设 Key');
+    expect(noKey).toMatchObject({ status: 'never', issue: 'no-key', notice: { title: '未配置 DeepSeek API Key', badge: '未配置 API Key，悬停查看详情' } });
+    expect(deepseekDockLabel(noKey)).toBe('未配置 Key');
     const low = { provider: 'deepseek' as const, amount: 3.2, currency: 'CNY', granted: 0, toppedUp: 3.2, seenAt: now - H };
     snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ deepseek: { reading: low, status: { ok: false, code: 'network' } } }), metrics, backfillPercent: null });
     const failed = card(snap, 'deepseek');
-    expect(failed).toMatchObject({ status: 'error', issue: 'network', balance: { isLow: true }, notice: { title: '这次没查到 DeepSeek 余额' } });
-    expect(failed.notice?.text).toContain('显示的是上次查到的余额');
+    expect(failed).toMatchObject({ status: 'error', issue: 'network', balance: { isLow: true }, notice: { title: 'DeepSeek 余额获取失败' } });
+    expect(failed.notice?.text).toContain('当前显示上次查询的余额');
     expect(deepseekDockLabel(failed)).toBe('¥3.20');
   });
 
@@ -168,8 +168,8 @@ describe('小条数据拼装', () => {
     expect(text).toContain('5 小时剩 88%');
     expect(text).toContain('一周剩 61%');
     // 这份数据里费用都是 null（模型全没单价），读屏要说明白，不是空着（第二期，审查第 1 轮第 13 条）
-    expect(text).toContain('今日 144.5M token（用到的模型没有单价），本月 3.1B token（用到的模型没有单价）');
-    expect(srText(card(snap, 'deepseek'), now, 60)).toContain('余额 ¥42.50；赠送 ¥0.00，充值 ¥42.50；每 1 小时查一次');
+    expect(text).toContain('今日 144.5M token（当前模型缺少单价），本月 3.1B token（当前模型缺少单价）');
+    expect(srText(card(snap, 'deepseek'), now, 60)).toContain('余额 ¥42.50；赠送 ¥0.00，充值 ¥42.50；每 1 小时刷新一次');
     expect(srText(card(snap, 'deepseek'), now, 60)).not.toContain('%');
   });
 

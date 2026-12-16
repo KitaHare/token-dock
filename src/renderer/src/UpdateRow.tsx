@@ -6,9 +6,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { UpdateState } from '@shared/contracts';
 import { api } from './state';
 
-const PAGE_FAILED = '没能打开浏览器。请自己打开 github.com/weit0529/token-dock/releases 下载。';
+const PAGE_FAILED = '无法自动打开浏览器，请手动访问 github.com/weit0529/token-dock/releases 下载。';
 const CANCEL_GUARD_MS = 600;
-const IDLE_HINT ='点「检查更新」才会联网查 GitHub 上的正式版，有新版就自动下载并重启。';
+const IDLE_HINT = '点击「检查更新」以从 GitHub 获取最新正式版，下载完成后将自动重启。';
 
 const mb = (bytes: number) => (bytes / 1048576).toFixed(1);
 const pct = (done: number, total: number) => (total > 0 ? Math.min(100, Math.floor((done / total) * 100)) : 0);
@@ -22,25 +22,25 @@ function hintOf(s: UpdateState): React.ReactNode {
     case 'idle':
       return s.lastResult?.ok ? `已从 ${s.lastResult.from} 更新到 ${s.lastResult.to}。` : IDLE_HINT;
     case 'checking':
-      return '正在查 GitHub 上的最新版本…';
+      return '正在检查 GitHub 最新版本…';
     case 'up-to-date':
-      if (!s.remoteVersion) return '已是最新（GitHub 上还没有正式版）。';
-      return sameVersion(s.remoteVersion, s.currentVersion) ? '已是最新。' : `已是最新（比 GitHub 上的正式版 ${s.remoteVersion} 还新）。`;
+      if (!s.remoteVersion) return '已是最新版本。';
+      return sameVersion(s.remoteVersion, s.currentVersion) ? '已是最新版本。' : `已是最新版本（当前版本高于 GitHub 最新版 ${s.remoteVersion}）。`;
     case 'downloading': {
       const p = s.progress;
       const nums = p ? `${mb(p.receivedBytes)} MB / ${mb(p.totalBytes)} MB（${pct(p.receivedBytes, p.totalBytes)}%）` : '';
-      return <>正在下载 {target}：<span className="num">{nums}</span>。关掉设置也会继续，下完自动重启。</>;
+      return <>正在下载 {target}：<span className="num">{nums}</span>。关闭设置窗口不影响下载，完成后将自动重启。</>;
     }
     case 'verifying':
-      return `正在核对 ${target} 的文件…`;
+      return `正在校验 ${target} 安装包…`;
     case 'extracting':
       return <>正在解压 {target}（<span className="num">{s.progress ? pct(s.progress.receivedBytes, s.progress.totalBytes) : 0}%</span>）…</>;
     case 'applying':
-      return `TokenDock 会先关掉，稍后自动打开 ${target}。`;
+      return `正在关闭并重启 TokenDock 以应用 ${target}…`;
     case 'cancelled':
-      return s.cancelledAfterDownload ? '已取消，下了一半的文件已删掉。' : '已取消。';
+      return s.cancelledAfterDownload ? '已取消更新，临时文件已清理。' : '已取消更新。';
     case 'error':
-      return s.message ?? '没能完成更新。可以点「重试」，或点「打开下载页面」手动更新。';
+      return s.message ?? '更新未完成，请重试或前往下载页面手动更新。';
   }
 }
 
@@ -48,13 +48,13 @@ function hintOf(s: UpdateState): React.ReactNode {
 function announceOf(s: UpdateState): string {
   switch (s.phase) {
     case 'checking': return '正在检查更新';
-    case 'up-to-date': return '已是最新';
-    case 'downloading': return `查到新版本 ${s.targetVersion ?? ''}，开始下载，下完会自动重启`;
-    case 'verifying': return '下载完成，正在核对文件';
+    case 'up-to-date': return '已是最新版本';
+    case 'downloading': return `发现新版本 ${s.targetVersion ?? ''}，开始下载，完成后将自动重启`;
+    case 'verifying': return '下载完成，正在校验文件';
     case 'extracting': return '正在解压';
-    case 'applying': return '正在重启，稍后自动打开新版本';
-    case 'cancelled': return '已取消';
-    case 'error': return s.message ?? '更新没有完成';
+    case 'applying': return '正在重启以应用新版本';
+    case 'cancelled': return '已取消更新';
+    case 'error': return s.message ?? '更新未完成';
     default: return '';
   }
 }

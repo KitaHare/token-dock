@@ -58,7 +58,7 @@ describe('快照（第二期）', () => {
     // 读屏说明带上费用、reset、会话
     const text = srText(card(snap, 'codex'), now, 60);
     expect(text).toContain('今日 144.5M token（约 $67.38）');
-    expect(text).toContain('reset 2（分别还有 5天0小时、16天0小时 过期）');
+    expect(text).toContain('重置卡 2（分别于 5天0小时、16天0小时 后过期）');
   });
 
   it('小条「会话」悬停卡：各家会话合在一起、输出快的在前、最多 8 个；各家自己的卡只列前 5 个', () => {
@@ -111,13 +111,13 @@ describe('重置卡张数、没单价的费用、仪表盘拖边（审查第 1 �
     // 读屏说明和悬停卡用同一个数
     const snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states, metrics, backfillPercent: null,
       resets: { codex: { provider: 'codex', count: 2, expiresAt: [now - 1000, now - 500], seenAt: now - 24 * H } } });
-    expect(srText(card(snap, 'codex'), now, 60)).toContain('reset 0；');
+    expect(srText(card(snap, 'codex'), now, 60)).toContain('重置卡 0；');
   });
 
   it('有用量但模型全没单价：读屏说明写明，不是空着', () => {
     const snap = buildSnapshot({ now, settings: DEFAULT_SETTINGS, states, backfillPercent: null,
       metrics: { ...metrics, todayCostByTool: { ...metrics.todayCostByTool, codex: null }, monthCostByTool: { ...metrics.monthCostByTool, codex: null } } as DockMetrics });
-    expect(srText(card(snap, 'codex'), now, 60)).toContain('今日 144.5M token（用到的模型没有单价）');
+    expect(srText(card(snap, 'codex'), now, 60)).toContain('今日 144.5M token（当前模型缺少单价）');
   });
 
   it('只有一部分模型有单价：快照带上没单价的模型名单，读屏说明写明不含哪些（审查第 2 轮第 5 条）', () => {
@@ -126,7 +126,7 @@ describe('重置卡张数、没单价的费用、仪表盘拖边（审查第 1 �
     expect(snap.todayUnpricedModels).toEqual(['codex-auto-review']);
     expect(card(snap, 'codex').today.unpricedModels).toEqual(['codex-auto-review']);
     expect(card(snap, 'claude').today.unpricedModels).toEqual([]);
-    expect(srText(card(snap, 'codex'), now, 60)).toContain('今日 144.5M token（约 $67.38，不含 1 个没单价的模型（codex-auto-review））');
+    expect(srText(card(snap, 'codex'), now, 60)).toContain('今日 144.5M token（约 $67.38，未计入 1 个无单价模型（codex-auto-review））');
   });
 
   it('拖边只动拖着的边：拖到工作区边上对边不动；在副屏上按副屏的工作区算；不小于 920×620', () => {

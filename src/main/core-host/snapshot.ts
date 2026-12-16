@@ -39,12 +39,12 @@ export const DISPLAY_NAMES: Record<ProviderId, string> = { claude: 'Claude', cod
 const SOURCE_TOOL: Record<'claude' | 'codex' | 'gemini', string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Antigravity' };
 
 const BADGE = {
-  idle: '最近没更新，悬停看详情',
-  never: '还没读到，悬停看详情',
-  failed: '这次没读到，悬停看详情',
-  notRunning: 'Antigravity 没开，悬停看详情',
-  noKey: '没设 API Key，悬停看详情',
-  deepseekFailed: '这次没查到，悬停看详情',
+  idle: '近期未更新，悬停查看详情',
+  never: '暂未获取，悬停查看详情',
+  failed: '获取失败，悬停查看详情',
+  notRunning: 'Antigravity 未运行，悬停查看详情',
+  noKey: '未配置 API Key，悬停查看详情',
+  deepseekFailed: '获取失败，悬停查看详情',
 };
 
 export interface SnapshotInput {
@@ -94,39 +94,39 @@ function quotaVerdict(id: 'claude' | 'codex' | 'gemini', state: ProviderState | 
     const code = status && !status.ok ? status.code : 'no-data';
     if (id === 'gemini') {
       if (code === 'not-running' || code === 'no-data') {
-        return { status: 'never', issue: 'not-running', notice: { title: '还没读到 Gemini 的额度', text: '打开 Antigravity 后自动读取。', badge: BADGE.never } };
+        return { status: 'never', issue: 'not-running', notice: { title: '暂未获取 Gemini 额度', text: '打开 Antigravity 后自动读取。', badge: BADGE.never } };
       }
-      return { status: 'never', issue: code === 'bad-format' ? 'bad-format' : 'network', notice: { title: '还没读到 Gemini 的额度', text: 'Antigravity 的本机服务没有回应，可能正在启动或刚升级；稍后自动重试。', badge: BADGE.never } };
+      return { status: 'never', issue: code === 'bad-format' ? 'bad-format' : 'network', notice: { title: '暂未获取 Gemini 额度', text: 'Antigravity 本机服务无响应，可能正在启动或刚升级，稍后自动重试。', badge: BADGE.never } };
     }
     if (code === 'bad-format') {
-      return { status: 'never', issue: 'bad-format', notice: { title: `还没读到 ${name} 的额度`, text: `${tool} 记下的数据格式不认识，可能 ${tool} 刚升级；稍后自动重试。`, badge: BADGE.never } };
+      return { status: 'never', issue: 'bad-format', notice: { title: `暂未获取 ${name} 额度`, text: `${tool} 数据格式不兼容，可能刚升级，稍后自动重试。`, badge: BADGE.never } };
     }
     if (id === 'claude') {
       // issue #1：Claude 的额度要靠 TokenDock 的 Claude 额度插件写出来，光用 Claude Code 不会有
-      return { status: 'never', issue: 'no-data', notice: { title: '还没读到 Claude 的额度', text: '先在设置里装上「Claude 额度插件」，再用一次 Claude Code 就会显示。token、费用和会话不受影响，照常统计。', badge: BADGE.never } };
+      return { status: 'never', issue: 'no-data', notice: { title: '暂未获取 Claude 额度', text: '请先在设置中安装「Claude 额度插件」，并使用一次 Claude Code。token、费用与会话统计不受影响。', badge: BADGE.never } };
     }
-    return { status: 'never', issue: 'no-data', notice: { title: `还没读到 ${name} 的额度`, text: `用一次 ${tool} 后自动显示。`, badge: BADGE.never } };
+    return { status: 'never', issue: 'no-data', notice: { title: `暂未获取 ${name} 额度`, text: `使用一次 ${tool} 后自动显示。`, badge: BADGE.never } };
   }
 
   if (status && !status.ok && status.code !== 'no-data' && status.code !== 'disabled') {
     if (id === 'gemini' && status.code === 'not-running') {
-      return { status: 'stale', issue: 'not-running', notice: { title: 'Antigravity 没开', text: '显示的是上次读到的数字，打开 Antigravity 后自动恢复。', badge: BADGE.notRunning } };
+      return { status: 'stale', issue: 'not-running', notice: { title: 'Antigravity 未运行', text: '当前显示上次记录，打开 Antigravity 后自动恢复。', badge: BADGE.notRunning } };
     }
     const issue: ProviderIssue = status.code === 'bad-format' ? 'bad-format' : 'network';
-    const why = id === 'gemini' ? 'Antigravity 的本机服务没有回应' : `${tool} 记下的数据这次没读出来`;
-    return { status: 'error', issue, notice: { title: `这次没读到 ${name} 的额度`, text: `显示的是上次读到的数字；${why}，稍后自动重试。`, badge: BADGE.failed } };
+    const why = id === 'gemini' ? 'Antigravity 本机服务无响应' : `未能读取 ${tool} 本地数据`;
+    return { status: 'error', issue, notice: { title: `${name} 额度获取失败`, text: `当前显示上次记录；${why}，稍后自动重试。`, badge: BADGE.failed } };
   }
 
   const age = now - reading.seenAt;
   if (age > STALE_MS) {
     const days = Math.floor(age / DAY);
-    const title = days >= 1 ? `${tool} ${days} 天没用了` : `${tool} 最近没在用`;
+    const title = days >= 1 ? `${tool} 已闲置 ${days} 天` : `${tool} 近期未使用`;
     const bothReset = [reading.fiveHour, reading.week].every((w) => w?.resetsAt != null && w.resetsAt <= now);
     const text = bothReset
-      ? `5 小时和一周都已过重置时间，按满额显示；下次用 ${tool} 时自动更新。`
+      ? `5 小时与一周额度均已过重置时间，按满额显示，下次使用 ${tool} 时自动更新。`
       : id === 'gemini'
-        ? '显示的是上次读到的数字，稍后自动重试。'
-        : `显示的是上次读到的数字，下次用 ${tool} 时自动更新。`;
+        ? '当前显示上次记录，稍后自动重试。'
+        : `当前显示上次记录，下次使用 ${tool} 时自动更新。`;
     return { status: 'stale', issue: 'idle', notice: { title, text, badge: BADGE.idle } };
   }
   return { status: 'live', issue: null, notice: null };
@@ -140,30 +140,30 @@ function deepseekVerdict(state: ProviderState | undefined, reading: BalanceReadi
 
   if (status.code === 'no-key') {
     const how = process.platform === 'darwin'
-      ? '在 ~/.token-dock/deepseek.key 里填入 Key 并运行 chmod 600 ~/.token-dock/deepseek.key（或设置环境变量 DEEPSEEK_API_KEY）'
-      : '在 Windows 用户环境变量里新建 DEEPSEEK_API_KEY';
+      ? '在 ~/.token-dock/deepseek.key 写入 Key 并执行 chmod 600 ~/.token-dock/deepseek.key，或设置环境变量 DEEPSEEK_API_KEY'
+      : '在 Windows 用户环境变量中添加 DEEPSEEK_API_KEY';
     return {
       status: reading ? 'stale' : 'never',
       issue: 'no-key',
       notice: {
-        title: '没设 DeepSeek 的 API Key',
-        text: `${how}，保存后点小条上的刷新按钮就能生效，不用重启 TokenDock。不用 DeepSeek 的话，可以在设置里不显示它。`,
+        title: '未配置 DeepSeek API Key',
+        text: `${how}，保存后点击悬浮栏刷新按钮即可生效，无需重启。若不使用 DeepSeek，可在设置中隐藏。`,
         badge: BADGE.noKey,
       },
     };
   }
   const issue: ProviderIssue = status.code === 'http-error' ? 'http-error' : status.code === 'bad-format' ? 'bad-format' : 'network';
-  const lead = reading ? '显示的是上次查到的余额。' : '';
+  const lead = reading ? '当前显示上次查询的余额。' : '';
   const keyWhere = process.platform === 'darwin'
-    ? ' ~/.token-dock/deepseek.key（权限需为 600）或环境变量 DEEPSEEK_API_KEY'
+    ? ' ~/.token-dock/deepseek.key 或环境变量 DEEPSEEK_API_KEY'
     : '环境变量 DEEPSEEK_API_KEY';
   const text =
     issue === 'http-error'
-      ? `${lead}DeepSeek 拒绝了查询，可能是 API Key 填错或已失效；改好${keyWhere} 后，点小条上的刷新按钮重试。`
+      ? `${lead}DeepSeek 拒绝了查询请求，请检查${keyWhere} 是否有效，更新后点击悬浮栏刷新按钮重试。`
       : issue === 'bad-format'
-        ? `${lead}DeepSeek 返回的数据格式不认识，可能接口改了；稍后自动重试。`
-        : `${lead}检查网络或代理后，点小条上的刷新按钮重试。`;
-  return { status: reading ? 'error' : 'never', issue, notice: { title: '这次没查到 DeepSeek 余额', text, badge: BADGE.deepseekFailed } };
+        ? `${lead}DeepSeek 返回的数据格式异常，稍后将自动重试。`
+        : `${lead}请检查网络或代理设置后，点击悬浮栏刷新按钮重试。`;
+  return { status: reading ? 'error' : 'never', issue, notice: { title: 'DeepSeek 余额获取失败', text, badge: BADGE.deepseekFailed } };
 }
 
 export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {

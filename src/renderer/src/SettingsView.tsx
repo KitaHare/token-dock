@@ -19,7 +19,7 @@ const ORIENTS: Array<{ value: Settings['orientation']; label: string }> = [
 // ---------- Claude 额度插件（issue #1） ----------
 // Claude 的 5 小时、周额度要靠 TokenDock 的 Claude Code 插件写出来。这里查它装没装，没装就一键安装：
 // 由找到的 Claude Code（外装的命令行版优先，其次 Claude 桌面版内置的）自己去 GitHub 下载，TokenDock 不联网。
-const CLAUDE_KIND: Record<ClaudeCodeKind, string> = { external: '命令行版 Claude Code', desktop: 'Claude 桌面版内置的 Claude Code' };
+const CLAUDE_KIND: Record<ClaudeCodeKind, string> = { external: '命令行版 Claude Code', desktop: 'Claude 桌面版内置组件' };
 type PluginView =
   | { phase: 'checking' }
   | { phase: 'state'; s: ClaudePluginState }
@@ -31,7 +31,7 @@ function ClaudePluginRow() {
   const [view, setView] = useState<PluginView>({ phase: 'checking' });
   function check() {
     setView({ phase: 'checking' });
-    api.getClaudePlugin().then((s) => setView({ phase: 'state', s }), () => setView({ phase: 'failed', detail: '没查到插件装没装', claude: null }));
+    api.getClaudePlugin().then((s) => setView({ phase: 'state', s }), () => setView({ phase: 'failed', detail: '插件状态检测失败', claude: null }));
   }
   useEffect(check, []);
   async function install(claude: ClaudeCodeKind) {
@@ -40,33 +40,33 @@ function ClaudePluginRow() {
       const r = await api.installClaudePlugin();
       setView(r.ok ? { phase: 'done' } : { phase: 'failed', detail: r.detail, claude: r.reason === 'no-claude' ? null : claude });
     } catch {
-      setView({ phase: 'failed', detail: '安装没有完成', claude });
+      setView({ phase: 'failed', detail: '安装未完成', claude });
     }
   }
 
   let hint = '';
   let button: { label: string; primary?: boolean; disabled?: boolean; onClick?: () => void } | null = null;
-  if (view.phase === 'checking') hint = '正在检查…';
+  if (view.phase === 'checking') hint = '正在检测…';
   else if (view.phase === 'installing') {
-    hint = `${CLAUDE_KIND[view.claude]} 正在从 GitHub 下载插件，可能要一两分钟。`;
+    hint = `正在通过 ${CLAUDE_KIND[view.claude]} 从 GitHub 下载插件，请稍候。`;
     button = { label: '正在安装…', disabled: true };
-  } else if (view.phase === 'done') hint = '装好了。在新开的 Claude Code 会话里回复一次，就会显示额度。';
+  } else if (view.phase === 'done') hint = '安装完成。在新的 Claude Code 会话中完成一次回复即可显示额度。';
   else if (view.phase === 'failed') {
-    hint = `安装没成功：${view.detail}`;
+    hint = `安装失败：${view.detail}`;
     const claude = view.claude;
     button = claude ? { label: '重试', onClick: () => void install(claude) } : { label: '重新检查', onClick: check };
   } else {
     const s = view.s;
     if (s.state === 'no-claude') {
-      hint = '没找到 Claude Code。装好命令行版 Claude Code 或 Claude 桌面版以后，点「重新检查」。已经装了还是找不到，可以照 README 自己装插件，额度一样能读。';
+      hint = '未检测到 Claude Code。安装命令行版或桌面版后点击「重新检查」，也可参照 README 手动安装插件。';
       button = { label: '重新检查', onClick: check };
     } else if (s.state === 'installed') {
-      hint = '已安装。用 Claude Code 时会自动更新额度。';
+      hint = '已安装，使用 Claude Code 时将自动更新额度。';
     } else if (s.state === 'not-installed') {
-      hint = `Claude 的 5 小时和周额度要靠这个插件读出来。点「安装」后，${CLAUDE_KIND[s.claude]} 会从 GitHub 下载它。`;
+      hint = `用于读取 Claude 的 5 小时与周额度。点击「安装」后将通过 ${CLAUDE_KIND[s.claude]} 从 GitHub 获取。`;
       button = { label: '安装', primary: true, onClick: () => void install(s.claude) };
     } else {
-      hint = `没查到插件装没装：${s.detail}`;
+      hint = `插件状态检测失败：${s.detail}`;
       button = { label: '安装', primary: true, onClick: () => void install(s.claude) };
     }
   }
@@ -253,7 +253,7 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
               );
             })}
           </div>
-          {!appbar && <div className="hint">按住小条的非按钮区域可以自由拖动，拖到屏幕四边会自动吸附。</div>}
+          {!appbar && <div className="hint">按住悬浮栏空白区域即可拖动，拖至屏幕边缘自动吸附。</div>}
         </section>
         <section>
           <h2>显示方式</h2>
@@ -261,11 +261,11 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
             <div role="radiogroup" aria-label="显示方式">
               <label className="radio">
                 <input type="radio" name="layer" value="topmost" checked={!appbar} onChange={() => void update({ layer: floatingLayer.current })} />
-                <span>悬浮（可自由拖动）</span>
+                <span>悬浮窗口</span>
               </label>
               <label className="radio">
                 <input type="radio" name="layer" value="appbar" checked={appbar} onChange={() => void update({ layer: 'appbar' })} />
-                <span>占一条屏幕边<span className="hint">其他窗口最大化时会让开，谁也不挡谁</span></span>
+                <span>停靠屏幕边缘<span className="hint">保留屏幕边缘空间，避免遮挡最大化窗口</span></span>
               </label>
             </div>
           )}
@@ -283,7 +283,7 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
               <i />
             </button>
           </div>
-          <div className="hint" id="autohideHint">仅当小条吸附在屏幕四边时自动收起为细线，拖到屏幕中间自由悬浮时不隐藏。</div>
+          <div className="hint" id="autohideHint">吸附屏幕边缘时自动收起为细线，悬浮于屏幕中央时不隐藏。</div>
         </section>
         <section>
           <h2><label htmlFor="glass">玻璃透明度</label></h2>
@@ -297,7 +297,7 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
               step={GLASS_STEP}
               value={glassValue}
               aria-describedby="glassHint glassFallback"
-              aria-valuetext={fallback ? `${glassValue}%，现在是半透明深色` : `${glassValue}%`}
+              aria-valuetext={fallback ? `${glassValue}%，当前为半透明深色背景` : `${glassValue}%`}
               onChange={(e) => {
                 const v = Number(e.target.value);
                 setGlassValue(v);
@@ -308,8 +308,8 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
           </div>
           <div className="hint" id="glassHint">
             {fallback
-              ? '拖动可调半透明深色的深浅（默认 80%）；文字和圆环不会变淡。'
-              : '数字越大越透、底色越浅（默认 80%）；文字和圆环不会变淡。白色窗口上看不清时可以调低。'}
+              ? '拖动可调节半透明深色背景的透明度，不影响文字与图标对比度。'
+              : '数值越高背景越通透，不影响文字与图标对比度；浅色背景下可适当调低。'}
           </div>
           <div id="glassFallback" aria-live="polite">
             {fallback && (
@@ -318,7 +318,7 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
           </div>
         </section>
         <section>
-          <h2>显示哪几家、顺序</h2>
+          <h2>显示工具与排序</h2>
           <ul className="plist">
             {settings.order.map((id, i) => (
               <li key={id}>
@@ -342,16 +342,16 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
               </li>
             ))}
           </ul>
-          <div className="hint" aria-live="polite">{shownCount === 1 ? '至少要显示一家。' : ''}</div>
+          <div className="hint" aria-live="polite">{shownCount === 1 ? '至少保留一个显示项。' : ''}</div>
         </section>
         <section>
           <ClaudePluginRow />
         </section>
         <section>
           <div className={`line${dsOff ? ' disabled' : ''}`}>
-            <span>DeepSeek 余额多久查一次<span className="hint">{dsOff ? '不显示 DeepSeek 时不查余额' : ''}</span></span>
+            <span>DeepSeek 余额刷新间隔<span className="hint">{dsOff ? '隐藏 DeepSeek 时停止查询' : ''}</span></span>
             <select
-              aria-label="DeepSeek 余额多久查一次"
+              aria-label="DeepSeek 余额刷新间隔"
               disabled={dsOff}
               value={settings.deepseekIntervalMinutes}
               onChange={(e) => void update({ deepseekIntervalMinutes: Number(e.target.value) as DeepSeekInterval })}

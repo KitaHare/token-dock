@@ -31,7 +31,7 @@ function WinBlock({ card, kind, now }: { card: ProviderCard; kind: 'fiveHour' | 
 function ResetRow({ resets, now }: { resets: ResetCredits | null; now: number }) {
   if (!resets) return null;
   const { count, left } = liveResets(resets, now);
-  const tip = count ? `${count} 张重置卡，用一张可以把 5 小时和一周的额度都重置；右边是每张卡还剩多久过期` : '现在没有重置卡';
+  const tip = count ? `${count} 张重置卡，使用后可重置 5 小时与一周额度；右侧为各卡剩余有效期` : '暂无可用重置卡';
   return (
     <div className="reset-row" title={tip}>
       <span className="rl">reset<b className="num">{count}</b></span>
@@ -45,7 +45,7 @@ function Sessions({ list, total, now }: { list: ActiveSession[]; total: number; 
   if (!list.length) return null;
   return (
     <div className="sess">
-      <h4><span>运行中的会话</span><span className="num">{total}</span></h4>
+      <h4><span>活跃会话</span><span className="num">{total}</span></h4>
       {list.map((s) => {
         const meta = sessionMeta(s, now);
         return (
@@ -61,7 +61,7 @@ function Sessions({ list, total, now }: { list: ActiveSession[]; total: number; 
           </div>
         );
       })}
-      {total > list.length && <div className="more">另有 {total - list.length} 个运行中</div>}
+      {total > list.length && <div className="more">另有 {total - list.length} 个会话</div>}
     </div>
   );
 }
@@ -125,11 +125,11 @@ function Body({ card, settings, now }: { card: ProviderCard; settings: Settings;
 function RunningCard({ snapshot, pinned, now }: { snapshot: DockSnapshot | null; pinned: boolean; now: number }) {
   const running = snapshot?.running ?? null;
   const tps = snapshot?.tokensPerSecond ?? null;
-  const only = snapshot && !snapshot.geminiSessionsIncluded ? '只算 Claude、GPT' : null;
+  const only = snapshot && !snapshot.geminiSessionsIncluded ? '不含 Gemini' : null;
   return (
     <>
       <div className="head">
-        <span className="name">运行中的会话</span>
+        <span className="name">活跃会话</span>
         <span className="updated num">{running ? `${running.total} 个` : ''}{tps !== null ? ` · ${tps} tok/s` : ''}</span>
         {pinned && (
           <button className="icon-btn" aria-label="收起详情" title="收起" onClick={() => api.unpin()}>
@@ -140,7 +140,7 @@ function RunningCard({ snapshot, pinned, now }: { snapshot: DockSnapshot | null;
       {running === null ? (
         <div className="notice"><span>正在读取</span></div>
       ) : running.list.length === 0 ? (
-        <div className="notice"><span>最近 2 分钟没有运行中的会话。</span></div>
+        <div className="notice"><span>最近 2 分钟内无活跃会话。</span></div>
       ) : (
         <div className="sess running">
           {running.list.map((s) => {
@@ -154,15 +154,15 @@ function RunningCard({ snapshot, pinned, now }: { snapshot: DockSnapshot | null;
                 </div>
                 <div className="r2">
                   <span className="m" title={meta}>{meta}</span>
-                  <span className="ctx num" title="整个会话（含子代理）用的 token">{formatTokens(s.totalTokens)}</span>
+                  <span className="ctx num" title="当前会话累计 token（含子代理）">{formatTokens(s.totalTokens)}</span>
                 </div>
               </div>
             );
           })}
-          {running.total > running.list.length && <div className="more">另有 {running.total - running.list.length} 个运行中</div>}
+          {running.total > running.list.length && <div className="more">另有 {running.total - running.list.length} 个会话</div>}
         </div>
       )}
-      <div className="foot">tok/s 是最近 1 分钟平均每秒输出的 token{only ? `；${only}` : ''}</div>
+      <div className="foot">tok/s 为近 1 分钟平均输出速率{only ? `，${only}` : ''}</div>
     </>
   );
 }

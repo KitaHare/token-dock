@@ -164,9 +164,9 @@ export function Dashboard() {
         <Info className="icon" aria-hidden="true" />
         <span>费用为估算{unpriced.length > 0 ? ` · ${unpriced.length} 个模型缺单价` : ''}</span>
         <span className="feepop" id="fee-pop" role="tooltip">
-          按 LiteLLM 公开的 API 单价折算（美元），不代表订阅的实际支出。
-          {unknownTokens > 0 && <>另有 {formatTokens(unknownTokens)} token 的记录没写模型名，无法计费，已计入用量。</>}
-          {unpriced.length > 0 && <>未计入 {unpriced.length} 个缺少单价的模型（{unpriced.join('、')}）。<button className="linkbtn" onClick={() => api.openSettings('pricing')}>去设置填写单价</button></>}
+          按 LiteLLM 公开 API 单价折算，不代表订阅实际支出。
+          {unknownTokens > 0 && <>含 {formatTokens(unknownTokens)} token 未记录模型名称，已计入用量但未计入费用。</>}
+          {unpriced.length > 0 && <>未计入 {unpriced.length} 个无单价模型（{unpriced.join('、')}）。<button className="linkbtn" onClick={() => api.openSettings('pricing')}>前往设置补充单价</button></>}
         </span>
       </span>
     </>,
@@ -181,16 +181,16 @@ export function Dashboard() {
     body = (
       <div className="dempty" role="alert">
         <CircleAlert className="icon" aria-hidden="true" />
-        <b>暂时读不到统计数据</b>
-        <span>后台统计服务没有响应。请点下方按钮重试；如果仍然不行，可从托盘图标的右键菜单退出 TokenDock 后重新打开。</span>
+        <b>无法获取统计数据</b>
+        <span>后台统计服务无响应，请点击重试；若仍异常，可从托盘菜单退出 TokenDock 后重新启动。</span>
         <button className="btn" onClick={() => { setLoad('loading'); void fetchAll(query); }}>重新读取</button>
       </div>
     );
   } else if (empty) {
-    body = <div className="dempty"><b>还没有用量记录</b><span>使用 Claude Code、Codex 或 Antigravity 后，这里会显示统计。小条上的额度不受影响。</span></div>;
+    body = <div className="dempty"><b>暂无用量记录</b><span>使用 Claude Code、Codex 或 Antigravity 后将在此展示统计数据。</span></div>;
   } else {
     const banner = !gemini.included && (
-      <div className="dnote"><CircleAlert className="icon" aria-hidden="true" /><span><b>Gemini 的 token 暂未计入</b>　{gemini.reason ?? 'Antigravity 的记录格式尚未核实，计入后可能不准确。'}Gemini 的额度照常显示在小条上。</span></div>
+      <div className="dnote"><CircleAlert className="icon" aria-hidden="true" /><span><b>暂未计入 Gemini 的 token</b>　{gemini.reason ?? 'Antigravity 记录格式尚未核实，暂不计入统计。'}Gemini 额度仍正常显示于悬浮栏。</span></div>
     );
     body = (
       <>
