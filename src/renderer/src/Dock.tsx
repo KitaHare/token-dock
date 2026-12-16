@@ -224,7 +224,7 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
     if (refresh !== 'idle' || loading) return;
     setRefresh('busy');
     const { ok } = await api.refreshNow();
-    setLive(ok ? '已刷新' : '已刷新，有的数据没读到，悬停看详情');
+    setLive(ok ? '已刷新' : '已刷新，部分数据获取失败，悬停可查看详情');
     setRefresh('done');
     setTimeout(() => setRefresh('idle'), 1000);
   }
@@ -234,17 +234,16 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
   const cost = snapshot?.todayCostUsd ?? null;
   const who = snapshot?.geminiIncluded === false ? 'Claude、GPT' : 'Claude、GPT、Gemini';
   const todayTitle = today === null
-    ? '正在读取今天的用量'
-    : `今日 ${who} 合计 ${formatTokens(today)} token${cost !== null ? `，按 API 单价折算约 ${formatUsd(cost)}${unpricedNote(snapshot?.todayUnpricedModels) ? `（${unpricedNote(snapshot?.todayUnpricedModels)}）` : ''}` : '，用到的模型都没有单价，费用算不出'}`
-      + (snapshot?.geminiIncluded === false ? '（Gemini 暂未计入）' : '')
-      + (backfill ? `；正在后台导入历史记录 ${backfill.percent}%，不影响看今天的数据` : '');
+    ? '正在读取今日用量'
+    : `今日 ${who} 合计 ${formatTokens(today)} token${cost !== null ? `，按 API 单价折算约 ${formatUsd(cost)}${unpricedNote(snapshot?.todayUnpricedModels) ? `，${unpricedNote(snapshot?.todayUnpricedModels)}` : ''}` : '，当前模型缺少单价，无法估算费用'}`
+      + (backfill ? `；历史记录导入中 ${backfill.percent}%` : '');
   const sessions = snapshot?.runningSessions ?? null;
   const tps = snapshot?.tokensPerSecond ?? null;
-  // 第 06 轮起会话数、每秒 token 数也算 Gemini（R-022、R-023）；开关关掉或 Q-001 退路时照旧写明「只算 Claude、GPT」
-  const sOnly = snapshot?.geminiSessionsIncluded ? '' : '（只算 Claude、GPT）';
-  const pOnly = snapshot?.geminiIncluded === false ? '（只算 Claude、GPT）' : '';
-  const sTitle = sessions === null ? '正在读取' : `最近 2 分钟内运行中的会话：${sessions} 个${sOnly}`;
-  const pTitle = tps === null ? '正在读取' : `最近 1 分钟平均输出速度：每秒 ${tps} token${pOnly}`;
+  // 第 06 轮起会话数、每秒 token 数也算 Gemini（R-022、R-023）；开关关掉或 Q-001 退路时照旧写明「不含 Gemini」
+  const sOnly = snapshot?.geminiSessionsIncluded ? '' : '（不含 Gemini）';
+  const pOnly = snapshot?.geminiIncluded === false ? '（不含 Gemini）' : '';
+  const sTitle = sessions === null ? '正在读取' : `最近 2 分钟内活跃会话：${sessions} 个${sOnly}`;
+  const pTitle = tps === null ? '正在读取' : `最近 1 分钟平均输出速率：${tps} tok/s${pOnly}`;
   const refreshTitle = refresh === 'done' ? live : '立即刷新';
 
   return (
@@ -265,7 +264,7 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
       onClick={() => api.unpin()}
       onContextMenu={(e) => { e.preventDefault(); api.showContextMenu(); }}
     >
-      <nav className="dock-inner" ref={innerRef} aria-label="TokenDock 额度小条">
+      <nav className="dock-inner" ref={innerRef} aria-label="TokenDock 悬浮栏">
         <div className="stat" title={todayTitle}>
           <div className="label" aria-hidden="true">今日</div>
           <div className="value num" aria-hidden="true">{today === null ? <span className="muted">读取中</span> : formatTokens(today)}</div>
@@ -283,7 +282,7 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
         {/* 会话数和 tok/s 合成一个按钮：悬停或点一下，弹出各家运行中的会话和各自的速率 */}
         <button
           className={`stat-group${hoverId === 'sessions' ? ' active' : ''}`}
-          aria-label="运行中的会话"
+          aria-label="活跃会话"
           aria-describedby="desc-sessions"
           onMouseEnter={(e) => api.hoverEnter('sessions', anchorOf(e.currentTarget))}
           onMouseLeave={() => api.hoverLeave()}

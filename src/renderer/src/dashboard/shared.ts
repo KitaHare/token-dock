@@ -27,19 +27,19 @@ export function seriesLabel(item: BreakdownItem, groupBy: 'tool' | 'model'): str
   return groupBy === 'tool' ? TOOL_NAMES[item.tool] : modelLabel(item.id);
 }
 
-/** 模型名；日志里没写模型名的占位名（unknown、gemini-model-0）合成一行，写「模型不明」。 */
+/** 模型名；日志里没写模型名的占位名（unknown、gemini-model-0）合成一行，写「未知模型」。 */
 export function modelLabel(model: string): string {
-  return isUnknownModel(model) ? '模型不明' : model;
+  return isUnknownModel(model) ? '未知模型' : model;
 }
 
 /** 金额那一格的提示：没算进去的部分写明原因。 */
 export function costTitle(usd: number | null, unpriced: number, unknownTokens: number): string | undefined {
   const parts = [
     unpriced ? `${unpriced} 个模型缺少单价` : '',
-    unknownTokens ? `${formatTokens(unknownTokens)} token 没写模型名` : '',
+    unknownTokens ? `${formatTokens(unknownTokens)} token 缺少模型名称` : '',
   ].filter(Boolean);
   if (!parts.length) return undefined;
-  return usd === null ? `${parts.join('，')}，算不出费用` : `未计入：${parts.join('，')}`;
+  return usd === null ? `${parts.join('，')}，无法估算费用` : `未计入：${parts.join('，')}`;
 }
 
 /** 「2026-11-25」→ 本地日期。 */

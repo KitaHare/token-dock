@@ -25,9 +25,9 @@ function priceLine(p: Per1M): string {
 }
 
 function sourceText(r: ModelPriceRow): string {
-  if (r.source === 'override') return '手填';
+  if (r.source === 'override') return '自定义';
   const name = r.source === 'bundled' ? '内置价格表' : 'LiteLLM';
-  return r.matchedKey && r.matchedKey !== r.model ? `${name}（按 ${r.matchedKey}）` : name;
+  return r.matchedKey && r.matchedKey !== r.model ? `${name}（匹配 ${r.matchedKey}）` : name;
 }
 
 function statusText(s: PricingState, now: number): string {
@@ -36,10 +36,10 @@ function statusText(s: PricingState, now: number): string {
   const date = when ? `${when.getMonth() + 1}月${when.getDate()}日 ${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}` : '';
   if (s.lastError) {
     return s.source === 'bundled' && !when
-      ? `这次没更新成功（${s.lastError}），现在用的是安装包里带的价格表。1 小时后会自动再试，也可以检查网络或系统代理后点「立即更新」。`
-      : `这次没更新成功（${s.lastError}），沿用 ${date} 的价格表。1 小时后会自动再试，也可以检查网络或系统代理后点「立即更新」。`;
+      ? `同步失败（${s.lastError}），当前使用内置价格表。1 小时后将自动重试，也可检查网络或代理后手动更新。`
+      : `同步失败（${s.lastError}），沿用 ${date} 的价格表。1 小时后将自动重试，也可检查网络或代理后手动更新。`;
   }
-  if (s.source === 'bundled') return '现在用的是安装包里带的价格表，还没联网更新过。连上网后点「立即更新」。';
+  if (s.source === 'bundled') return '当前使用内置价格表，尚未在线同步。联网后可点击「立即更新」。';
   return `${when ? updatedText(when.getTime(), now) + ' · ' : ''}共 ${s.catalogSize} 个模型`;
 }
 
@@ -118,20 +118,20 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
   }
   async function reset(r: ModelPriceRow) {
     setState(await api.setPriceOverride(r.model, null));
-    endEdit(r.model, r.hasCatalogPrice ? '已恢复 LiteLLM 的单价，费用已重算' : '已删掉手填的单价，费用已重算');
+    endEdit(r.model, r.hasCatalogPrice ? '已恢复默认单价，费用已重算' : '已清除自定义单价，费用已重算');
   }
   async function sync() {
     if (!state || state.syncing) return;
     setState({ ...state, syncing: true });
     const next = await api.syncPricing();
     setState(next);
-    onLive(next.lastError ? `价格表这次没更新成功：${next.lastError}` : '价格表已更新');
+    onLive(next.lastError ? `价格表同步失败：${next.lastError}` : '价格表已更新');
     focusAfter.current = '#priceSync';
   }
 
   if (!state) return <div className="pricing" />;
   const now = Date.now();
-  const badText = bad ? `${FIELDS.find((f) => f.key === bad)!.label}单价${FIELDS.find((f) => f.key === bad)!.required ? '必填，要' : '要么空着，要么'}填 0 以上、小于 10000 的数字` : '';
+  const badText = bad ? `请输入 0 以上、小于 10000 的有效${FIELDS.find((f) => f.key === bad)!.label}单价` : '';
 
   return (
     <div className="pricing" ref={rootRef}>
@@ -140,20 +140,20 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
           <span className="grow"><b className="ptitle">价格表</b><span className="hint">{statusText(state, now)}</span></span>
           <button className="btn small" id="priceSync" disabled={state.syncing} onClick={() => void sync()}>{state.syncing ? '更新中…' : '立即更新'}</button>
         </div>
-        <div className="hint pnote">从 LiteLLM 公开价格表每天自动更新一次。费用按这里的 API 单价折算（美元），不是订阅的实际花费。GPT 单次请求输入超过 27.2 万 token 时按长上下文单价算。</div>
+        <div className="hint pnote">每日自动从 LiteLLM 公开价格表同步。费用按 API 单价折算，不代表订阅实际支出；GPT 单次输入超过 27.2 万 token 时按长上下文单价计费。</div>
       </section>
       <section>
-        <h2>用过的模型（{state.rows.length}） <span className="hint">单价是美元 / 百万 token</span></h2>
+        <h2>已使用模型（{state.rows.length}） <span className="hint">单位：美元 / 百万 token</span></h2>
         <ul className="mlist">
-          {state.rows.length === 0 && <li className="mempty">还没有用量记录。用过 Claude Code、Codex 或 Antigravity 以后，用过的模型会列在这里。</li>}
+          {state.rows.length === 0 && <li className="mempty">暂无用量记录。使用 Claude Code、Codex 或 Antigravity 后将在此显示。</li>}
           {state.rows.map((r) => {
             const isEditing = editing === r.model;
             const longTip = r.longContext && r.source !== 'override'
               ? `超过 ${(r.longContext.threshold / 10000).toFixed(1).replace(/\.0$/, '')} 万 token 时：输入 ${money(r.longContext.per1M.input)} · 输出 ${money(r.longContext.per1M.output)}${r.longContext.per1M.cacheRead !== null ? ` · 缓存读 ${money(r.longContext.per1M.cacheRead)}` : ''}`
               : null;
             const btn = isEditing ? null : (
-              <button className="btn small" data-pedit={r.model} aria-label={`${r.per1M ? '改' : '填'} ${r.model} 的单价`} onClick={() => startEdit(r)}>
-                {r.per1M ? '改单价' : '填单价'}
+              <button className="btn small" data-pedit={r.model} aria-label={`${r.per1M ? '编辑' : '设置'} ${r.model} 的单价`} onClick={() => startEdit(r)}>
+                {r.per1M ? '编辑单价' : '设置单价'}
               </button>
             );
             return (
@@ -161,12 +161,12 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
                 <div className="r1">
                   <span>{r.model}</span><span className="tool">{TOOL_LABEL[r.tool]}</span>
                   {r.per1M && <span className="src">· {sourceText(r)}</span>}
-                  <span className="used num">用了 {formatTokens(r.tokens)}</span>
+                  <span className="used num">累计 {formatTokens(r.tokens)}</span>
                 </div>
                 <div className="r2">
                   {r.per1M
-                    ? <span className="pl" title={longTip ?? undefined}>{priceLine(r.per1M)}{longTip ? ' · 长上下文另计' : ''}</span>
-                    : <span className="warn"><CircleAlert className="icon" aria-hidden="true" />没有单价，未计入费用</span>}
+                    ? <span className="pl" title={longTip ?? undefined}>{priceLine(r.per1M)}{longTip ? ' · 含长上下文计费' : ''}</span>
+                    : <span className="warn"><CircleAlert className="icon" aria-hidden="true" />缺少单价，未计入费用</span>}
                   {btn}
                 </div>
                 {isEditing && (
@@ -197,11 +197,11 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
                     <div className="acts">
                       {bad
                         ? <span className="hint err" id="perr">{badText}</span>
-                        : <span className="hint">美元 / 百万 token；缓存价空着就按输入价算{r.longContext ? '。手填后都按这里的单价算，不再按长上下文加价' : ''}</span>}
+                        : <span className="hint">单位：美元 / 百万 token；缓存单价留空时按输入价计算{r.longContext ? '。自定义后将统一按此单价计费，不再区分长上下文' : ''}</span>}
                     </div>
                     <div className="acts">
                       {r.source === 'override' && (
-                        <button className="btn small" onClick={() => void reset(r)}>{r.hasCatalogPrice ? '恢复 LiteLLM 的单价' : '删掉手填的单价'}</button>
+                        <button className="btn small" onClick={() => void reset(r)}>{r.hasCatalogPrice ? '恢复默认单价' : '清除自定义单价'}</button>
                       )}
                       <span className="grow" />
                       <button className="btn small" onClick={() => endEdit(r.model)}>取消</button>

@@ -14,9 +14,9 @@ export const SETTING_NAMES: Record<ProviderId, string> = {
 export const SOURCE_TOOL: Record<ProviderId, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Antigravity', deepseek: 'DeepSeek' };
 
 export const LOADING_TEXT: Record<ProviderId, string> = {
-  claude: '正在读取额度和今日用量。第一次启动会在后台导入历史记录，不影响看当前额度。',
-  codex: '正在读取额度和今日用量。第一次启动会在后台导入历史记录，不影响看当前额度。',
-  gemini: '正在连接本机的 Antigravity 读取额度。',
+  claude: '正在读取额度与今日用量。',
+  codex: '正在读取额度与今日用量。',
+  gemini: '正在连接本机 Antigravity 读取额度。',
   deepseek: '正在查询 API 余额。',
 };
 
@@ -25,18 +25,18 @@ const IS_MAC_UI = typeof window !== 'undefined' && window.tokendock?.platform ==
 /** 磨砂用不了时的原因（第 02 轮 PLAN.md 2.3 的五种；文案定稿于 design/draft-5/app.js）。 */
 export const FALLBACK_TEXT: Record<GlassFallbackReason, string> = IS_MAC_UI
   ? {
-      'transparency-off': '系统已开启「降低透明度」，小条和详情卡改成了半透明深色。在「系统设置 → 辅助功能 → 显示」里关闭「降低透明度」后自动恢复。',
-      'high-contrast': '系统已开启「提高对比度」，小条和详情卡改成了半透明深色；关闭后自动恢复。',
-      unsupported: '当前系统用不了磨砂效果，小条和详情卡改成了半透明深色。',
-      'api-failed': '当前系统用不了磨砂效果，小条和详情卡改成了半透明深色。',
-      forced: '配置文件里设成了一直用半透明深色，没有开磨砂。',
+      'transparency-off': '系统已开启「降低透明度」，悬浮栏与详情卡片已降级为半透明深色背景。可在「系统设置 → 辅助功能 → 显示」中关闭后恢复。',
+      'high-contrast': '系统已开启「提高对比度」，悬浮栏与详情卡片已降级为半透明深色背景，关闭后自动恢复。',
+      unsupported: '当前系统不支持磨砂效果，悬浮栏与详情卡片已切换为半透明深色背景。',
+      'api-failed': '当前系统不支持磨砂效果，悬浮栏与详情卡片已切换为半透明深色背景。',
+      forced: '当前配置已固定为半透明深色背景，未启用磨砂效果。',
     }
   : {
-      'transparency-off': 'Windows 的透明效果已关闭（或正处于节能模式），小条和详情卡改成了半透明深色。在 Windows 设置 → 个性化 → 颜色里打开「透明效果」后自动恢复。',
-      'high-contrast': 'Windows 正在使用高对比度主题，小条和详情卡改成了半透明深色；关掉高对比度后自动恢复。',
-      unsupported: '这台电脑的 Windows 用不了磨砂效果，小条和详情卡改成了半透明深色。',
-      'api-failed': '这台电脑的 Windows 用不了磨砂效果，小条和详情卡改成了半透明深色。',
-      forced: '配置文件里设成了一直用半透明深色，没有开磨砂。',
+      'transparency-off': 'Windows 透明效果已关闭或处于节能模式，悬浮栏与详情卡片已降级为半透明深色背景。可在「Windows 设置 → 个性化 → 颜色」中开启「透明效果」后恢复。',
+      'high-contrast': 'Windows 当前启用了高对比度主题，悬浮栏与详情卡片已降级为半透明深色背景，关闭后自动恢复。',
+      unsupported: '当前设备不支持 Windows 磨砂效果，悬浮栏与详情卡片已切换为半透明深色背景。',
+      'api-failed': '当前设备不支持 Windows 磨砂效果，悬浮栏与详情卡片已切换为半透明深色背景。',
+      forced: '当前配置已固定为半透明深色背景，未启用磨砂效果。',
     };
 
 export const INTERVAL_LABEL: Record<DeepSeekInterval, string> = {
@@ -44,7 +44,7 @@ export const INTERVAL_LABEL: Record<DeepSeekInterval, string> = {
 };
 
 export function freqText(minutes: DeepSeekInterval): string {
-  return `每 ${INTERVAL_LABEL[minutes]}查一次（可在设置里改）`;
+  return `每 ${INTERVAL_LABEL[minutes]}刷新一次`;
 }
 
 /** 进度条下面那一行：什么时候重置。 */
@@ -53,8 +53,8 @@ export function resetLine(card: ProviderCard, kind: 'fiveHour' | 'week', now: nu
   const other = card[kind === 'fiveHour' ? 'week' : 'fiveHour'];
   if (!w) return '';
   if (w.isReset && other?.isReset) return '已过重置时间';
-  if (w.isReset) return `已过重置时间，按满额显示；下次用 ${SOURCE_TOOL[card.id]} 时更新`;
-  if (w.remainingPercent !== null && w.remainingPercent >= 100) return kind === 'fiveHour' ? '5 小时内没用过' : '一周内没用过';
+  if (w.isReset) return `已过重置时间，下次使用 ${SOURCE_TOOL[card.id]} 时更新`;
+  if (w.remainingPercent !== null && w.remainingPercent >= 100) return kind === 'fiveHour' ? '5 小时内无用量' : '本周内无用量';
   return w.resetsAt ? resetText(Date.parse(w.resetsAt), now) : '';
 }
 
@@ -69,7 +69,7 @@ function pct(w: QuotaWindow | undefined): string {
 /** 小条上 DeepSeek 下面那行。 */
 export function deepseekDockLabel(card: ProviderCard): string {
   if (card.status === 'loading') return '读取中';
-  if (!card.balance) return card.issue === 'no-key' ? '没设 Key' : '没查到';
+  if (!card.balance) return card.issue === 'no-key' ? '未配置 Key' : '获取失败';
   return formatMoney(card.balance.amount, card.balance.currency);
 }
 
@@ -84,17 +84,17 @@ export function liveResets(r: ResetCredits, now: number): { count: number; left:
   return { count: Math.max(0, r.count - (all.length - left.length)), left };
 }
 
-/** 「不含 N 个没单价的模型（名字）」；全有单价时是空串（第 04 轮方案「没单价的模型」；审查第 2 轮第 5 条）。 */
+/** 「未计入 N 个无单价模型（名字）」；全有单价时是空串（第 04 轮方案「没单价的模型」；审查第 2 轮第 5 条）。 */
 export function unpricedNote(models: readonly string[] | undefined): string {
   const list = models ?? [];
-  return list.length ? `不含 ${list.length} 个没单价的模型（${list.join('、')}）` : '';
+  return list.length ? `未计入 ${list.length} 个无单价模型（${list.join('、')}）` : '';
 }
 
 /** 悬停卡、小条费用的提示：算不出（用到的模型都没单价）时写明原因；只算了一部分时写明不含哪些。 */
 export function costTip(usd: number | null, unpriced?: readonly string[]): string {
-  if (usd === null) return unpriced?.length ? '用到的模型都没有单价，可以在设置的「模型价格」里填' : '这些记录没写模型名，算不出费用';
+  if (usd === null) return unpriced?.length ? '当前模型缺少单价，可在「设置 → 模型价格」中补充' : '部分记录缺少模型名称，无法估算费用';
   const note = unpricedNote(unpriced);
-  return note ? `按 API 单价折算，${note}，可以在设置的「模型价格」里填` : '按 API 单价折算';
+  return note ? `按 API 单价折算，${note}，可在「设置 → 模型价格」中补充` : '按 API 单价折算';
 }
 
 export function srText(card: ProviderCard, now: number, interval: DeepSeekInterval): string {
@@ -112,14 +112,14 @@ export function srText(card: ProviderCard, now: number, interval: DeepSeekInterv
   const five = `5 小时剩 ${pct(card.fiveHour)}${card.fiveHour?.isReset ? '（已重置）' : ''}，${resetLine(card, 'fiveHour', now)}`;
   const week = `一周剩 ${pct(card.week)}${card.week?.isReset ? '（已重置）' : ''}，${resetLine(card, 'week', now)}`;
   const cost = (v: number | null, unpriced: readonly string[] | undefined) => {
-    if (v === null) return '（用到的模型没有单价）';
+    if (v === null) return '（当前模型缺少单价）';
     const note = unpricedNote(unpriced);
     return `（约 ${formatUsd(v)}${note ? `，${note}` : ''}）`;
   };
   const totals = card.today.tokens === null ? '' : `今日 ${formatTokens(card.today.tokens)} token${cost(card.today.costUsd, card.today.unpricedModels)}，本月 ${formatTokens(card.month.tokens ?? 0)} token${cost(card.month.costUsd, card.month.unpricedModels)}；`;
   const r = card.resets ? liveResets(card.resets, now) : null;
-  const resets = r ? `reset ${r.count}${r.left.length ? `（分别还有 ${r.left.map(formatRemaining).join('、')} 过期）` : ''}；` : '';
-  const sess = card.sessions.length ? `运行中的会话 ${card.activeSessions} 个；` : '';
+  const resets = r ? `重置卡 ${r.count}${r.left.length ? `（分别于 ${r.left.map(formatRemaining).join('、')} 后过期）` : ''}；` : '';
+  const sess = card.sessions.length ? `活跃会话 ${card.activeSessions} 个；` : '';
   return `${plan}${five}；${week}；${totals}${resets}${sess}${updated}。${notice}`;
 }
 

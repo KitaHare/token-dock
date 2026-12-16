@@ -73,7 +73,7 @@ function Chart({ data, query, series, useFullTotals, colors, onTip }: {
   const iw = w - padL - padR, ih = h - padT - padB;
   const weekly = data.granularity === 'week';
   const isLine = query.chart === 'line';
-  const when = (start: string) => (weekly ? `${md(start)} 那一周` : `${md(start)} ${weekday(start)}`);
+  const when = (start: string) => (weekly ? `${md(start)} 当周` : `${md(start)} ${weekday(start)}`);
   const unit = weekly ? '当周' : '当天';
   const items = data.bars;
   const bucketTotals = useMemo(() => items.map((b) => useFullTotals
@@ -258,13 +258,13 @@ export function Trends({ active, data, query, onQuery, onTip, feeNote }: {
     onTip(null);
   }
 
-  const legendHint = '点一项加选或取消，双击只看它';
+  const legendHint = '单击切换显示，双击单独查看';
   const head = selected !== null
-    ? `只看选中的 ${visibleSeries.length} 项（${legendHint}）`
+    ? `已筛选 ${visibleSeries.length} 项（${legendHint}）`
     : `${query.groupBy === 'model' ? `共 ${data.series.length} 个模型 · ` : ''}${legendHint}`;
   const unpriced = [...new Set(data.series.flatMap((s) => s.unpricedModels))];
   const unknownTokens = data.series.reduce((sum, s) => sum + s.unknownTokens, 0);
-  const weeklyNote = data.granularity === 'week' ? '1 年、全部按周汇总，每周从周一开始。' : '';
+  const weeklyNote = data.granularity === 'week' ? '「1 年」与「全部」按周汇总，每周从周一开始。' : '';
 
   return (
     <>
@@ -274,7 +274,7 @@ export function Trends({ active, data, query, onQuery, onTip, feeNote }: {
         <span className="grow" />
         <Seg label="时间范围" value={query.range} options={[['7d', '7 天'], ['30d', '30 天'], ['90d', '90 天'], ['1y', '1 年'], ['all', '全部']]} onChange={(range) => changeQuery({ ...query, range })} />
       </div>
-      {ready && limitModels && <div className="chart-hint">折线默认显示用量前 {DEFAULT_MODEL_LINES} 个模型，点下方图例可查看或对比其他模型。</div>}
+      {ready && limitModels && <div className="chart-hint">折线图默认展示用量前 {DEFAULT_MODEL_LINES} 个模型，点击下方图例可切换或对比其他模型。</div>}
       {ready ? (
         <Chart data={data} query={query} series={visibleSeries}
           useFullTotals={selected === null && !limitModels} colors={colors} onTip={onTip} />
@@ -284,7 +284,7 @@ export function Trends({ active, data, query, onQuery, onTip, feeNote }: {
       {ready && (
         <>
           <div className="legend-h">
-            <span>{head}{selected !== null && <> · <button className="linkbtn" onClick={resetSelection}>{limitModels ? '恢复默认' : '看全部'}</button></>}</span>
+            <span>{head}{selected !== null && <> · <button className="linkbtn" onClick={resetSelection}>{limitModels ? '恢复默认' : '显示全部'}</button></>}</span>
             <span className="num">token</span><span className="num">费用</span><span className="num">占比</span>
           </div>
           <div className="legend" ref={legendRef}>
