@@ -296,6 +296,10 @@ describe('模型匹配、费用和设置行', () => {
       'openai/lookup-model': bareRates,
       'openai/lookup-model-20261125-low': bareRates,
       'anthropic/lookup-model-2026-11-25': bareRates,
+      'anthropic/claude-test-2026-11-25': bareRates,
+      'openai/gpt-5.5': bareRates,
+      'deepseek/deepseek-r1': bareRates,
+      'deepseek/deepseek-chat': bareRates,
       'codex-read-only': { ...bareRates, cache_read_input_token_cost: 1e-7 },
       'codex-tier-without-cache-rates': {
         ...sample['gpt-6.2-sol'],
@@ -313,7 +317,16 @@ describe('模型匹配、费用和设置行', () => {
     ['codex', 'codex-auto-review', null],
     ['codex', 'lookup-model', 'lookup-model'],
     ['codex', 'lookup-model-20261125-low-tiered-high', 'openai/lookup-model-20261125-low'],
-    ['claude', 'lookup-model-2026-11-25-preview', 'anthropic/lookup-model-2026-11-25'],
+    ['claude', 'lookup-model-2026-11-25-preview', 'lookup-model'],
+    ['claude', 'claude-test-2026-11-25-preview', 'anthropic/claude-test-2026-11-25'],
+    ['claude', 'claude-opus-5-5', 'claude-opus-5-5'],
+    ['claude', 'deepseek-r1', 'deepseek/deepseek-r1'],
+    ['claude', 'gpt-5.5', 'openai/gpt-5.5'],
+    ['claude', 'gemini-4-neon', 'gemini/gemini-4-neon'],
+    ['zed', 'deepseek-r1', 'deepseek/deepseek-r1'],
+    ['zed', 'deepseek-chat', 'deepseek-chat'],
+    ['codex', 'gpt-5.5', 'openai/gpt-5.5'],
+    ['antigravity', 'gemini-4-neon-tiered-high', 'gemini/gemini-4-neon'],
     ['codex', 'lookup-model-2026-11-25-preview-tiered-low', 'lookup-model'],
     ['codex', 'lookup-model-20261125', 'lookup-model'],
   ] as const)('%s 的 %s 匹配到 %s', (tool, model, matchedKey) => {
@@ -357,6 +370,39 @@ describe('模型匹配、费用和设置行', () => {
     restarted.setOverride('gpt-6.2-sol', null);
     expect(harness.deps.store.listPriceOverrides()).toEqual([]);
     expect(restarted.resolve('codex', 'gpt-6.2-sol')).toMatchObject({ source: 'litellm' });
+  });
+
+  it('Claude Code 和 Zed 的同厂商同名模型合并用量，手填后仍只有一行并重新排序', () => {
+    const model = 'deepseek-v4.1-flash';
+    const used: { tool: Tool; model: string; tokens: number }[] = [
+      { tool: 'claude', model, tokens: 20 },
+      { tool: 'zed', model, tokens: 30 },
+      { tool: 'claude', model: 'claude-opus-5-5', tokens: 100 },
+    ];
+    const deepseek = { tool: 'deepseek', model, tokens: 50 };
+    const claude = { tool: 'claude', model: 'claude-opus-5-5', tokens: 100, source: 'litellm' };
+    expect(service.state(used).rows).toMatchObject([
+      { ...deepseek, source: 'missing', per1M: null },
+      claude,
+    ]);
+
+    service.setOverride(model, minimalPrice);
+    expect(service.state(used).rows).toMatchObject([
+      claude,
+      { ...deepseek, source: 'override', per1M: { input: 3, output: 4 }, hasCatalogPrice: false },
+    ]);
+  });
+
+  it('Claude Code 和 Codex 的 GPT 合并查价，其他厂商的同名模型单列', () => {
+    const model = 'gpt-5.5';
+    expect(service.state([
+      { tool: 'claude', model, tokens: 10 },
+      { tool: 'codex', model, tokens: 20 },
+      { tool: 'antigravity', model, tokens: 5 },
+    ]).rows).toMatchObject([
+      { tool: 'gemini', model, tokens: 5, source: 'missing' },
+      { tool: 'codex', model, tokens: 30, matchedKey: 'openai/gpt-5.5' },
+    ]);
   });
 
   it('设置行把缺价排在前面并按用量排序，显示每百万 token 的单价', () => {

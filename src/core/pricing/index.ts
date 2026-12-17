@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { open, readFile, rename, unlink } from 'node:fs/promises';
-import type { ModelPriceRow, PricingState } from '../../shared/contracts';
+import type { ModelPriceRow, PricingState, UsageToolId } from '../../shared/contracts';
 import { LITELLM_URL, NetError, type GuardedHttp } from '../net/guarded-fetch';
 import type { UsageStore } from '../storage/usage-store';
 import type { PriceRates, PricingLookup, ResolvedPrice, TokenCounts, Tool } from '../types';
@@ -21,8 +21,10 @@ export interface PricingServiceDeps {
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const BUNDLED_CATALOG = makeCatalog(Object.entries(bundledPrices.models), null);
-// Zed 的模型名要么是厂商原名（Zed 托管），要么已经带了提供方（deepseek/…），不再加前缀
-const PREFIXES: Record<Tool, string> = { antigravity: 'gemini/', claude: 'anthropic/', codex: 'openai/', zed: '' };
+// 原名查不到时按模型厂商补前缀，Claude Code 和 Zed 的模型也用同一规则。
+const PREFIXES: Record<UsageToolId, string> = {
+  claude: 'anthropic/', codex: 'openai/', gemini: 'gemini/', deepseek: 'deepseek/', other: '',
+};
 const SUFFIXES = [
   /-tiered-(?:low|medium|high)$/,
   /-(?:n|low|medium|high|minimal|thinking|preview|latest)$/,
@@ -101,13 +103,22 @@ export class PricingService implements PricingLookup {
   }
 
   state(used: { tool: Tool; model: string; tokens: number }[]): PricingState {
-    const rows = used.map(({ tool, model, tokens }): ModelPriceRow => {
+    const grouped = new Map<string, ModelPriceRow>();
+    for (const { tool, model, tokens } of used) {
+      const vendor = usageToolId(tool, model);
+      const key = `${vendor}:${model}`;
+      const row = grouped.get(key);
+      if (row) {
+        row.tokens += tokens;
+        continue;
+      }
+
       const catalogPrice = this.resolveCatalog(tool, model);
       const resolved = this.applyOverride(model, catalogPrice);
       const base = resolved?.price.base;
       const tier = resolved?.price.longContext;
-      return {
-        tool: usageToolId(tool, model),
+      grouped.set(key, {
+        tool: vendor,
         model,
         tokens,
         source: resolved?.source ?? 'missing',
@@ -128,8 +139,9 @@ export class PricingService implements PricingLookup {
           },
         } : null,
         hasCatalogPrice: resolved?.source === 'override' && catalogPrice !== null,
-      };
-    });
+      });
+    }
+    const rows = [...grouped.values()];
     rows.sort((a, b) => Number(b.source === 'missing') - Number(a.source === 'missing') || b.tokens - a.tokens);
 
     const { fetchedAt, models } = this.catalog;
@@ -173,8 +185,9 @@ export class PricingService implements PricingLookup {
 
   private resolveCatalog(tool: Tool, model: string): ResolvedPrice | null {
     const models = this.catalog.models;
+    const prefix = PREFIXES[usageToolId(tool, model)];
     const match = (name: string): ResolvedPrice | null => {
-      const matchedKey = models.has(name) ? name : PREFIXES[tool] + name;
+      const matchedKey = !prefix || models.has(name) ? name : prefix + name;
       const price = models.get(matchedKey);
       return price ? { price, source: this.catalogSource, matchedKey } : null;
     };
