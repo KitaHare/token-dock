@@ -205,6 +205,14 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
     void update({ orientation, dockEdge: orientation, dockPosition: null }, focusSel);
   }
 
+  function centerDock() {
+    if (settings.dockEdge === null) {
+      void update({ dockEdge: settings.orientation, dockPosition: null });
+    } else {
+      void update({ dockPosition: null });
+    }
+  }
+
   function onSegKey(e: React.KeyboardEvent, orientation: Settings['orientation']) {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
     e.preventDefault();
@@ -216,6 +224,7 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
   const autohide = layer === 'autohide';
   const position = appbar ? settings.orientation : settings.dockEdge;
   const positionTabStop = position === 'top' ? 'top' : 'right';
+  const canCenter = !appbar && (settings.dockEdge === null || settings.dockPosition !== null);
 
   return (
     <div className="settings" ref={rootRef} role="dialog" aria-labelledby="settingsTitle">
@@ -234,26 +243,37 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
         {tab === 'pricing' ? <PricingPage onLive={setLive} /> : <>
         <section>
           <h2>位置</h2>
-          <div className="seg" role="radiogroup" aria-label="位置">
-            {ORIENTS.map((o) => {
-              const on = position === o.value;
-              return (
-                <button
-                  key={o.value}
-                  role="radio"
-                  data-orient={o.value}
-                  aria-checked={on}
-                  tabIndex={positionTabStop === o.value ? 0 : -1}
-                  className={on ? 'on' : ''}
-                  onClick={() => snapTo(o.value)}
-                  onKeyDown={(e) => onSegKey(e, o.value)}
-                >
-                  {o.label}
-                </button>
-              );
-            })}
+          <div className="pos-row">
+            <div className="seg" role="radiogroup" aria-label="位置">
+              {ORIENTS.map((o) => {
+                const on = position === o.value;
+                return (
+                  <button
+                    key={o.value}
+                    role="radio"
+                    data-orient={o.value}
+                    aria-checked={on}
+                    tabIndex={positionTabStop === o.value ? 0 : -1}
+                    className={on ? 'on' : ''}
+                    onClick={() => snapTo(o.value)}
+                    onKeyDown={(e) => onSegKey(e, o.value)}
+                  >
+                    {o.label}
+                  </button>
+                );
+              })}
+            </div>
+            {!appbar && (
+              <button
+                className="btn btn-sm"
+                disabled={!canCenter}
+                onClick={centerDock}
+              >
+                {settings.dockEdge === null ? '回边居中' : '居中对齐'}
+              </button>
+            )}
           </div>
-          {!appbar && <div className="hint">按住悬浮栏空白区域即可拖动，拖至屏幕边缘自动吸附。</div>}
+          {!appbar && <div className="hint">按住悬浮栏任意区域移动即可自由拖动，拖至屏幕边缘自动吸附。</div>}
         </section>
         <section>
           <h2>显示方式</h2>

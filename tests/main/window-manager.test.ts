@@ -363,6 +363,32 @@ describe('WindowManager 自由拖动与贴边', () => {
     wm.dispose();
   });
 
+  it('菜单提供一键居中对齐与回边居中，已在边缘居中时禁用', async () => {
+    const { wm, dock } = await createAutohideManager();
+    const findCenter = () => wm.menuTemplate().find((item) => item.label === '居中对齐' || item.label === '回边居中');
+
+    // 默认贴右边且居中：禁用
+    expect(findCenter()).toMatchObject({ label: '居中对齐', enabled: false });
+
+    // 贴左边且上下偏移：启用，点击后保留在左边并回到垂直居中
+    wm.updateSettings({ dockEdge: 'left', dockPosition: { x: 8, y: 100 } });
+    const alignLeft = findCenter();
+    expect(alignLeft).toMatchObject({ label: '居中对齐', enabled: true });
+    alignLeft?.click?.({} as never, undefined, {} as never);
+    expect(wm.effectiveSettings()).toMatchObject({ dockEdge: 'left', dockPosition: null });
+    expectWindowBounds(dock, { x: 8, y: 230, width: 88, height: 500 });
+    expect(findCenter()).toMatchObject({ label: '居中对齐', enabled: false });
+
+    // 自由悬浮：文案为「回边居中」且启用，点击后回当前朝向对应边缘并居中
+    wm.updateSettings({ dockEdge: null, dockPosition: { x: 400, y: 200 } });
+    const returnEdge = findCenter();
+    expect(returnEdge).toMatchObject({ label: '回边居中', enabled: true });
+    returnEdge?.click?.({} as never, undefined, {} as never);
+    expect(wm.effectiveSettings()).toMatchObject({ dockEdge: 'right', dockPosition: null });
+    expectWindowBounds(dock, { x: 1504, y: 230, width: 88, height: 500 });
+    wm.dispose();
+  });
+
   it.skipIf(process.platform !== 'win32')('占用屏幕边时忽略整个拖动序列', async () => {
     const { wm } = await createAutohideManager();
     const initial = wm.updateSettings({ layer: 'appbar' });

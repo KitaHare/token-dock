@@ -144,6 +144,19 @@ describe('小条四边吸附与自由定位', () => {
     });
   });
 
+  it('同在吸附阈值内时优先保留当前朝向，避免矮屏拖向左右边时被底边夹住翻成横条', () => {
+    const compact = { x: 0, y: 30, width: 1408, height: 762 };
+    // 竖条距左边 5px、底边贴到工作区下沿（距底 0px）：传入当前竖向朝向时优先吸附左边
+    const tallVertical = { x: 5, y: 158, width: 88, height: 634 };
+    expect(snapDockToEdge(tallVertical, compact, 24, 'right')).toMatchObject({ edge: 'left', orientation: 'right' });
+    // 横条距顶边 5px、右边贴到工作区右沿（距右 0px）：传入当前横向朝向时优先吸附顶边
+    const wideHorizontal = { x: 490, y: 35, width: 918, height: 56 };
+    expect(snapDockToEdge(wideHorizontal, compact, 24, 'top')).toMatchObject({ edge: 'top', orientation: 'top' });
+    // 仅垂直向边缘在阈值内时仍正常换向吸附
+    const bottomOnly = { x: 500, y: 158, width: 88, height: 634 };
+    expect(snapDockToEdge(bottomOnly, compact, 24, 'right')).toMatchObject({ edge: 'bottom', orientation: 'top' });
+  });
+
   it.each([
     {
       name: '右边吸附',

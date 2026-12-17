@@ -71,6 +71,7 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
   const innerRef = useRef<HTMLElement | null>(null);
   const finishDrag = useRef<(() => void) | null>(null);
   const suppressClick = useRef(false);
+  const suppressClickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dragging, setDragging] = useState(false);
   const [entering, setEntering] = useState(false);
   const [refresh, setRefresh] = useState<RefreshState>('idle');
@@ -152,12 +153,21 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
     };
   }, []);
 
-  useEffect(() => () => finishDrag.current?.(), [appbar]);
+  useEffect(() => () => {
+    finishDrag.current?.();
+    if (suppressClickTimer.current) {
+      clearTimeout(suppressClickTimer.current);
+      suppressClickTimer.current = null;
+    }
+  }, [appbar]);
 
   function onPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
-    if (e.button !== 0 || finishDrag.current) return;
+    if (e.button !== 0 || finishDrag.current || appbar) return;
+    if (suppressClickTimer.current) {
+      clearTimeout(suppressClickTimer.current);
+      suppressClickTimer.current = null;
+    }
     suppressClick.current = false;
-    if (appbar || (e.target instanceof Element && e.target.closest('button'))) return;
 
     const dock = e.currentTarget;
     const { pointerId, screenX: startX, screenY: startY } = e;
@@ -178,6 +188,11 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
       if (started) {
         api.dockDrag('end', x, y);
         setDragging(false);
+        // 同步吞掉紧随 pointerup 触发的按钮 click，下一轮事件循环即清零，避免误吞后续真实点击。
+        suppressClickTimer.current = setTimeout(() => {
+          suppressClickTimer.current = null;
+          suppressClick.current = false;
+        }, 0);
       }
     }
 
@@ -186,10 +201,13 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
       x = event.screenX;
       y = event.screenY;
       if (!started) {
-        if (Math.hypot(x - startX, y - startY) < 4) return;
+        if (Math.hypot(x - startX, y - startY) < 5) return;
         started = true;
         suppressClick.current = true;
         setDragging(true);
+        // 真正起拖时再捕获指针并取消按钮焦点：轻点按钮仍走原生点击，按住移动 >= 5px 可从整条任意位置拖动且不误触按钮。
+        try { dock.setPointerCapture(pointerId); } catch { /* ignore */ }
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         api.dockDrag('start', startX, startY);
         api.dockDrag('move', x, y);
         return;
@@ -209,13 +227,12 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
       finish();
     }
 
-    // 小条随指针一起移动，捕获指针后移出原区域也能收到松手事件。
-    dock.setPointerCapture(pointerId);
     finishDrag.current = finish;
     const { signal } = listeners;
     window.addEventListener('pointermove', move, { signal });
     window.addEventListener('pointerup', end, { signal });
     window.addEventListener('pointercancel', end, { signal });
+    window.addEventListener('blur', finish, { signal });
     dock.addEventListener('lostpointercapture', (event) => {
       if (event instanceof PointerEvent && event.pointerId === pointerId && event.target === dock) finish();
     }, { signal });

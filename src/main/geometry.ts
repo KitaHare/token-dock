@@ -91,23 +91,36 @@ function roundDockPosition(dock: Rect, workArea: Rect, edge: DockEdge | null): P
  * 先用拖动中的矩形测距，换向后的尺寸由调用方传回 floatingDockRect。
  * x、y 保留布局精度，写入设置时使用整数 dockPosition。
  */
-export function snapDockToEdge(rect: Rect, workArea: Rect, threshold = SNAP_THRESHOLD): DockSnap {
-  // 距离相同时按左、右、上、下的顺序选边。
+export function snapDockToEdge(
+  rect: Rect,
+  workArea: Rect,
+  threshold = SNAP_THRESHOLD,
+  currentOrientation?: DockOrientation,
+): DockSnap {
+  // 距离相同时按左、右、上、下的顺序选边；同在吸附阈值内时优先保留当前朝向，
+  // 避免在矮屏上拖向左右边时底边先被工作区夹住而意外翻成横条。
   const distances: [DockEdge, number][] = [
     ['left', Math.abs(rect.x - workArea.x)],
     ['right', Math.abs(workArea.x + workArea.width - rect.x - rect.width)],
     ['top', Math.abs(rect.y - workArea.y)],
     ['bottom', Math.abs(workArea.y + workArea.height - rect.y - rect.height)],
   ];
-  let nearest: DockEdge | null = null;
-  let distance = Infinity;
-  for (const [edge, candidate] of distances) {
-    if (candidate < distance) {
-      nearest = edge;
-      distance = candidate;
+  const pickNearest = (candidates: [DockEdge, number][]): DockEdge | null => {
+    let best: DockEdge | null = null;
+    let bestDist = Infinity;
+    for (const [edge, dist] of candidates) {
+      if (dist <= threshold && dist < bestDist) {
+        best = edge;
+        bestDist = dist;
+      }
     }
-  }
-  if (nearest === null || distance > threshold) {
+    return best;
+  };
+  const sameAxis = currentOrientation
+    ? distances.filter(([edge]) => (currentOrientation === 'right') === isVerticalEdge(edge))
+    : [];
+  const nearest = pickNearest(sameAxis) ?? pickNearest(distances);
+  if (nearest === null) {
     const dock = clampDockRect(rect, workArea);
     return { edge: null, x: dock.x, y: dock.y, dockPosition: roundDockPosition(dock, workArea, null) };
   }
@@ -128,12 +141,12 @@ export interface SnapPreview {
  */
 export function snapPreviewRect(
   moving: Rect,
-  _currentOrientation: DockOrientation,
+  currentOrientation: DockOrientation,
   workArea: Rect,
   knownSizes?: Partial<Record<DockOrientation, Size>>,
   threshold = SNAP_THRESHOLD,
 ): SnapPreview | null {
-  const snap = snapDockToEdge(moving, workArea, threshold);
+  const snap = snapDockToEdge(moving, workArea, threshold, currentOrientation);
   if (snap.edge === null) return null;
   const targetOrient = snap.orientation;
   const movingOrient: DockOrientation = moving.height > moving.width ? 'right' : 'top';
