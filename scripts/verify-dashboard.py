@@ -40,11 +40,11 @@ _spec.loader.exec_module(vt)
 num, parse_ts, read_rows, open_log, codex_files, rollout_name = vt.num, vt.parse_ts, vt.read_rows, vt.open_log, vt.codex_files, vt.rollout_name
 
 HOME = os.path.expanduser('~')
-TOOL_ID = {'claude': 'claude', 'codex': 'codex', 'antigravity': 'gemini'}
+TOOL_ID = {'codex': 'codex', 'antigravity': 'gemini'}
 
 
 def tool_id(e):
-    """「按工具」按模型厂商分：Claude Code、Codex、Antigravity 按工具本身；Zed 各家模型都有，按模型名归厂商，认不出的算 other。"""
+    """「按工具」分组时，Codex 和 Antigravity 按工具本身归厂商，Claude Code 和 Zed 按模型名归厂商，认不出的算 other。"""
     if e.tool in TOOL_ID:
         return TOOL_ID[e.tool]
     name = e.model.lower()
@@ -848,6 +848,8 @@ def self_test():
     ])
     expect('Zed：没有对话库', zed_events(os.path.join(tempfile.gettempdir(), 'no-such-zed', 'threads.db'), 10 ** 15), [])
 
+    expect('Claude Code 里的 DeepSeek 用量归 DeepSeek', tool_id(Ev('claude', 'deepseek-v4-flash', 0, 10, 0, 0, 0, 0)), 'deepseek')
+
     raw = {
         'claude-x': {'input_cost_per_token': 4e-6, 'output_cost_per_token': 2e-5, 'cache_read_input_token_cost': 2e-7, 'cache_creation_input_token_cost': 5e-6, 'cache_creation_input_token_cost_above_1hr': 8e-6},
         'gpt-x': {'input_cost_per_token': 2e-6, 'output_cost_per_token': 1e-5, 'cache_read_input_token_cost': 1e-7,
@@ -923,7 +925,7 @@ def self_test():
     if failures:
         print('自测没通过：\n' + '\n'.join(failures))
         sys.exit(1)
-    print('自测通过：protobuf 白名单字段、Antigravity 跳过没带用量的行、配单价的前缀和后缀、手填单价、价格缓存格式、缺单价的补法、长上下文阶梯、趋势日周分桶、系列费用区间 null -> 11 -> 24、本地午夜、没单价的合计')
+    print('自测通过：protobuf 白名单字段、Antigravity 跳过没带用量的行、Claude Code 按模型名归厂商、配单价的前缀和后缀、手填单价、价格缓存格式、缺单价的补法、长上下文阶梯、趋势日周分桶、系列费用区间 null -> 11 -> 24、本地午夜、没单价的合计')
 
 
 if __name__ == '__main__':
