@@ -1,44 +1,44 @@
 # TokenDock
 
-TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 与 macOS），用来看几家 AI 编程助手的用量：
+TokenDock 是一个贴在屏幕边上的磨砂玻璃悬浮栏（支持 Windows 11 与 macOS），用来看几家 AI 编程助手的用量：
 
-- Claude、GPT（Codex）、Gemini（Antigravity）各自的 5 小时额度和周额度；
+- Claude、GPT（Codex）、Gemini（Antigravity）各自的 5 小时额度和周额度（有的套餐只有周额度）；
 - 今天用了多少 token，以及按 API 单价折算的费用；
 - 现在有几个会话在运行。
 
-点开小条是一个用量仪表盘。用量都从你电脑上的日志里读，只存在本机，不会上传。程序自己联网只做三件事：查 DeepSeek 余额、更新公开的价格表，以及在你点「检查更新」时去 GitHub 查新版和下载；另外会让本机的 Codex 查重置卡，在你点「安装」时让本机的 Claude Code 下载额度插件。详见[往哪里联网](#往哪里联网)。
+点开悬浮栏是一个用量仪表盘。用量都从你电脑上的日志里读，只存在本机，不会上传。程序自己联网只做三件事：查 DeepSeek 余额、更新公开的价格表，以及在你点「检查更新」时去 GitHub 查新版和下载；另外会让本机的 Codex 查重置卡，在你点「安装」时让本机的 Claude Code 下载额度插件。详见[往哪里联网](#往哪里联网)。
 
 <table>
   <tr>
-    <td align="center" valign="top" width="30%"><img src="docs/images/dock-hover.png" alt="小条和 Claude 的悬停卡" width="230"><br><b>小条和悬停卡</b>：鼠标移到哪一家，就显示它的额度、重置时间、用量和运行中的会话。</td>
+    <td align="center" valign="top" width="30%"><img src="docs/images/dock-hover.png" alt="悬浮栏和 Claude 的悬停卡" width="230"><br><b>悬浮栏和悬停卡</b>：鼠标移到哪一家，就显示它的额度、重置时间、用量和活跃会话。</td>
     <td align="center" valign="top" width="70%"><img src="docs/images/dashboard-overview.png" alt="仪表盘：概览" width="560"><br><b>仪表盘 · 概览</b>：总用量、折算费用、每天的热力图，以及各模型、各工具的占比。</td>
   </tr>
   <tr>
-    <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-bars.png" alt="仪表盘：趋势（柱状）" width="720"><br><b>仪表盘 · 趋势（柱状）</b>：每天用了多少 token，按模型或按工具分色；点图例加选或取消，双击只看它。</td>
+    <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-bars.png" alt="仪表盘：趋势（柱状）" width="720"><br><b>仪表盘 · 趋势（柱状）</b>：每天用了多少 token，按模型或按工具分色；图例单击切换显示，双击单独查看。</td>
   </tr>
   <tr>
     <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-trends.png" alt="仪表盘：趋势（折线）" width="720"><br><b>仪表盘 · 趋势（折线）</b>：每个模型或工具一条线，看各自用量的走势和对比；按模型超过 6 个时，默认只显示用量前 6 个。</td>
   </tr>
 </table>
 
-> 截图里的数据都是编的：小条和仪表盘概览是设计稿，两张趋势图是程序读编造的数据截的。
+> 截图里的数据都是编的：悬浮栏和仪表盘概览是设计稿，两张趋势图是程序读编造的数据截的。
 
 ## 功能
 
-- **小条**：
-  - 位置：默认竖着贴在屏幕右侧。按住小条上没有按钮的地方，可以拖到任意位置；拖到屏幕四条边附近松手会自动吸附（左右两边是竖条，上下两边是横条），拖动时会先显示吸附后的样子。设置里也可以一键放回右侧或顶部；
-  - 显示方式：悬浮（可以自由拖动），或者占一条屏幕边（仅 Windows，别的窗口最大化时会让开，这时不能拖动）。另有「靠边时自动隐藏」开关：小条吸附在屏幕边上时，平时只露一条细线，鼠标移到细线上才出现；
-  - macOS 全屏时，贴边的小条会自动避开程序坞、菜单栏和刘海。
+- **悬浮栏**：
+  - 位置：默认竖着贴在屏幕右侧。按住悬浮栏上没有按钮的地方，可以拖到任意位置；拖到屏幕四条边附近松手会自动吸附（左右两边是竖条，上下两边是横条），拖动时会先显示吸附后的样子。设置里也可以一键放回右侧或顶部；
+  - 显示方式：悬浮窗口（可以自由拖动），或者停靠屏幕边缘（仅 Windows，别的窗口最大化时会让开，这时不能拖动）。另有「靠边时自动隐藏」开关：悬浮栏吸附在屏幕边上时，平时只露一条细线，鼠标移到细线上才出现；
+  - macOS 全屏时，贴边的悬浮栏会自动避开程序坞、菜单栏和刘海。
 - **额度圈**：
   - 每家一个 Logo，外圈是周额度，内圈是 5 小时额度，下面写剩余的百分比；Codex 使用没有 5 小时限制的套餐（如 Pro、Pro Lite）时，会自动隐藏内圈、只画外圈并只显示周额度；
   - DeepSeek 只显示 API 余额；
   - Claude 的额度要先装上 TokenDock 自带的 [Claude 额度插件](#claude-额度插件)。没装的话读不到 Claude 的额度，但它的 token、费用和会话照常统计。
-- **今日数字**：今日 token 和费用、运行中的会话数、最近一分钟平均每秒多少 token。会话数和每秒 token 数是一个按钮，鼠标移上去或点一下，会弹出「运行中的会话」汇总卡：各家正在跑的会话和各自每秒多少 token，按速度排，最多 8 个。
+- **今日数字**：今日 token 和费用、活跃会话数、最近一分钟平均每秒多少 token。会话数和每秒 token 数是一个按钮，鼠标移上去或点一下，会弹出「活跃会话」汇总卡：各家正在跑的会话和各自每秒多少 token，按速度排，最多 8 个。
 - **悬停卡**：鼠标移到 Logo 上会弹出，内容有：
   - 额度和重置时间；
   - 今日、本月的 token 和费用；
   - Codex 的重置卡张数；
-  - 运行中的会话：标题、模型、子代理数、上下文占用。
+  - 活跃会话：标题、模型、子代理数、上下文占用。
 - **仪表盘**：
   - 总览：总 token、总费用、活跃天数、每天用量热力图、按模型和按工具的占比（按工具分 Claude、GPT、Gemini、DeepSeek、其他）；
   - 除了 Claude Code、Codex、Antigravity，也统计 [Zed](https://zed.dev) 编辑器自带 Agent 的用量；
@@ -46,7 +46,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 - **费用**：
   - 按 LiteLLM 的公开价格表折算成美元，价格表每天更新一次；
   - 这是按 API 价格算的，不是订阅的实际花费。
-- **设置**：位置、显示方式和「靠边时自动隐藏」、玻璃透明度、显示哪几家、模型单价、开机自动启动、检查更新（Windows 与 Apple 芯片 macOS）。
+- **设置**：位置、显示方式和「靠边时自动隐藏」、玻璃透明度、显示工具与排序、模型单价、开机自动启动、检查更新（Windows 与 Apple 芯片 macOS）。
 
 ## 安装
 
@@ -69,7 +69,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
    https://github.com/weit0529/token-dock/releases/latest/download/TokenDock-win-x64.zip
    https://github.com/weit0529/token-dock/releases/latest/download/TokenDock-win-x64.zip.sha256
 2. 算出安装包的 SHA256，和校验文件开头的哈希值比较（不分大小写）。不一致就删掉下载的文件，停下来告诉我。
-3. 看 TokenDock.exe 有没有在运行。在运行的话，请我自己退出它（在小条或托盘图标上点右键 →「退出 TokenDock」），等我说退出了再继续；不要强行结束进程。
+3. 看 TokenDock.exe 有没有在运行。在运行的话，请我自己退出它（在悬浮栏或托盘图标上点右键 →「退出 TokenDock」），等我说退出了再继续；不要强行结束进程。
 4. 把安装包解压到安装位置，解压后 TokenDock.exe 要直接在安装位置里：
    - 安装位置不存在就新建；
    - 里面已经有 TokenDock.exe（旧版本），直接覆盖；
@@ -143,7 +143,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 1. 打开 [Releases 页面](https://github.com/weit0529/token-dock/releases/latest)，下载 `TokenDock-win-x64.zip`。想核对文件有没有下坏，再下载 `TokenDock-win-x64.zip.sha256`。
 2. （可选）核对：在下载文件夹里打开 PowerShell，运行 `Get-FileHash .\TokenDock-win-x64.zip -Algorithm SHA256`，看结果和 `.sha256` 文件开头的哈希值是不是一样（不分大小写）。
 3. 如果是升级旧版，先退出正在运行的 TokenDock。然后在 zip 上点右键 →「全部解压缩」，解压到一个固定的文件夹，比如 `D:\Apps\TokenDock`。不要在压缩包里直接双击运行。
-4. 双击解压出来的 `TokenDock.exe`。Windows 提示「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。之后小条会出现在屏幕右侧。
+4. 双击解压出来的 `TokenDock.exe`。Windows 提示「Windows 已保护你的电脑」时，点「更多信息」→「仍要运行」。之后悬浮栏会出现在屏幕右侧。
 5. 用 Claude Code 的话，再装上 [Claude 额度插件](#claude-额度插件)：单击托盘图标打开设置（macOS 从菜单栏图标的菜单里选「设置…」），在「Claude 额度插件」那一行点「安装」。
 
 **macOS（Apple 芯片）**：安装包没有 Apple 签名和公证，第一次打开会被系统拦住，要在终端放行一次。下面的步骤由 KitaHare 提供，还没有从下载后完整实测过。
@@ -167,7 +167,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
    ```
 
 2. 构建好的程序在 `release\TokenDock-win32-x64\`（Windows）或 `release/TokenDock-darwin-<arch>/TokenDock.app`（macOS）里。整个文件夹或 `.app` 可以留在原地，也可以挪到别处（macOS 可拖进 `/Applications`）。
-3. Windows 双击里面的 `TokenDock.exe`，macOS 打开 `TokenDock.app`，小条会出现在屏幕右侧。
+3. Windows 双击里面的 `TokenDock.exe`，macOS 打开 `TokenDock.app`，悬浮栏会出现在屏幕右侧。
 4. 用 Claude Code 的话，再装上 [Claude 额度插件](#claude-额度插件)：在设置里点「安装」，或者直接运行 `claude plugin install tokendock-quota --marketplace weit0529/token-dock`。
 5. 以后重新打包之前，先退出从这个文件夹启动的 TokenDock，不然文件被占用，打包会失败。
 
@@ -175,7 +175,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 
 - **校验不一致**：不要解压，也不要运行。重新下载一次再核对；还是不一致，请到仓库的 [Issues](https://github.com/weit0529/token-dock/issues) 反馈。
 - **Windows 提示「Windows 已保护你的电脑」**：`TokenDock.exe` 没有数字签名，第一次运行时 Windows 会拦一下。确认安装包是从本仓库的 Releases 下载、校验也一致以后，点「更多信息」→「仍要运行」。
-- **提示文件被占用、无法覆盖**：旧版 TokenDock 还在运行。在小条上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」，然后再试一次。
+- **提示文件被占用、无法覆盖**：旧版 TokenDock 还在运行。在悬浮栏上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」，然后再试一次。
 - **Claude 的额度一直不显示**：
   1. 先到设置里看「Claude 额度插件」装上没有；
   2. 装上了的话，在新开的 Claude Code 会话里回复一次；
@@ -184,12 +184,12 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃小条（支持 Windows 11 �
 
 ## 用起来
 
-- **打开仪表盘**：点小条上的图表按钮，或者在小条、托盘图标上点右键 →「打开仪表盘」。
-- **挪小条**：按住小条上没有按钮的地方拖动；拖到屏幕边附近会显示吸附后的样子，松手就贴上去，放在屏幕中间就停在那里。选了「占一条屏幕边」时不能拖。
-- **设置**：Windows 单击托盘图标，macOS 从菜单栏图标的菜单里选「设置…」，或者在小条上点右键 →「设置…」。可以改位置、显示方式和「靠边时自动隐藏」、透明度、显示哪几家、模型单价，也可以打开「开机自动启动」。
+- **打开仪表盘**：点悬浮栏上的图表按钮，或者在悬浮栏、托盘图标上点右键 →「打开仪表盘」。
+- **挪悬浮栏**：按住悬浮栏上没有按钮的地方拖动；拖到屏幕边附近会显示吸附后的样子，松手就贴上去，放在屏幕中间就停在那里。选了「停靠屏幕边缘」时不能拖。
+- **设置**：Windows 单击托盘图标，macOS 从菜单栏图标的菜单里选「设置…」，或者在悬浮栏上点右键 →「设置…」。可以改位置、显示方式和「靠边时自动隐藏」、透明度、显示工具与排序、模型单价，也可以打开「开机自动启动」。
 - **Claude 额度插件**（用 Claude Code 的话要装）：在设置里「Claude 额度插件」那一行点「安装」，再在新开的 Claude Code 会话里回复一次，就会显示 Claude 的 5 小时和周额度。它做什么、其他装法、版本要求和卸载，见下面的 [Claude 额度插件](#claude-额度插件)。
-- **DeepSeek 余额**（可选）：Windows 在开始菜单搜索「编辑账户的环境变量」，新建用户变量 `DEEPSEEK_API_KEY`；macOS 将 Key 写入 `~/.token-dock/deepseek.key` 并运行 `chmod 600 ~/.token-dock/deepseek.key`（或设置环境变量 `DEEPSEEK_API_KEY`），保存后点小条上的刷新按钮就能生效，不用重启 TokenDock。不用 DeepSeek 的话，可以在设置里不显示它。
-- **退出**：在小条上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」。
+- **DeepSeek 余额**（可选）：Windows 在开始菜单搜索「编辑账户的环境变量」，新建用户变量 `DEEPSEEK_API_KEY`；macOS 将 Key 写入 `~/.token-dock/deepseek.key` 并运行 `chmod 600 ~/.token-dock/deepseek.key`（或设置环境变量 `DEEPSEEK_API_KEY`），保存后点悬浮栏上的刷新按钮就能生效，不用重启 TokenDock。不用 DeepSeek 的话，可以在设置里不显示它。
+- **退出**：在悬浮栏上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」。
 
 ### Claude 额度插件
 
@@ -230,7 +230,7 @@ Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带�
 
 **Windows（v0.4.0 起）**：
 
-1. 打开设置（单击托盘图标，或在小条上右键 →「设置…」），在「常规」页最下面能看到当前版本号。
+1. 打开设置（单击托盘图标，或在悬浮栏上右键 →「设置…」），在「常规」页最下面能看到当前版本号。
 2. 点「检查更新」。**只有点了才联网**，启动时和后台都不会自动查。
 3. GitHub 上有比本机新的正式版时，TokenDock 会自动下载、核对 `.sha256` 校验值、解压，然后退出、换上新版本并重新打开。下载和解压时随时可以点「取消」；关掉设置窗口也会继续。
 4. 程序路径不变，开过的「开机自动启动」照旧有效；`%USERPROFILE%\.token-dock` 里的用量记录和设置不动。
@@ -243,7 +243,7 @@ Claude Code 不会把 5 小时和周额度写进本机文件。TokenDock 自带�
 
 **macOS（Apple 芯片，v0.4.1 起）**：
 
-1. 从菜单栏图标的菜单里选「设置…」（或在小条上右键 →「设置…」），在「常规」页最下面点「检查更新」。同样**只有点了才联网**。
+1. 从菜单栏图标的菜单里选「设置…」（或在悬浮栏上右键 →「设置…」），在「常规」页最下面点「检查更新」。同样**只有点了才联网**。
 2. 有新正式版时，TokenDock 会自动下载 `TokenDock-mac-arm64.zip`、核对 `.sha256` 校验值、用系统 `ditto` 解压并检查 `.app` 的目录结构、符号链接、`Info.plist` 里的标识和版本号（安装包没有签名，不做签名校验），然后退出、替换 `TokenDock.app` 并自动重启。`~/.token-dock` 里的用量记录和设置不动。
 3. 需满足：`TokenDock.app` 放在当前用户有写权限的目录（例如 `/Applications`），且不在系统随机化路径（App Translocation）或只读磁盘映像内，所在磁盘至少留出安装包 4 倍（不少于 650 MB）空间；不要在 `TokenDock.app` 顶层混放其他文件。
 4. v0.4.0 及更早的 Mac 版没有这个功能：先用上面的方法一或方法二装一次 v0.4.1 或更新的版本，以后才能一键更新。
