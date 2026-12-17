@@ -42,7 +42,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃悬浮栏（支持 Windows 1
   - Codex 的重置卡张数；
   - 活跃会话：标题、模型、子代理数、上下文占用。
 - **仪表盘**：
-  - 总览：总 token、总费用、活跃天数、每天用量热力图、按模型和按工具的占比（按工具分 Claude、GPT、Gemini、DeepSeek、其他）；
+  - 总览：总 token、总费用、活跃天数、每天用量热力图、按模型和按工具的占比（按工具分 Claude、GPT、Gemini、DeepSeek、其他；Zed 的用量，以及 Claude Code 接别家模型时的用量，按模型名归到对应厂商，认不出的算「其他」）；
   - 除了 Claude Code、Codex、Antigravity，也统计 [Zed](https://zed.dev) 编辑器自带 Agent 的用量；
   - 趋势：柱状图或折线图，时间范围从 7 天到全部。
 - **费用**：
