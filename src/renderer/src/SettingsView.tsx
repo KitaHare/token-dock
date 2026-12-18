@@ -227,7 +227,7 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
   const canCenter = !appbar && (settings.dockEdge === null || settings.dockPosition !== null);
 
   return (
-    <div className="settings" ref={rootRef} role="dialog" aria-labelledby="settingsTitle">
+    <div className="settings glass" ref={rootRef} role="dialog" aria-labelledby="settingsTitle">
       <header>
         <h1 id="settingsTitle">TokenDock 设置</h1>
         <button className="icon-btn" aria-label="关闭设置" onClick={() => api.closeSettings()}><X className="icon" aria-hidden="true" /></button>
