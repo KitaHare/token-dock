@@ -201,9 +201,10 @@ button { font: inherit; color: inherit; }
 .edge-top .edge-line { left: 0; right: 0; top: 0; height: 6px; border-radius: 0 0 3px 3px; border-top: 0; }
 .edge-bottom .edge-line { left: 0; right: 0; bottom: 0; height: 6px; border-radius: 3px 3px 0 0; border-bottom: 0; }
 
-/* ---------- 设置窗口（不透明） ---------- */
-body.view-settings { background: var(--surface); }
-.settings { width: 100%; max-height: 100vh; display: flex; flex-direction: column; background: var(--surface); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 8px; }
+/* ---------- 设置窗口（与仪表盘同款：磨砂玻璃 + 固定叠色 0.54，退路时不透明） ---------- */
+.settings { width: 100%; max-height: 100vh; display: flex; flex-direction: column; }
+.settings.glass { position: static; inset: auto; --tint: 0.54; }
+.glass-fallback .settings.glass { --tint: 1; }
 .settings header, .settings footer { flex: none; }
 .settings header { display: flex; align-items: center; justify-content: space-between; padding: 10px 8px 6px 20px; -webkit-app-region: drag; }
 .settings header button { -webkit-app-region: no-drag; }

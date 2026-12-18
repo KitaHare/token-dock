@@ -85,6 +85,7 @@ export class WindowManager {
   private cardSnapshotDirty = false;
   private edge: BrowserWindow | null = null;
   private settingsWin: BrowserWindow | null = null;
+  private settingsReady = false;
   private settingsShown = false;
   private dashWin: BrowserWindow | null = null;
   private dashReady = false;
@@ -1279,6 +1280,7 @@ export class WindowManager {
     ];
     if (this.card && !this.card.isDestroyed()) wins.push([this.card, this.ready.card, true]);
     if (this.dashWin && !this.dashWin.isDestroyed()) wins.push([this.dashWin, this.dashReady, true]);
+    if (this.settingsWin && !this.settingsWin.isDestroyed()) wins.push([this.settingsWin, this.settingsReady, true]);
     if (IS_WIN) {
       for (const [win, ready, round] of wins) {
         if (!win || win.isDestroyed() || !ready) continue;
@@ -1343,26 +1345,33 @@ export class WindowManager {
       height: 560,
       show: false,
       frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
       resizable: false,
       maximizable: false,
       fullscreenable: false,
-      backgroundColor: '#1d2129',
-      ...(IS_MAC ? { roundedCorners: true, hasShadow: true } : { icon: trayIcon() }),
+      hasShadow: IS_MAC,
+      ...(IS_MAC ? { vibrancy: 'under-window' as const, visualEffectState: 'active' as const, roundedCorners: true } : { icon: trayIcon() }),
       title: 'TokenDock 设置',
       webPreferences: this.webPreferences(),
     });
     this.settingsWin = w;
+    this.settingsReady = false;
     this.settingsShown = false;
     this.guard(w.webContents);
     // 从仪表盘的「去设置里填单价」打开时，地址里带上 tab，界面一挂上就是模型价格页
     this.deps.load(w, 'settings', tab ? { tab } : undefined);
     w.once('ready-to-show', () => {
-      if (IS_WIN) setCorners(hwndOf(w), true);
+      this.settingsReady = true;
+      this.refreshGlass('打开设置');
     });
+    w.on('restore', () => this.scheduleGlass('设置还原'));
+    w.on('show', () => this.scheduleGlass('设置出现'));
     // 界面报告高度后再显示；万一没报告，半秒后照样显示
     setTimeout(() => this.showSettings(), 500);
     w.on('closed', () => {
       this.settingsWin = null;
+      this.settingsReady = false;
       this.deps.store.flush();
       if (this.previewTransparency !== null) {
         this.previewTransparency = null;
