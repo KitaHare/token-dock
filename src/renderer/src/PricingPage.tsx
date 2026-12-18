@@ -91,7 +91,7 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
       cacheRead: p?.cacheRead != null ? String(p.cacheRead) : '', cacheWrite: p?.cacheWrite != null ? String(p.cacheWrite) : '',
     });
     setBad(null);
-    setEditing(r.model);
+    setEditing(`${r.tool}:${r.model}`); // 同一模型可能在两个厂商下各一行（如 Codex 和 Claude Code 都用 claude-…），按行区分
     focusAfter.current = '.edit input';
   }
   function endEdit(model: string, live?: string) {
@@ -147,7 +147,7 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
         <ul className="mlist">
           {state.rows.length === 0 && <li className="mempty">暂无用量记录。使用 Claude Code、Codex 或 Antigravity 后将在此显示。</li>}
           {state.rows.map((r) => {
-            const isEditing = editing === r.model;
+            const isEditing = editing === `${r.tool}:${r.model}`;
             const longTip = r.longContext && r.source !== 'override'
               ? `超过 ${(r.longContext.threshold / 10000).toFixed(1).replace(/\.0$/, '')} 万 token 时：输入 ${money(r.longContext.per1M.input)} · 输出 ${money(r.longContext.per1M.output)}${r.longContext.per1M.cacheRead !== null ? ` · 缓存读 ${money(r.longContext.per1M.cacheRead)}` : ''}`
               : null;

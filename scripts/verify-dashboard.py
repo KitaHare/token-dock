@@ -13,7 +13,7 @@
   用量没有编号（ACP）时按步骤序号配：1.20 里 last_step_index 为 L 的那条的 1.19 → 序号 L + 1 的用量行，配不上记 gemini-model-0。只解这几个字段号。
 - Zed 自带 Agent：Zed 数据目录下 threads/threads.db 只读打开，每个对话一笔（见 zed_events），读 zstd 压缩的行要 Python 3.14+。
 - 总 token = 未缓存输入 + 缓存写 + 缓存读 + 输出（推理已含在输出里，不另加）。
-- 单价：手填（没有长上下文阶梯）→ 原名 → 按工具加 anthropic/、openai/、gemini/ → 依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试；配不上就没单价。
+- 单价：手填（没有长上下文阶梯）→ 原名 → 按厂商加 anthropic/、openai/、gemini/、deepseek/（其他不加）→ 依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试；配不上就没单价。
   缺的单价：缓存读 → 输入；缓存写 → 输入；1 小时缓存写 → 缓存写。输入侧超过 *_above_<N>k_tokens 门槛的那次请求整次用阶梯价。
 - 柱状和折线共用分桶：7 / 30 / 90 天按本机时区的日历日，1 年和全部按周，周一开头。
 - 导出时日志还在写：每项都在「概览生成前 3 分钟」和「导出时刻」两个截止点各算一次，TokenDock 的数要落在两者之间；已经过完的日子两者相等，必须一模一样。
@@ -40,11 +40,12 @@ _spec.loader.exec_module(vt)
 num, parse_ts, read_rows, open_log, codex_files, rollout_name = vt.num, vt.parse_ts, vt.read_rows, vt.open_log, vt.codex_files, vt.rollout_name
 
 HOME = os.path.expanduser('~')
-TOOL_ID = {'claude': 'claude', 'codex': 'codex', 'antigravity': 'gemini'}
+TOOL_ID = {'codex': 'codex', 'antigravity': 'gemini'}
+PREFIX = {'claude': 'anthropic/', 'codex': 'openai/', 'gemini': 'gemini/', 'deepseek': 'deepseek/', 'other': ''}
 
 
 def tool_id(e):
-    """「按工具」按模型厂商分：Claude Code、Codex、Antigravity 按工具本身；Zed 各家模型都有，按模型名归厂商，认不出的算 other。"""
+    """分组和查价共用的厂商：Codex 和 Antigravity 按工具本身，Claude Code 和 Zed 按模型名，认不出的算 other。"""
     if e.tool in TOOL_ID:
         return TOOL_ID[e.tool]
     name = e.model.lower()
@@ -57,7 +58,8 @@ def tool_id(e):
     if re.search(r'(?:^|[/_.-])(?:gpt|o\d|codex|openai)', name):
         return 'codex'
     return 'other'
-PREFIX = {'claude': 'anthropic/', 'codex': 'openai/', 'antigravity': 'gemini/', 'zed': ''}
+
+
 SUFFIXES = [r'-tiered-(?:low|medium|high)$', r'-(?:n|low|medium|high|minimal|thinking|preview|latest)$', r'-(?:\d{8}|\d{4}-\d{2}-\d{2})$']
 MODEL_NAME = re.compile(r'[A-Za-z0-9._:/-]{1,80}')
 LAG_MS = 180_000
@@ -411,11 +413,16 @@ class Prices:
             out[k]['long'] = long
         return out
 
-    def key(self, tool, model):
-        """价格表里配到的条目名（不看手填）：原名 → 加官方前缀 → 依次去掉列出的后缀再试。"""
-        if (tool, model) not in self._key:
+    def key(self, vendor, model):
+        """价格表里配到的条目名（不看手填）：原名 → 加厂商前缀 → 依次去掉列出的后缀再试。"""
+        if (vendor, model) not in self._key:
+            prefix = PREFIX[vendor]
+
             def match(n):
-                return n if n in self.cat else (PREFIX[tool] + n if PREFIX[tool] + n in self.cat else None)
+                if n in self.cat:
+                    return n
+                return prefix + n if prefix and prefix + n in self.cat else None
+
             name, found = model, match(model)
             for suffix in SUFFIXES:
                 if found:
@@ -423,23 +430,23 @@ class Prices:
                 short = re.sub(suffix, '', name)
                 if short != name:
                     name, found = short, match(short)
-            self._key[(tool, model)] = found
-        return self._key[(tool, model)]
+            self._key[(vendor, model)] = found
+        return self._key[(vendor, model)]
 
-    def entry(self, tool, model):
+    def entry(self, vendor, model):
         """手填优先（没有长上下文阶梯），再看价格表。"""
         if model in self.over:
             return dict(self.over[model], long=None)
-        k = self.key(tool, model)
+        k = self.key(vendor, model)
         return None if k is None else self.cat[k]
 
-    def tier(self, tool, model):
-        e = self.entry(tool, model)
+    def tier(self, vendor, model):
+        e = self.entry(vendor, model)
         return None if e is None or not e['long'] else e['long']['threshold']
 
-    def rates(self, tool, model, long):
+    def rates(self, vendor, model, long):
         """(输入, 输出, 缓存读, 缓存写, 1 小时缓存写)，每 token 美元；没单价返回 None。"""
-        e = self.entry(tool, model)
+        e = self.entry(vendor, model)
         if e is None:
             return None
         if long and e['long']:
@@ -453,11 +460,11 @@ class Prices:
         return inp, out, rd, w, w1
 
     def is_long(self, ev):
-        t = self.tier(ev.tool, ev.model)
+        t = self.tier(tool_id(ev), ev.model)
         return t is not None and ev.input_side > t
 
     def cost(self, ev):
-        r = self.rates(ev.tool, ev.model, self.is_long(ev))
+        r = self.rates(tool_id(ev), ev.model, self.is_long(ev))
         if r is None:
             return None
         inp, out, rd, w, w1 = r
@@ -613,6 +620,65 @@ def compare_tots(label, app_items, lo, hi):
     check(label, not bad, bad[:5] or {'条数': len(app_items)})
 
 
+def price_row_errors(pricing, prices, events, lo_cut):
+    """按厂商和模型名合计两个截止点的用量，每组只应有一行。"""
+    totals = {}
+    for ev in events:
+        # 日志没写模型名的占位记录不在价格页列出。
+        if ev.model == 'unknown' or re.fullmatch(r'gemini-model-\d+', ev.model):
+            continue
+        bounds = totals.setdefault((tool_id(ev), ev.model), [0, 0])
+        if ev.ts < lo_cut:
+            bounds[0] += ev.tokens
+        bounds[1] += ev.tokens
+
+    bad = []
+    for row in pricing['rows']:
+        vendor, model = row['tool'], row['model']
+        bounds = totals.pop((vendor, model), None)
+        if bounds is None or not within(row['tokens'], *bounds):
+            bad.append({'tool': vendor, 'model': model, 'TokenDock': row['tokens'], '核对': bounds or '重复或没有用量'})
+
+        e = prices.entry(vendor, model)
+        want_source = 'override' if model in prices.over else ('missing' if e is None else pricing['source'])
+        want_key = None if model in prices.over else prices.key(vendor, model)
+        ok = row['source'] == want_source and row['matchedKey'] == want_key
+        if ok and e:
+            p = row['per1M']
+            ok = p is not None and all(abs(p[f] - e[f] * 1e6) < 1e-9 for f in ('input', 'output'))
+            ok = ok and (row['longContext'] or {}).get('threshold') == prices.tier(vendor, model)
+        if not ok:
+            bad.append({'tool': vendor, 'model': model, 'TokenDock': [row['source'], row['matchedKey']], '核对': [want_source, want_key]})
+    for (vendor, model), bounds in totals.items():
+        if bounds[0] > 0:
+            bad.append({'tool': vendor, 'model': model, 'TokenDock': '缺行', '核对': bounds})
+    return bad
+
+
+def hand_cost(prices, events, model):
+    """概览按模型名合计，手算时先按厂商和长上下文档位分别汇总用量，再乘各自的单价。"""
+    sums = {}
+    for e in events:
+        if e.model != model:
+            continue
+        s = sums.setdefault((tool_id(e), prices.is_long(e)), [0, 0, 0, 0, 0])
+        for i, v in enumerate((e.unc, e.w5, e.w1, e.rd, e.out)):
+            s[i] += v
+
+    usd = 0.0
+    parts = []
+    for (vendor, long), s in sorted(sums.items()):
+        r = prices.rates(vendor, model, long)
+        if r is None:
+            continue
+        inp, out, rd, w, w1 = r
+        usd += s[0] * inp + s[1] * w + s[2] * w1 + s[3] * rd + s[4] * out
+        parts.append({'厂商': vendor, '配到': prices.key(vendor, model), '过门槛': long,
+                      '未缓存输入': s[0], '缓存写5分钟': s[1], '缓存写1小时': s[2], '缓存读': s[3], '输出': s[4],
+                      '单价/百万（输入、输出、缓存读、缓存写、1小时写）': [round(x * 1e6, 4) for x in r]})
+    return (usd if parts else None), parts
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--data', default=os.path.join(HERE, '..', '..', 'evidence', 'build-2', 'dashboard-data.json'))
@@ -653,22 +719,9 @@ def main():
     lo_ev, lo_cs = [e for e, _ in lo_sel], [c for _, c in lo_sel]
     print(f'读到 {len(events)} 次用量（Claude {sum(e.tool == "claude" for e in events)}、GPT {sum(e.tool == "codex" for e in events)}、Gemini {sum(e.tool == "antigravity" for e in events)}、Zed {sum(e.tool == "zed" for e in events)}）')
 
-    # 1) 价格页：每个用过的模型的来源、配到的条目、单价、长上下文门槛
-    bad = []
-    for row in data['pricing']['rows']:
-        tool = 'antigravity' if row['tool'] == 'gemini' else row['tool']
-        model = row['model']
-        e = prices.entry(tool, model)
-        want_source = 'override' if model in overrides else ('missing' if e is None else source)
-        want_key = None if model in overrides else prices.key(tool, model)
-        ok = row['source'] == want_source and row['matchedKey'] == want_key
-        if ok and e:
-            p = row['per1M']
-            ok = all(abs(p[f] - e[f] * 1e6) < 1e-9 for f in ('input', 'output'))
-            ok = ok and (row['longContext'] or {}).get('threshold') == prices.tier(tool, model)
-        if not ok:
-            bad.append({'model': model, 'TokenDock': [row['source'], row['matchedKey']], '核对': [want_source, want_key]})
-    check('价格页：每个用过的模型的来源（手填 / 价格表 / 没单价）、配到的条目、单价、长上下文门槛都对', not bad, bad or {'模型数': len(data['pricing']['rows']), '手填': sorted(overrides)})
+    # 1) 价格页
+    bad = price_row_errors(data['pricing'], prices, events, lo_cut)
+    check('价格页：按厂商和模型合计的用量、来源（手填 / 价格表 / 没单价）、配到的条目、单价、长上下文门槛都对', not bad, bad or {'模型数': len(data['pricing']['rows']), '手填': sorted(overrides)})
 
     # 1b) 价格缓存里用到的条目和 LiteLLM 原始表逐项一致（核对缓存的裁剪）
     if args.prices and source == 'litellm':
@@ -738,26 +791,15 @@ def main():
                 bad.append({'start': r['start'], '字段': wrong, 'TokenDock': {f: r.get(f) for f in wrong}, '核对': {f: h[f] for f in wrong}})
         check(f'趋势 {key} · 每桶的用量和费用总计与分组', not bad, bad[:4] or {'桶数': len(rows)})
 
-    # 4) 手算三个模型：先按「过没过门槛」分组求和，再乘单价（和上面逐次相乘是两条路）
+    # 4) 手算三个模型，和上面逐次相乘的结果核对
     hand = []
-    for tool, model in (('claude', 'claude-opus-5-5'), ('codex', 'gpt-6.2-sol'), ('antigravity', 'gemini-3.8-flash-n')):
+    for model in ('claude-opus-5-5', 'gpt-6.2-sol', 'gemini-3.8-flash-n'):
         app_item = next((i for i in ov_app['byModel'] if i['id'] == model), None)
-        sums = {}
-        for e in events:
-            if e.tool == tool and e.model == model:
-                s = sums.setdefault(prices.is_long(e), [0, 0, 0, 0, 0])
-                for i, v in enumerate((e.unc, e.w5, e.w1, e.rd, e.out)):
-                    s[i] += v
-        usd = 0.0
-        parts = []
-        for long, s in sorted(sums.items()):
-            r = prices.rates(tool, model, long)
-            inp, out, rd, w, w1 = r
-            usd += s[0] * inp + s[1] * w + s[2] * w1 + s[3] * rd + s[4] * out
-            parts.append({'过门槛': long, '未缓存输入': s[0], '缓存写5分钟': s[1], '缓存写1小时': s[2], '缓存读': s[3], '输出': s[4],
-                          '单价/百万（输入、输出、缓存读、缓存写、1小时写）': [round(x * 1e6, 4) for x in r]})
-        lo_usd = sum(c for e, c in zip(lo_ev, lo_cs) if e.tool == tool and e.model == model and c is not None)
-        hand.append({'模型': model, '配到': prices.key(tool, model), '分组': parts, '手算费用': round(usd, 6), 'TokenDock': app_item and app_item['costUsd']})
+        usd, parts = hand_cost(prices, events, model)
+        keys = sorted({part['配到'] for part in parts if part['配到']})
+        lo_usd = sum(c for e, c in zip(lo_ev, lo_cs) if e.model == model and c is not None)
+        hand.append({'模型': model, '配到': ', '.join(keys) or None, '分组': parts,
+                     '手算费用': round(usd, 6) if usd is not None else None, 'TokenDock': app_item and app_item['costUsd']})
         check(f'手算 {model} 的费用', app_item is not None and within(app_item['costUsd'], lo_usd, usd), hand[-1])
 
     passed = sum(r['pass'] for r in results)
@@ -848,14 +890,43 @@ def self_test():
     ])
     expect('Zed：没有对话库', zed_events(os.path.join(tempfile.gettempdir(), 'no-such-zed', 'threads.db'), 10 ** 15), [])
 
+    expect('Claude Code 里的 DeepSeek 用量归 DeepSeek', tool_id(Ev('claude', 'deepseek-v4-flash', 0, 10, 0, 0, 0, 0)), 'deepseek')
+
     raw = {
         'claude-x': {'input_cost_per_token': 4e-6, 'output_cost_per_token': 2e-5, 'cache_read_input_token_cost': 2e-7, 'cache_creation_input_token_cost': 5e-6, 'cache_creation_input_token_cost_above_1hr': 8e-6},
         'gpt-x': {'input_cost_per_token': 2e-6, 'output_cost_per_token': 1e-5, 'cache_read_input_token_cost': 1e-7,
                   'input_cost_per_token_above_272k_tokens': 4e-6, 'output_cost_per_token_above_272k_tokens': 1.5e-5},
         'gemini/gemini-y': {'input_cost_per_token': 1e-6, 'output_cost_per_token': 4e-6},
+        'openai/gemini-y': {'input_cost_per_token': 3e-6, 'output_cost_per_token': 5e-6},
+        'deepseek/deepseek-r1': {'input_cost_per_token': 2e-6, 'output_cost_per_token': 4e-6,
+                                 'input_cost_per_token_above_1k_tokens': 3e-6, 'output_cost_per_token_above_1k_tokens': 6e-6},
+        'anthropic/glm-5': {'input_cost_per_token': 1e-6, 'output_cost_per_token': 2e-6},
         'sample_spec': {'input_cost_per_token': 1, 'output_cost_per_token': 1},
     }
     p = Prices(Prices.from_raw(raw))
+    expect('Claude Code 和 Zed 的 DeepSeek 都按厂商查阶梯价',
+           [p.cost(Ev(tool, 'deepseek-r1', 0, 2000, 0, 0, 0, 0)) for tool in ('claude', 'zed')], [2000 * 3e-6] * 2)
+    mixed = [Ev(tool, 'gemini-y', 0, tokens, 0, 0, 0, 0) for tool, tokens in (('claude', 10), ('antigravity', 20), ('codex', 40))]
+    expect('手算同名模型按厂商分别计价再相加', hand_cost(p, mixed, 'gemini-y')[0], 30 * 1e-6 + 40 * 3e-6)
+
+    # 和 main() 的价格页核对共用同一入口。两条 DeepSeek 用量只对应一行，其他厂商不补 anthropic/。
+    model = 'deepseek-v4.1-flash'
+    used = [Ev('claude', model, 0, 20, 0, 0, 0, 0), Ev('zed', model, 0, 30, 0, 0, 0, 0),
+            Ev('claude', 'glm-5', 0, 10, 0, 0, 0, 0), Ev('claude', 'gemini-y', 0, 100, 0, 0, 0, 0)]
+    missing = {'source': 'missing', 'matchedKey': None, 'per1M': None, 'longContext': None}
+    merged = dict(missing, tool='deepseek', model=model, tokens=50)
+    other = dict(missing, tool='other', model='glm-5', tokens=10)
+    gemini = {'tool': 'gemini', 'model': 'gemini-y', 'tokens': 100, 'source': 'litellm', 'matchedKey': 'gemini/gemini-y',
+              'per1M': {'input': 1, 'output': 4}, 'longContext': None}
+
+    def row_errors(rows):
+        return price_row_errors({'source': 'litellm', 'rows': rows}, p, used, 1)
+
+    expect('价格页：合并后的 DeepSeek 和其他厂商缺价，Gemini 按 gemini/ 匹配', row_errors([merged, other, gemini]), [])
+    expect('价格页：同厂商同名模型不能重复', bool(row_errors([merged, merged, other, gemini])), True)
+    expect('价格页：合并行不能漏算 Zed 的用量', bool(row_errors([dict(merged, tokens=20), other, gemini])), True)
+    expect('价格页：Gemini 不能漏掉前缀价', bool(row_errors([merged, other, {**gemini, **missing}])), True)
+
     # 手填单价优先，没有长上下文阶梯（审查第 2 轮第 6 条）
     po = Prices(Prices.from_raw(raw), {'gpt-x': {'input': 4e-6, 'output': 2e-5, 'cacheRead': None, 'cacheWrite': None, 'cacheWrite1h': None}})
     expect('手填单价优先、没有阶梯', (round(po.cost(Ev('codex', 'gpt-x', 0, 300_000, 0, 0, 0, 10)), 12), po.tier('codex', 'gpt-x')), (round(300_000 * 4e-6 + 10 * 2e-5, 12), None))
@@ -866,7 +937,7 @@ def self_test():
     zero_raw = {'free-x': {'input_cost_per_token': 0.0, 'output_cost_per_token': 0.0, 'cache_read_input_token_cost': 0.0}}
     zero_cache = {'models': {'free-x': {'input': 0, 'output': 0, 'cacheRead': 0, 'cacheWrite': None, 'cacheWrite1h': None, 'longContext': None}}}
     expect('单价 0 和 0.0 算一样', Prices.from_cache(zero_cache)['free-x'] == Prices.from_raw(zero_raw)['free-x'], True)
-    expect('配单价：加前缀、去后缀', [p.key('antigravity', 'gemini-y-tiered-high'), p.key('codex', 'gpt-x-2026-01-01'), p.key('codex', 'gpt-z')], ['gemini/gemini-y', 'gpt-x', None])
+    expect('配单价：加前缀、去后缀', [p.key('gemini', 'gemini-y-tiered-high'), p.key('codex', 'gpt-x-2026-01-01'), p.key('codex', 'gpt-z')], ['gemini/gemini-y', 'gpt-x', None])
     c = p.cost(Ev('claude', 'claude-x', 0, 1000, 100, 10, 10000, 50))
     expect('Claude 费用（1 小时写有单价）', round(c, 12), round(1000 * 4e-6 + 100 * 5e-6 + 10 * 8e-6 + 10000 * 2e-7 + 50 * 2e-5, 12))
     short = p.cost(Ev('codex', 'gpt-x', 0, 200_000, 0, 0, 72_000, 10))
@@ -923,7 +994,7 @@ def self_test():
     if failures:
         print('自测没通过：\n' + '\n'.join(failures))
         sys.exit(1)
-    print('自测通过：protobuf 白名单字段、Antigravity 跳过没带用量的行、配单价的前缀和后缀、手填单价、价格缓存格式、缺单价的补法、长上下文阶梯、趋势日周分桶、系列费用区间 null -> 11 -> 24、本地午夜、没单价的合计')
+    print('自测通过：protobuf 白名单字段、Antigravity 跳过没带用量的行、Claude Code 按模型名归厂商、价格页按厂商和模型合并、配单价的前缀和后缀、手填单价、价格缓存格式、缺单价的补法、长上下文阶梯、趋势日周分桶、系列费用区间 null -> 11 -> 24、本地午夜、没单价的合计')
 
 
 if __name__ == '__main__':
