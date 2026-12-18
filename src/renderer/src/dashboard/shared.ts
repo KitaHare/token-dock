@@ -1,27 +1,11 @@
 // 仪表盘共用的小东西：颜色、日期、悬停气泡的数据结构（设计稿 design/draft-8/dashboard.js）。
-import type { BreakdownItem, UsageToolId } from '@shared/contracts';
+import type { BreakdownItem } from '@shared/contracts';
 import { formatTokens } from '@shared/format';
 import { isUnknownModel } from '@shared/models';
 
-export const TOOL_NAMES: Record<UsageToolId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek', other: '其他' };
-export const TOOL_COLORS: Record<UsageToolId, string> = { claude: '#d97757', codex: '#10a37f', gemini: '#9b72f2', deepseek: '#4d6bfe', other: '#8a8f98' };
-
-/**
- * 同一家的几个模型用这家颜色和白色混合，按模型数在 100%–55% 之间均匀取深浅（DESIGN.md 第 1 节「仪表盘图表配色」）。
- * items 按 token 从多到少，用得最多的颜色最深。
- */
-export function modelColors(items: BreakdownItem[]): Record<string, string> {
-  const byTool: Record<string, BreakdownItem[]> = {};
-  for (const it of items) (byTool[it.tool] ??= []).push(it);
-  const out: Record<string, string> = {};
-  for (const [tool, list] of Object.entries(byTool)) {
-    const step = list.length > 1 ? 45 / (list.length - 1) : 0;
-    list.forEach((it, k) => {
-      out[it.id] = `color-mix(in srgb, ${TOOL_COLORS[tool as UsageToolId]} ${Math.round(100 - k * step)}%, #fff)`;
-    });
-  }
-  return out;
-}
+// 各家名字和品牌色放在 palette.ts（按模型的配色也在那里，R-042）
+export { TOOL_COLORS, TOOL_NAMES } from './palette';
+import { TOOL_NAMES } from './palette';
 
 export function seriesLabel(item: BreakdownItem, groupBy: 'tool' | 'model'): string {
   return groupBy === 'tool' ? TOOL_NAMES[item.tool] : modelLabel(item.id);
@@ -59,6 +43,10 @@ export interface Tip {
   title: string;
   sub: string;
   rows: Array<{ label: string; value: string; color?: string }>;
+  /** 放在锚点的哪一侧（±1）；不给时放右下、放不下再翻（百分比页让提示条朝圆环外侧，不挡圆心和列表）。 */
+  out?: { x: 1 | -1; y: 1 | -1 };
+  /** 不许压住的圆（圆环内孔，圆心 + 内半径）；压住了就挪到圆环外圈 outer 以外的上方或下方。坐标同 x、y */
+  avoid?: { x: number; y: number; r: number; outer: number };
 }
 export type ShowTip = (tip: Omit<Tip, 'x' | 'y'> | null, e?: { clientX: number; clientY: number }) => void;
 

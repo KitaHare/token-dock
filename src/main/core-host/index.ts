@@ -1,6 +1,6 @@
 // 数据核心进程（Electron utilityProcess）的入口：建库、建导入器和额度服务，把小条数据发回主进程。
 // 首次导入几个 GB 的日志也不会卡住界面（第 01 轮 PLAN.md 2.7）。
-import { getOverview, getTrends, usedModels } from '../../core/analytics/dashboard';
+import { getOverview, getShare, getTrends, usedModels } from '../../core/analytics/dashboard';
 import { getActiveSessions } from '../../core/analytics/sessions';
 import { AntigravityIngest } from '../../core/ingest/antigravity';
 import { AntigravitySummaries } from '../../core/ingest/antigravity-summaries';
@@ -79,6 +79,11 @@ port.on('message', (e: { data: ToCore }) => {
           },
           trends: (query) => {
             const data = getTrends({ store: s, pricing, now: Date.now, gemini }, query);
+            s.shrinkMemory();
+            return data;
+          },
+          share: (range) => {
+            const data = getShare({ store: s, pricing, now: Date.now, gemini }, range);
             s.shrinkMemory();
             return data;
           },

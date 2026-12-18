@@ -1,5 +1,5 @@
 // 主进程和数据核心进程（utilityProcess）之间的消息。
-import type { DockSnapshot, ModelPriceRow, OverviewData, PricingState, Settings, TrendsData, TrendsQuery } from '../../shared/contracts';
+import type { DockSnapshot, ModelPriceRow, OverviewData, PricingState, Settings, ShareData, ShareRange, TrendsData, TrendsQuery } from '../../shared/contracts';
 
 export interface CorePaths {
   db: string;
@@ -27,11 +27,12 @@ export interface CorePaths {
 export type CoreQuery =
   | { kind: 'overview' }
   | { kind: 'trends'; query: TrendsQuery }
+  | { kind: 'share'; range: ShareRange }
   | { kind: 'pricing' }
   | { kind: 'syncPricing' }
   | { kind: 'setOverride'; model: string; per1M: ModelPriceRow['per1M'] };
 
-export type CoreQueryResult = OverviewData | TrendsData | PricingState;
+export type CoreQueryResult = OverviewData | TrendsData | ShareData | PricingState;
 
 export type ToCore =
   | {

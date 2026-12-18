@@ -1,8 +1,10 @@
 import type {
-  BreakdownItem, CostSummary, OverviewData, TrendBar, TrendGroupBy, TrendsData, TrendsQuery, UsageToolId,
+  BreakdownItem, CostSummary, OverviewData, ShareData, ShareItem, ShareRange,
+  TrendBar, TrendGroupBy, TrendsData, TrendsQuery, UsageToolId,
 } from '../../shared/contracts';
 import type { UsageStore } from '../storage/usage-store';
 import type { PricingLookup, Tool } from '../types';
+import { rankModelTiers } from './model-tiers';
 import { usageToolId } from './vendor';
 import { breakdownModelId, isUnknownModel } from '../../shared/models';
 
@@ -14,7 +16,7 @@ export interface DashboardDeps {
   gemini: { included: boolean; reason: string | null };
 }
 
-const rangeDays = { '7d': 7, '30d': 30, '90d': 90, '1y': 365 } as const;
+const rangeDays = { '1d': 1, '7d': 7, '30d': 30, '90d': 90, '1y': 365 } as const;
 const minute = 60_000;
 
 interface PricedUsage {
@@ -104,11 +106,14 @@ function addBreakdown(groups: Map<string, BreakdownTotals>, id: string, usage: P
   group.toolTokens.set(tool, (group.toolTokens.get(tool) ?? 0) + usage.tokens);
 }
 
+function mostUsedTool<T extends string>(tokens: Map<T, number>): T {
+  return [...tokens].sort(([a, aTokens], [b, bTokens]) => bTokens - aTokens || a.localeCompare(b))[0]![0];
+}
+
 function breakdownItems(groups: Map<string, BreakdownTotals>, totalTokens: number): BreakdownItem[] {
   return Array.from(groups, ([id, group]) => {
     // 模型名是图例的唯一 id。重名时合计用量，取用量最多的工具作为该行的工具。
-    const [tool] = [...group.toolTokens].sort(([a, aTokens], [b, bTokens]) =>
-      bTokens - aTokens || a.localeCompare(b))[0]!;
+    const tool = mostUsedTool(group.toolTokens);
     return {
       id, tool, tokens: group.tokens,
       sharePercent: totalTokens === 0 ? 0 : 100 * group.tokens / totalTokens,
@@ -147,6 +152,14 @@ function calendarDays(first: Date, today: Date): Date[] {
   return days;
 }
 
+function rangeDates(store: UsageStore, geminiIncluded: boolean, timestamp: number, range: ShareRange) {
+  const today = startOfDay(timestamp);
+  const first = range === 'all'
+    ? startOfDay(store.firstUsageTs(geminiIncluded) ?? timestamp)
+    : shiftDay(today, 1 - rangeDays[range]);
+  return { first, today };
+}
+
 export function getOverview({ store, pricing, now, gemini }: DashboardDeps): OverviewData {
   const generatedAt = now();
   const today = startOfDay(generatedAt);
@@ -158,6 +171,7 @@ export function getOverview({ store, pricing, now, gemini }: DashboardDeps): Ove
   const totals = emptyTotals();
   const byDate = new Map<string, UsageTotals>();
   const models = new Map<string, BreakdownTotals>();
+  const modelTools = new Map<string, Map<Tool, number>>();
   const tools = new Map<string, BreakdownTotals>();
   let messages = 0;
 
@@ -170,8 +184,13 @@ export function getOverview({ store, pricing, now, gemini }: DashboardDeps): Ove
     }
     addUsage(totals, usage);
     addUsage(day, usage);
-    addBreakdown(models, breakdownModelId(usage.model), usage);
+    const id = breakdownModelId(usage.model);
+    addBreakdown(models, id, usage);
     addBreakdown(tools, usageToolId(usage.tool, usage.model), usage);
+    // 查价要原始工具，和按厂商合并后的图例分别累计。
+    const rawTokens = modelTools.get(id) ?? new Map<Tool, number>();
+    rawTokens.set(usage.tool, (rawTokens.get(usage.tool) ?? 0) + usage.tokens);
+    modelTools.set(id, rawTokens);
     messages += usage.events;
   }
 
@@ -194,6 +213,10 @@ export function getOverview({ store, pricing, now, gemini }: DashboardDeps): Ove
     return { date, tokens: usage?.tokens ?? 0, costUsd: usage ? costUsd(usage) : 0 };
   });
   const byModel = breakdownItems(models, totals.tokens);
+  const modelTiers = rankModelTiers(byModel.filter(({ tokens }) => tokens > 0).map(({ id, tool, tokens }) => {
+    const price = isUnknownModel(id) ? null : pricing.resolve(mostUsedTool(modelTools.get(id)!), id)?.price.base ?? null;
+    return { id, tool, tokens, price };
+  }));
   const top = byModel[0];
   const activeMs = store.activeUsageDuration({ from: first.getTime(), to: tomorrow, geminiIncluded: gemini.included });
   return {
@@ -201,7 +224,36 @@ export function getOverview({ store, pricing, now, gemini }: DashboardDeps): Ove
     totalTokens: totals.tokens, totalCost: costSummary(totals),
     activeDays, currentStreakDays, activeMinutes: Math.floor(activeMs / minute),
     peakDay, topModel: top ? { model: top.id, tool: top.tool, tokens: top.tokens } : null,
-    messages, heatmap, byModel, byTool: breakdownItems(tools, totals.tokens), gemini,
+    messages, heatmap, byModel, byTool: breakdownItems(tools, totals.tokens), modelTiers, gemini,
+  };
+}
+
+function shareItems(groups: Map<string, BreakdownTotals>, totalTokens: number): ShareItem[] {
+  const items = breakdownItems(groups, totalTokens);
+  const costTotal = items.reduce((sum, item) => sum + (item.costUsd ?? 0), 0);
+  return items.map((item) => ({
+    ...item,
+    costSharePercent: item.costUsd !== null && costTotal > 0 ? 100 * item.costUsd / costTotal : null,
+  }));
+}
+
+export function getShare({ store, pricing, now, gemini }: DashboardDeps, range: ShareRange): ShareData {
+  const timestamp = now();
+  const { first, today } = rangeDates(store, gemini.included, timestamp, range);
+  const boundaries = [first.getTime(), shiftDay(today, 1).getTime()];
+  const totals = emptyTotals();
+  const tools = new Map<string, BreakdownTotals>();
+  const models = new Map<string, BreakdownTotals>();
+  for (const usage of priceUsageBuckets(store, boundaries, pricing, gemini.included, range === 'all')) {
+    if (usage.tokens === 0) continue;
+    addUsage(totals, usage);
+    addBreakdown(tools, usageToolId(usage.tool, usage.model), usage);
+    addBreakdown(models, breakdownModelId(usage.model), usage);
+  }
+  return {
+    range, generatedAt: new Date(timestamp).toISOString(), from: dateLabel(first),
+    totalTokens: totals.tokens, totalCost: costSummary(totals),
+    byTool: shareItems(tools, totals.tokens), byModel: shareItems(models, totals.tokens), gemini,
   };
 }
 
@@ -236,11 +288,7 @@ function trendBar(start: string, days: PricedUsage[][], groupBy: TrendGroupBy): 
 }
 
 export function getTrends({ store, pricing, now, gemini }: DashboardDeps, query: TrendsQuery): TrendsData {
-  const timestamp = now();
-  const today = startOfDay(timestamp);
-  const first = query.range === 'all'
-    ? startOfDay(store.firstUsageTs(gemini.included) ?? timestamp)
-    : shiftDay(today, 1 - rangeDays[query.range]);
+  const { first, today } = rangeDates(store, gemini.included, now(), query.range);
   const granularity = query.range === '7d' || query.range === '30d' || query.range === '90d'
     ? 'day' : 'week';
   const periods = new Map<string, PricedUsage[][]>();

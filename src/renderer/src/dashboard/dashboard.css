@@ -162,3 +162,47 @@
 /* 切了筛选、新数据还没回来：图表区先写「正在读取」（审查第 2 轮第 4 条） */
 .chart-wait { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--text-2); font-size: var(--fs-m); }
 .chart-wait .icon { width: 16px; height: 16px; }
+
+/* ---------- 第 21 轮：按家分组的图例 / 列表、百分比页（设计定稿 design/21-dashboard-share/draft-2；取值见 DESIGN.md「仪表盘图表配色」） ---------- */
+
+/* 图例 / 列表按家分组：每家一行小标题（家名 + 这家的合计），下面是这家的模型（R-039、R-041） */
+.lgroup { display: grid; grid-template-columns: 14px 1fr 80px 72px 64px; gap: 10px; align-items: center; padding: 6px 8px 2px; font-size: var(--fs-s); font-weight: 600; color: var(--text-2); }
+.lgroup:not(:first-child) { margin-top: 4px; }
+.lgroup .gname { grid-column: 1 / 3; }
+.lgroup .num { text-align: right; }
+.lgroup .gcost { font-weight: 400; color: var(--text-3); }
+
+/* 百分比页：左圆环、右列表；窗口窄到放不下时列表放到圆环下面 */
+.share { flex: 1; min-height: 0; display: grid; grid-template-columns: 272px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 40px; padding-top: 8px; }
+@container (max-width: 760px) { .share { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; } .donut { justify-self: center; } }
+.donut { position: relative; width: 272px; height: 272px; }
+.donut svg { display: block; overflow: visible; }
+.donut svg:focus { outline: none; }
+.donut svg:focus-visible .ring-focus { stroke: #fff; }
+.donut .ring-focus { fill: none; stroke: transparent; stroke-width: 2; }
+.donut path { cursor: default; }
+.donut path.dim { opacity: 0.3; }
+/* 中心：合计（24 号）+ 两行说明（12 号）；不挡鼠标 */
+.donut-c { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; text-align: center; }
+.donut-c .v { font-size: var(--fs-big); font-weight: 600; line-height: 30px; }
+.donut-c .l { font-size: var(--fs-s); color: var(--text-2); }
+.donut-c .d { font-size: var(--fs-s); color: var(--text-3); }
+
+.scol { display: flex; flex-direction: column; min-height: 0; }
+.slist { display: flex; flex-direction: column; min-height: 0; overflow: auto; padding-bottom: 4px; }
+.slist::-webkit-scrollbar { width: 8px; }
+.slist::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.28); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
+/* 列表行：和趋势图例同一套格子，但不能点掉（N-020），悬停 / 聚焦只是高亮 + 出提示条 */
+.prow { display: grid; grid-template-columns: 14px 1fr 80px 72px 64px; gap: 10px; align-items: center; padding: 4px 8px; border-radius: 4px; font-size: var(--fs-m); flex: none; }
+.prow .lname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prow .lsw { width: 12px; height: 12px; border-radius: 3px; }
+.prow .ltok, .prow .lcost, .prow .lpct { text-align: right; }
+.prow .lcost { font-size: var(--fs-s); color: var(--text-3); }
+.prow .lpct { color: var(--text-2); }
+.prow:hover, .prow.hot { background: rgba(0, 0, 0, 0.24); }
+.prow:focus { outline: none; }
+.prow:focus-visible { outline: 2px solid #fff; outline-offset: -2px; box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.65); }
+.share .legend-h { padding: 0 8px 4px; grid-template-columns: 1fr 80px 72px 64px; }
+
+/* 百分比页的空态、算不出费用：占满圆环和列表那块 */
+.share-empty { flex: 1; display: flex; }

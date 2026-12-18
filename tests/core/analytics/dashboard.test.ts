@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getOverview, getTrends, usedModels, type DashboardDeps } from '../../../src/core/analytics/dashboard';
+import { getOverview, getShare, getTrends, usedModels, type DashboardDeps } from '../../../src/core/analytics/dashboard';
+import { PricingService } from '../../../src/core/pricing';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import type { PricingLookup } from '../../../src/core/types';
 import type { TrendsQuery } from '../../../src/shared/contracts';
@@ -110,6 +111,11 @@ it('先按每个请求的输入分档，再按组加总五类 token 并使用当
     ['codex', 'tiered', { uncachedInput: 100, cacheWrite5m: 6, cacheWrite1h: 4, cacheRead: 8, output: 1012 }, false],
     ['codex', 'tiered', { uncachedInput: 211, cacheWrite5m: 12, cacheWrite1h: 3, cacheRead: 5, output: 39 }, true],
   ]);
+  expect(getShare(options, '7d')).toMatchObject({
+    totalTokens: 1511, totalCost: { usd: 1940, unpricedModels: ['unlisted'] },
+    byTool: [{ id: 'codex', costUsd: 1940, costSharePercent: 100 }],
+    byModel: [{ id: 'tiered', costSharePercent: 100 }, { id: 'unlisted', costSharePercent: null }],
+  });
   const query = { range: '7d', groupBy: 'model' } as const;
   const { bars } = sharedTrend(options, query);
   expect(bars.slice(-3)).toEqual([
@@ -131,6 +137,11 @@ it('空库显示零费用和零消息，仍有空热力图和请求范围的空�
     activeMinutes: 0, peakDay: null, topModel: null, messages: 0, byTool: [], byModel: [],
   });
   expect(overview.heatmap.every((day) => day.tokens === 0 && day.costUsd === 0)).toBe(true);
+  expect(overview.modelTiers).toEqual({});
+  expect(getShare(deps(), 'all')).toEqual({
+    range: 'all', generatedAt: overview.generatedAt, from: '2026-11-25', gemini: overview.gemini,
+    totalTokens: 0, totalCost: { usd: 0, unpricedModels: [], unknownTokens: 0 }, byTool: [], byModel: [],
+  });
   const trend = sharedTrend(deps(), { range: '7d', groupBy: 'tool' });
   expect(trend.series).toEqual([]);
   expect(trend.bars).toHaveLength(7);
@@ -248,6 +259,15 @@ it('工具图例使用 gemini id，退路后全部范围从仍计入的最早一
   ]);
   const gemini = { included: false, reason: '合成退路' };
   const fallback = getTrends({ ...deps(), gemini }, query);
+  expect(getShare({ ...deps(), gemini }, 'all')).toMatchObject({
+    from: '2026-11-25', gemini, totalTokens: 20, totalCost: { usd: 20 },
+    byTool: [{ id: 'codex', tokens: 20, costSharePercent: 100 }],
+    byModel: [{ id: 'same-name', tool: 'codex', tokens: 20, sharePercent: 100 }],
+  });
+  expect(getOverview(deps()).modelTiers['same-name']?.tool).toBe('gemini');
+  expect(getOverview({ ...deps(), gemini }).modelTiers).toEqual({
+    'same-name': { tool: 'codex', rank: 0, count: 1, priced: false, pos: 0, steps: 0 },
+  });
   expect(fallback.gemini).toEqual(gemini);
   expect(fallback.series.map(({ id, tokens }) => ({ id, tokens }))).toEqual([{ id: 'codex', tokens: 20 }]);
   expect(fallback.bars).toEqual([{
@@ -270,6 +290,10 @@ it.each([
     event('after', nextDay, 'claude-fixture', 200),
   ]);
   const options = deps(fakePricing(), +new Date(2026, month, day + 1, 12));
+  expect(getShare(deps(fakePricing(), nextDay - 1), '1d')).toMatchObject({
+    from: label, totalTokens: tokens, byTool: [{ id: 'claude', tokens }], byModel: [{ id: 'claude-fixture', tokens }],
+  });
+  expect(getShare(deps(fakePricing(), nextDay), '1d').totalTokens).toBe(200);
   expect(getOverview(options).heatmap.slice(-3).map((cell) => cell.tokens)).toEqual([100, tokens, 200]);
   const trend = sharedTrend(options, { range: '30d', groupBy: 'tool' });
   expect(trend.bars.slice(-3).map((bar) => bar.totalTokens)).toEqual([100, tokens, 200]);
@@ -290,6 +314,7 @@ it('半小时时区按本地午夜分桶', () => {
     event('one', november(25, 1), 'claude-fixture', 7),
   ]);
   expect(getOverview(deps()).heatmap.slice(-2).map((cell) => cell.tokens)).toEqual([100, 12]);
+  expect(getShare(deps(), '1d')).toMatchObject({ from: '2026-11-25', totalTokens: 12 });
   const trend = sharedTrend(deps(), { range: '7d', groupBy: 'tool' });
   expect(trend.bars.slice(-2)).toEqual([
     { start: '2026-11-24', totalTokens: 100, costUsd: 100, bySeries: { claude: 100 }, costBySeries: { claude: 100 } },
@@ -358,4 +383,140 @@ it('没写模型名的用量照常计入，但不算「没单价的模型」，�
   const trends = getTrends(deps(pricing), { groupBy: 'model', chart: 'bars', range: '7d' });
   expect(trends.series.find(({ id }) => id === 'unknown')).toMatchObject({ tokens: 50, unknownTokens: 50 });
   expect(usedModels(store).map(({ model }) => model).sort()).toEqual(['claude-alpha', 'unlisted']);
+});
+
+it.each([
+  ['1d', '2026-11-25', 1], ['7d', '2026-11-19', 3], ['30d', '2026-10-27', 7],
+  ['90d', '2026-08-28', 15], ['1y', '2025-11-26', 31], ['all', '2025-11-19', 63],
+] as const)('百分比 %s 从本地起点算到明天零点，按模型、按厂商分别核对用量和费用', (range, from, alpha) => {
+  store.upsertEvents([
+    event('old', +new Date(2025, 10, 19, 12), 'claude-alpha', 32),
+    event('year', +new Date(2025, 10, 26), 'claude-alpha', 16),
+    event('quarter', +new Date(2026, 7, 28), 'claude-alpha', 8),
+    event('month', +new Date(2026, 9, 27), 'claude-alpha', 4),
+    event('week', november(19, 0), 'claude-alpha', 2),
+    event('day', november(25, 0), 'claude-alpha', 1),
+    event('zed', november(25), 'gpt', 25, { tool: 'zed', cacheRead: 15, output: 10, reasoning: 5 }),
+    event('codex', november(25), 'gpt', 20, { tool: 'codex' }),
+    event('unpriced', november(25), 'codex-auto-review', 10, { tool: 'codex' }),
+    event('tomorrow', november(26, 0), 'claude-alpha', 1000),
+  ]);
+  const options = deps(fakePricing({ cost: (_tool, model, counts) =>
+    model === 'codex-auto-review' ? null : billableTokens(counts) * (model === 'gpt' ? 1 : 2) }));
+  const share = getShare(options, range);
+  const tokens = alpha + 80;
+  const cost = 2 * alpha + 70;
+  expect(share).toMatchObject({
+    range, from, generatedAt: new Date(november(25, 18)).toISOString(), gemini: options.gemini,
+    totalTokens: tokens, totalCost: { usd: cost, unpricedModels: ['codex-auto-review'], unknownTokens: 0 },
+    byTool: [
+      { id: 'codex', tokens: 80, costUsd: 70, sharePercent: 8000 / tokens, costSharePercent: 7000 / cost },
+      { id: 'claude', tokens: alpha, costUsd: 2 * alpha, sharePercent: 100 * alpha / tokens, costSharePercent: 200 * alpha / cost },
+    ],
+  });
+  expect(share.byModel).toHaveLength(3);
+  expect(share.byModel).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'gpt', tool: 'codex', tokens: 70, costUsd: 70, sharePercent: 7000 / tokens, costSharePercent: 7000 / cost }),
+    expect.objectContaining({ id: 'claude-alpha', tokens: alpha, costUsd: 2 * alpha, costSharePercent: 200 * alpha / cost }),
+    expect.objectContaining({ id: 'codex-auto-review', tokens: 10, costUsd: null, costSharePercent: null }),
+  ]));
+  for (const items of [share.byTool, share.byModel]) {
+    expect(items.reduce((sum, item) => sum + item.sharePercent, 0)).toBeCloseTo(100, 10);
+    expect(items.reduce((sum, item) => sum + (item.costSharePercent ?? 0), 0)).toBeCloseTo(100, 10);
+  }
+  if (range !== '1d') {
+    const trend = getTrends(options, { chart: 'bars', groupBy: 'model', range });
+    expect(share.byModel.map(({ costSharePercent, ...row }) => row)).toEqual(trend.series);
+  }
+});
+
+it('百分比没有用量、全部缺价或费用总计为零时，不产生费用占比', () => {
+  store.upsertEvents([
+    event('unpriced', november(24), 'unlisted', 10),
+    event('unknown', november(24), 'unknown', 20, { tool: 'codex' }),
+    event('gemini', november(24), 'gemini-model-0', 5, { tool: 'antigravity' }),
+    event('empty', november(25), 'claude-alpha', 0),
+  ]);
+  expect(getShare(deps(), '1d')).toMatchObject({ totalTokens: 0, totalCost: { usd: 0 }, byTool: [], byModel: [] });
+  const missing = getShare(deps(fakePricing({ cost: () => null })), '7d');
+  expect(missing.totalCost).toEqual({ usd: null, unpricedModels: ['unlisted'], unknownTokens: 25 });
+  expect(missing.byModel).toMatchObject([
+    { id: 'unknown', tool: 'codex', tokens: 25, unknownTokens: 25, costUsd: null },
+    { id: 'unlisted', tokens: 10, costUsd: null },
+  ]);
+  const free = getShare(deps(fakePricing({ cost: () => 0 })), '7d');
+  expect(free.totalCost.usd).toBe(0);
+  for (const data of [missing, free]) {
+    expect([...data.byModel, ...data.byTool].every((item) => item.costSharePercent === null)).toBe(true);
+  }
+});
+
+it('费用合计为正时免费项占 0%，返回的明细只含聚合字段', () => {
+  store.upsertEvents([
+    event('paid', november(25), 'claude-alpha', 60, { sessionId: 'synthetic-id' }),
+    event('free', november(25), 'deepseek-v4-flash', 40, { tool: 'zed' }),
+  ]);
+  const options = deps(fakePricing({ cost: (_tool, model, counts) => model === 'claude-alpha' ? billableTokens(counts) : 0 }));
+  const paid = { tool: 'claude', tokens: 60, sharePercent: 60, costUsd: 60, costSharePercent: 100, unpricedModels: [], unknownTokens: 0 };
+  const free = { tool: 'deepseek', tokens: 40, sharePercent: 40, costUsd: 0, costSharePercent: 0, unpricedModels: [], unknownTokens: 0 };
+  expect(getShare(options, '1d')).toEqual({
+    range: '1d', generatedAt: new Date(options.now()).toISOString(), from: '2026-11-25', gemini: options.gemini,
+    totalTokens: 100, totalCost: { usd: 60, unpricedModels: [], unknownTokens: 0 },
+    byTool: [{ id: 'claude', ...paid }, { id: 'deepseek', ...free }],
+    byModel: [{ id: 'claude-alpha', ...paid }, { id: 'deepseek-v4-flash', ...free }],
+  });
+});
+
+it('概览按全部历史排位，手填单价生效后重新排，未知模型始终没单价', () => {
+  store.upsertEvents([
+    event('old', +new Date(2025, 9, 4), 'claude-alpha', 100),
+    event('new', november(25), 'claude-fixture', 50),
+    event('missing', november(25), 'claude-x', 200),
+    event('codex', november(25), 'unknown', 15, { tool: 'codex' }),
+    event('gemini', november(25), 'gemini-model-0', 20, { tool: 'antigravity' }),
+  ]);
+  const pricing = new PricingService({
+    store, now: () => november(25), cacheFile: 'unused', http: { request: vi.fn() },
+  });
+  const rates = { output: 10e-6, input: 2e-6, cacheRead: null, cacheWrite: null, cacheWrite1h: null };
+  for (const id of ['claude-alpha', 'claude-fixture', 'unknown']) pricing.setOverride(id, rates);
+  const options = deps(pricing);
+  const { modelTiers } = getOverview(options);
+  expect(modelTiers).toMatchObject({
+    'claude-alpha': { tool: 'claude', rank: 0, count: 3, priced: true, pos: 0, steps: 1.35 },
+    'claude-fixture': { tool: 'claude', rank: 1, count: 3, priced: true, steps: 1.35 },
+    'claude-x': { tool: 'claude', rank: 2, count: 3, priced: false, pos: 1, steps: 1.35 },
+    unknown: { tool: 'gemini', rank: 0, count: 1, priced: false, pos: 0, steps: 0 },
+  });
+  expect(modelTiers['claude-fixture']!.pos).toBeCloseTo(0.35 / 1.35, 12);
+  expect(modelTiers).not.toHaveProperty('gemini-model-0');
+  expect(getShare(options, '1d').byModel.map(({ id }) => id)).not.toContain('claude-alpha');
+  expect(getShare(options, 'all').byModel.map(({ id }) => id)).toContain('claude-alpha');
+  expect(getOverview(options).modelTiers).toEqual(modelTiers);
+  pricing.setOverride('claude-x', { ...rates, output: 20e-6 });
+  expect(getOverview(options).modelTiers).toMatchObject({
+    'claude-x': { rank: 0, priced: true }, 'claude-alpha': { rank: 1 }, 'claude-fixture': { rank: 2 },
+  });
+});
+
+it('同名模型按总用量最多的厂商归家，按用量最多的原始工具查价，同量取字母序靠前的', () => {
+  store.upsertEvents([
+    event('first', november(20), 'claude-alpha', 25),
+    event('second', november(21), 'claude-alpha', 15, { tool: 'zed' }),
+    event('gpt-1', november(22), 'claude-alpha', 20, { tool: 'codex' }),
+    event('gpt-2', november(25), 'claude-alpha', 10, { tool: 'codex' }),
+    event('tie-z', november(25), 'claude-fixture', 5, { tool: 'zed' }),
+    event('tie-c', november(25), 'claude-fixture', 5),
+  ]);
+  const pricing = fakePricing({ resolve: (tool, model) => {
+    if (tool !== (model === 'claude-alpha' ? 'codex' : 'claude')) return null;
+    const base = { output: 1, input: 1, cacheRead: null, cacheWrite: null, cacheWrite1h: null };
+    return { source: 'litellm', matchedKey: model, price: { base, maxInputTokens: null, longContext: null } };
+  } });
+  const overview = getOverview(deps(pricing));
+  expect(overview.byModel).toMatchObject([{ tool: 'claude', tokens: 70 }, { tool: 'claude', tokens: 10 }]);
+  expect(overview.modelTiers).toEqual({
+    'claude-alpha': { tool: 'claude', rank: 0, count: 2, priced: true, pos: 0, steps: 0.35 },
+    'claude-fixture': { tool: 'claude', rank: 1, count: 2, priced: true, pos: 1, steps: 0.35 },
+  });
 });

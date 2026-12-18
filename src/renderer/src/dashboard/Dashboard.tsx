@@ -1,17 +1,22 @@
 // 仪表盘窗口（R-005、R-008、R-019；设计稿 design/draft-8）：磨砂玻璃、固定叠色，能拖边框改大小，没有最大化。
 // 数据从主进程向数据核心要；开着时每分钟自动重查，价格变了也重查。
+// 第 21 轮：三个页签（概览 / 趋势 / 百分比），三路分开取数，改筛选只重查自己那一路（PLAN.md 2.2）。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, CircleAlert, Info, Minus, RefreshCw, X } from 'lucide-react';
-import type { OverviewData, ResizeEdge, TrendsData, TrendsQuery } from '@shared/contracts';
+import type { ModelTier, OverviewData, ResizeEdge, ShareData, TrendsData, TrendsQuery } from '@shared/contracts';
 import { formatTokens } from '@shared/format';
 import { api } from '../state';
 import { Overview } from './Overview';
 import { Trends } from './Trends';
+import { tierOf } from './grouping';
+import { Share, type ShareQuery } from './Share';
 import type { ShowTip, Tip } from './shared';
 import './dashboard.css';
 
-type Tab = 'overview' | 'trends';
+type Tab = 'overview' | 'trends' | 'share';
+const TABS: Array<[Tab, string]> = [['overview', '概览'], ['trends', '趋势'], ['share', '百分比']];
+const NO_TIERS: Record<string, ModelTier> = {};
 type Load = 'loading' | 'ready' | 'error';
 const EDGES: ResizeEdge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 
@@ -41,12 +46,27 @@ function Grips() {
   );
 }
 
+/** 本机今天的日期 YYYY-MM-DD（和 getShare 的 from 同一写法）。 */
+function localDay(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export function Dashboard() {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [tab, setTab] = useState<Tab>('overview');
   const [query, setQuery] = useState<TrendsQuery>({ groupBy: 'tool', chart: 'bars', range: '30d' });
+  // 百分比页：默认按工具、token、30 天；和趋势页各自独立，只在这次打开仪表盘期间保留（R-040）
+  const [shareQuery, setShareQuery] = useState<ShareQuery>({ groupBy: 'tool', metric: 'tokens', range: '30d' });
+  const [shareOpened, setShareOpened] = useState(false);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [trends, setTrends] = useState<TrendsData | null>(null);
+  const [trendsFailed, setTrendsFailed] = useState(false);
+  const [share, setShare] = useState<ShareData | null>(null);
+  const [shareState, setShareState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [shareAt, setShareAt] = useState<number | null>(null);
+  /** 概览这次刷新没读到（手上留着上次的）：概览页标出来（审查第 2 轮第 1 条） */
+  const [overviewFailed, setOverviewFailed] = useState(false);
   const [load, setLoad] = useState<Load>('loading');
   const [showSpinner, setShowSpinner] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
@@ -54,35 +74,81 @@ export function Dashboard() {
   const [tip, setTip] = useState<Tip | null>(null);
   const [live, setLive] = useState('');
   const [now, setNow] = useState(Date.now());
-  // 费用说明那一行放在滚动区外面（窗口矮、内容要滚时也看得见），概览和趋势把内容送进来
+  // 费用说明那一行放在滚动区外面（窗口矮、内容要滚时也看得见），各页把内容送进来
   const [footEl, setFootEl] = useState<HTMLDivElement | null>(null);
 
-  // 只接收最后发出的查询结果。刷新、定时重查和价格变更使用当前查询条件。
-  const seq = useRef(0);
+  // 三路各自只接收最后发出的那次结果；某一路失败不覆盖其他路、也不清掉自己已有的数据
+  const seq = useRef({ overview: 0, trends: 0, share: 0 });
   const queryRef = useRef(query);
   queryRef.current = query;
-  const fetchAll = useCallback(async (q?: TrendsQuery) => {
-    const mine = ++seq.current;
-    // 超过 200 毫秒还没回来才显示「正在读取」，免得一闪
-    const t = setTimeout(() => { if (mine === seq.current) setShowSpinner(true); }, 200);
+  const shareRef = useRef({ opened: shareOpened, range: shareQuery.range });
+  shareRef.current = { opened: shareOpened, range: shareQuery.range };
+  const hasOverview = useRef(false);
+  const fetchOverview = useCallback(async () => {
+    const mine = ++seq.current.overview;
     try {
-      const [o, tr] = await Promise.all([api.getOverview(), api.getTrends(q ?? queryRef.current)]);
-      if (mine !== seq.current) return true;
+      const o = await api.getOverview();
+      if (mine !== seq.current.overview) return true;
+      hasOverview.current = true;
       setOverview(o);
-      setTrends(tr);
+      setOverviewFailed(false);
       setLoad('ready');
       setUpdatedAt(Date.now());
       return true;
     } catch {
-      if (mine === seq.current) setLoad('error');
+      if (mine === seq.current.overview) {
+        if (!hasOverview.current) setLoad('error');
+        else setOverviewFailed(true);
+      }
       return false;
-    } finally {
-      clearTimeout(t);
-      if (mine === seq.current) setShowSpinner(false);
     }
   }, []);
+  const fetchTrends = useCallback(async (q: TrendsQuery) => {
+    const mine = ++seq.current.trends;
+    setTrendsFailed(false); // 上次（含静默刷新）失败过，这次请求返回前显示读取中，不闪出错（验收判卷第 3 节第 6 条）
+    try {
+      const tr = await api.getTrends(q);
+      if (mine === seq.current.trends) { setTrends(tr); setTrendsFailed(false); }
+      return true;
+    } catch {
+      if (mine === seq.current.trends) setTrendsFailed(true);
+      return false;
+    }
+  }, []);
+  const fetchShare = useCallback(async (range: ShareQuery['range']) => {
+    const mine = ++seq.current.share;
+    setShareState('loading');
+    try {
+      const sh = await api.getShare(range);
+      if (mine === seq.current.share) { setShare(sh); setShareAt(Date.now()); setShareState('ready'); }
+      return true;
+    } catch {
+      if (mine === seq.current.share) {
+        setShareState('error');
+        // 跨过午夜后刷新失败：手上的「1 天」是昨天的，不能再写成「今天 00:00 至今」，丢掉改显示出错（审查第 1 轮第 1 条）
+        setShare((old) => (old && old.range === '1d' && old.from !== localDay() ? null : old));
+      }
+      return false;
+    }
+  }, []);
+  /** 手动刷新、每分钟、价格变了：三路都刷新（百分比页打开过才刷） */
+  const fetchAll = useCallback(async () => {
+    const results = await Promise.all([
+      fetchOverview(),
+      fetchTrends(queryRef.current),
+      shareRef.current.opened ? fetchShare(shareRef.current.range) : Promise.resolve(true),
+    ]);
+    return results.every(Boolean);
+  }, [fetchOverview, fetchTrends, fetchShare]);
 
-  useEffect(() => { void fetchAll(query); }, [fetchAll, query]);
+  useEffect(() => {
+    // 超过 200 毫秒还没回来才显示「正在读取」，免得一闪
+    const t = setTimeout(() => setShowSpinner(true), 200);
+    void fetchOverview().finally(() => { clearTimeout(t); setShowSpinner(false); });
+    return () => clearTimeout(t);
+  }, [fetchOverview]);
+  useEffect(() => { void fetchTrends(query); }, [fetchTrends, query]);
+  useEffect(() => { if (shareOpened) void fetchShare(shareQuery.range); }, [fetchShare, shareOpened, shareQuery.range]);
   // 开着时每分钟重查；价格表或手填单价变了也重查
   useEffect(() => {
     const every = setInterval(() => void fetchAll(), 60_000);
@@ -90,6 +156,21 @@ export function Dashboard() {
     const off = api.onPricingChanged(() => void fetchAll());
     return () => { clearInterval(every); clearInterval(tick); off(); };
   }, [fetchAll]);
+
+  // 趋势、百分比里出现级别表没有的新模型：补发一次概览拿新的级别表；同一组缺的最多补一次，还缺就先用本家最浅色
+  const tiers = overview?.modelTiers ?? NO_TIERS;
+  // 补查过的模型记下来，同一个模型只补一次；这段时间 0 用量的不算缺（级别表本来就只收有用量的；审查第 1 轮第 4 条）
+  const askedMissing = useRef(new Set<string>());
+  useEffect(() => {
+    if (!overview) return;
+    const missing: string[] = [];
+    const check = (id: string, tokens: number) => { if (tokens > 0 && !tierOf(tiers, id) && !askedMissing.current.has(id)) missing.push(id); };
+    if (trends?.query.groupBy === 'model') for (const s of trends.series) check(s.id, s.tokens);
+    if (share) for (const m of share.byModel) check(m.id, m.tokens);
+    if (!missing.length) return;
+    for (const id of missing) askedMissing.current.add(id);
+    void fetchOverview();
+  }, [overview, trends, share, tiers, fetchOverview]);
 
   async function refresh() {
     if (refreshing !== 'idle') return;
@@ -106,7 +187,8 @@ export function Dashboard() {
     if (!t || !e) return setTip(null);
     const root = rootRef.current?.getBoundingClientRect();
     if (!root) return;
-    setTip({ ...t, x: e.clientX - root.left, y: e.clientY - root.top });
+    const avoid = t.avoid && { ...t.avoid, x: t.avoid.x - root.left, y: t.avoid.y - root.top };
+    setTip({ ...t, avoid, x: e.clientX - root.left, y: e.clientY - root.top });
   };
   // 气泡放不下时翻到鼠标另一边
   const tipRef = useRef<HTMLDivElement | null>(null);
@@ -115,18 +197,42 @@ export function Dashboard() {
     if (!el || !root || !tip) return;
     const rr = root.getBoundingClientRect(), tr = el.getBoundingClientRect();
     let x = tip.x + 14, y = tip.y + 14;
+    // 百分比页指定了朝哪边放（朝圆环外侧）
+    if (tip.out) {
+      x = tip.out.x > 0 ? tip.x + 10 : tip.x - tr.width - 10;
+      y = tip.out.y > 0 ? tip.y + 10 : tip.y - tr.height - 10;
+    }
     if (x + tr.width > rr.width - 8) x = tip.x - tr.width - 14;
     if (y + tr.height > rr.height - 8) y = tip.y - tr.height - 14;
+    x = Math.max(8, x);
+    y = Math.max(8, y);
+    // 左半圈靠窗口边，朝外放不下被夹回来时会压住圆环内孔：改放到圆环正下方（放不下就正上方）
+    const a = tip.avoid;
+    if (a) {
+      const nx = Math.min(Math.max(a.x, x), x + tr.width), ny = Math.min(Math.max(a.y, y), y + tr.height);
+      if (Math.hypot(nx - a.x, ny - a.y) < a.r) {
+        const below = a.y + a.outer + 6;
+        y = below + tr.height <= rr.height - 8 ? below : Math.max(8, a.y - a.outer - tr.height - 6);
+        x = Math.min(Math.max(8, a.x - tr.width / 2), rr.width - tr.width - 8);
+      }
+    }
     el.style.left = `${x}px`;
     el.style.top = `${y}px`;
   }, [tip]);
 
-  // Esc 关掉气泡；左右方向键切页签
+  // 切页签：收起上一页的提示条；百分比页第一次打开才开始取数
+  function openTab(next: Tab) {
+    setTab(next);
+    setTip(null);
+    if (next === 'share') setShareOpened(true);
+  }
+  // 左右方向键在三个页签间循环
   function onTabKey(e: React.KeyboardEvent) {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
-    const next: Tab = tab === 'overview' ? 'trends' : 'overview';
-    setTab(next);
+    const i = TABS.findIndex(([t]) => t === tab);
+    const next = TABS[(i + (e.key === 'ArrowRight' ? 1 : -1) + TABS.length) % TABS.length]![0];
+    openTab(next);
     requestAnimationFrame(() => rootRef.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)?.focus());
   }
 
@@ -153,8 +259,12 @@ export function Dashboard() {
     return () => observer.disconnect();
   }, [reportMinHeight]);
 
-  const empty = load === 'ready' && overview !== null && overview.totalTokens === 0;
-  const bare = load !== 'ready' || empty;
+  // 概览上次读到的是空库、之后刷新失败，而趋势或百分比已经读到用量：不算全局空态（审查第 2 轮第 1 条）
+  const othersUsed = (trends?.series.some((s) => s.tokens > 0) ?? false) || (share?.totalTokens ?? 0) > 0;
+  const empty = load === 'ready' && overview !== null && overview.totalTokens === 0 && !othersUsed;
+  // 概览第一次就没取到、但趋势或百分比取到了：照常显示页签，出错只放在概览页里（三路独立；审查第 1 轮第 3 条）
+  const partial = load === 'error' && (trends !== null || share !== null);
+  const bare = (load !== 'ready' && !partial) || empty;
   const gemini = overview?.gemini ?? { included: true, reason: null };
   const feeNote = (unpriced: string[], unknownTokens: number, extra = '') => footEl && createPortal(
     // 费用说明平时收成一个小提示，鼠标移上去（或键盘聚焦）才展开全文和「去设置填写单价」
@@ -177,13 +287,13 @@ export function Dashboard() {
   let body: React.ReactNode;
   if (load === 'loading') {
     body = showSpinner ? <div className="dempty" role="status"><RefreshCw className="icon spin" aria-hidden="true" /><span>正在读取统计数据…</span></div> : null;
-  } else if (load === 'error') {
+  } else if (load === 'error' && !partial) {
     body = (
       <div className="dempty" role="alert">
         <CircleAlert className="icon" aria-hidden="true" />
         <b>无法获取统计数据</b>
-        <span>后台统计服务无响应，请点击重试；若仍异常，可从托盘菜单退出 TokenDock 后重新启动。</span>
-        <button className="btn" onClick={() => { setLoad('loading'); void fetchAll(query); }}>重新读取</button>
+        <span>后台统计服务无响应，请点击重新读取；若仍异常，可从托盘菜单退出 TokenDock 后重新启动。</span>
+        <button className="btn" onClick={() => { setLoad('loading'); void fetchAll(); }}>重新读取</button>
       </div>
     );
   } else if (empty) {
@@ -195,8 +305,27 @@ export function Dashboard() {
     body = (
       <>
         {banner}
+        {tab === 'overview' && overview && overviewFailed && (
+          <div className="dnote" role="status"><CircleAlert className="icon" aria-hidden="true" />
+            <span><b>概览刷新失败</b>　下面是上次读到的数据。<button className="linkbtn" onClick={() => void fetchOverview()}>重新读取</button></span>
+          </div>
+        )}
         {tab === 'overview' && overview && <Overview data={overview} onTip={onTip} feeNote={feeNote} />}
-        {trends && <Trends active={tab === 'trends'} data={trends} query={query} onQuery={setQuery} onTip={onTip} feeNote={feeNote} />}
+        {tab === 'overview' && !overview && (
+          <div className="dempty" role="alert">
+            <CircleAlert className="icon" aria-hidden="true" />
+            <b>无法获取统计数据</b>
+            <span>后台统计服务无响应，请点击重新读取；若仍异常，可从托盘菜单退出 TokenDock 后重新启动。</span>
+            <button className="btn" onClick={() => void fetchOverview()}>重新读取</button>
+          </div>
+        )}
+        {trends && <Trends active={tab === 'trends'} data={trends} tiers={tiers} query={query} onQuery={setQuery} onTip={onTip} feeNote={feeNote}
+          failed={trendsFailed} onRetry={() => void fetchTrends(query)} />}
+        {tab === 'trends' && !trends && (trendsFailed
+          ? <div className="dempty" role="alert"><b>无法获取统计数据</b><span>后台统计服务无响应，请点击重新读取；若仍异常，可从托盘菜单退出 TokenDock 后重新启动。</span><button className="btn" onClick={() => void fetchTrends(query)}>重新读取</button></div>
+          : <div className="chart chart-wait" role="status"><RefreshCw className="icon spin" aria-hidden="true" /><span>正在读取…</span></div>)}
+        {tab === 'share' && <Share data={share} dataAt={shareAt} state={shareState} query={shareQuery} onQuery={setShareQuery} tiers={tiers} onTip={onTip} feeNote={feeNote}
+          onRetry={() => void fetchShare(shareQuery.range)} onOpenPricing={() => api.openSettings('pricing')} />}
       </>
     );
   }
@@ -214,9 +343,9 @@ export function Dashboard() {
       </header>
       {!bare && (
         <div className="dtabs" role="tablist" aria-label="仪表盘页面" onKeyDown={onTabKey}>
-          {(['overview', 'trends'] as const).map((t) => (
-            <button key={t} role="tab" id={`dtab-${t}`} data-tab={t} aria-selected={tab === t} aria-controls="dpanel" tabIndex={tab === t ? 0 : -1} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
-              {t === 'overview' ? '概览' : '趋势'}
+          {TABS.map(([t, text]) => (
+            <button key={t} role="tab" id={`dtab-${t}`} data-tab={t} aria-selected={tab === t} aria-controls="dpanel" tabIndex={tab === t ? 0 : -1} className={tab === t ? 'on' : ''} onClick={() => openTab(t)}>
+              {text}
             </button>
           ))}
         </div>
@@ -227,8 +356,8 @@ export function Dashboard() {
         <div className="dtip" ref={tipRef} role="tooltip">
           <div className="t1">{tip.title}</div>
           {tip.sub && <div className="t2">{tip.sub}</div>}
-          {tip.rows.map((r) => (
-            <div className="tr" key={r.label}>{r.color && <i className="sw" style={{ background: r.color }} />}<span>{r.label}</span><b>{r.value}</b></div>
+          {tip.rows.map((r, i) => (
+            <div className="tr" key={`${i}-${r.label}`}>{r.color && <i className="sw" style={{ background: r.color }} />}<span>{r.label}</span><b>{r.value}</b></div>
           ))}
         </div>
       )}

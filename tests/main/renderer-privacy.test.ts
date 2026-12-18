@@ -541,6 +541,38 @@ it('Claude 插件状态和安装的 IPC 只接受设置窗口的主帧', async (
   }
 });
 
+it('百分比 IPC 拒绝非主帧和非法范围，只转发六档时间；趋势仍只接受五档', async () => {
+  await startMain(true);
+  openFrom(windowFor('dock'), IPC.openDashboard);
+  const sender = windowFor('dashboard').webContents;
+  const event = { sender, senderFrame: sender.mainFrame };
+  const share = handle.mock.calls.find(([name]) => name === IPC.getShare)![1];
+  const trends = handle.mock.calls.find(([name]) => name === IPC.getTrends)![1];
+  core.postMessage.mockClear();
+  expect(() => share({ sender, senderFrame: { ...sender.mainFrame } }, '1d')).toThrow('拒绝');
+  for (const range of ['2d', 'ALL', 1, { range: '7d' }, ['1d'], null, undefined]) {
+    expect(() => share(event, range)).toThrow('查询参数不对');
+  }
+  const trendQuery = { chart: 'bars', groupBy: 'tool' };
+  expect(() => trends(event, { ...trendQuery, range: '1d' })).toThrow('趋势查询参数不对');
+  expect(core.postMessage).not.toHaveBeenCalled();
+
+  for (const range of ['1d', '7d', '30d', '90d', '1y', 'all']) {
+    const response = share(event, range);
+    const msg = core.postMessage.mock.lastCall![0];
+    expect(msg).toEqual({ type: 'query', id: expect.any(Number), query: { kind: 'share', range } });
+    core.emit('message', { type: 'queryDone', id: msg.id, ok: true, result: { range } });
+    await expect(response).resolves.toEqual({ range });
+    if (range === '1d') continue;
+    const query = { ...trendQuery, range };
+    const trendResponse = trends(event, query);
+    const trendMsg = core.postMessage.mock.lastCall![0];
+    expect(trendMsg.query).toEqual({ kind: 'trends', query });
+    core.emit('message', { type: 'queryDone', id: trendMsg.id, ok: true, result: { query } });
+    await expect(trendResponse).resolves.toEqual({ query });
+  }
+});
+
 it('四个检查更新的 IPC 只接受设置窗口主帧，状态只推给设置窗口', async () => {
   await startMain(true);
   const dock = windowFor('dock');

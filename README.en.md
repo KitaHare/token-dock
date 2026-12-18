@@ -42,9 +42,10 @@ Click the 「打开仪表盘」(Open dashboard) chart button on the floating bar
   - Number of Codex reset cards;
   - Active sessions: title, model, subagent count, and context usage.
 - **Dashboard**:
-  - Overview: Total tokens, total cost, active days, daily usage heatmap, and breakdown by model and by tool (grouped into Claude, GPT, Gemini, DeepSeek, and Other; usage from Zed, and from Claude Code when it is routed to another provider's models, is grouped by model name, with unrecognized models under Other);
-  - In addition to Claude Code, Codex, and Antigravity, it also tracks usage from the built-in Agent in the [Zed](https://zed.dev) editor;
-  - Trends: Bar or line charts, with time ranges from 7 days to All time.
+  - 「概览」(Overview): Total tokens, total cost, active days, daily usage heatmap, and breakdown by model and by tool (grouped into Claude, GPT, Gemini, DeepSeek, and Other; usage from Zed, and from Claude Code when it is routed to another provider's models, is grouped by model name, with unrecognized models under Other);
+  - 「趋势」(Trends): Bar or line charts, with time ranges from 7 days to All time; in the 「按模型」(By model) bar chart, models from the same provider are stacked together and shaded from dark to light by unit-price tier, with the legend grouped by provider;
+  - 「百分比」(Share): Donut chart and list showing usage share by tool or by model, and by tokens or cost, with time ranges from 1 day (since 00:00 today) to All time; per-model colors stay consistent across all three tabs;
+  - In addition to Claude Code, Codex, and Antigravity, it also tracks usage from the built-in Agent in the [Zed](https://zed.dev) editor.
 - **Cost**:
   - Converted to USD using LiteLLM's public pricing table, updated once daily;
   - Calculated at API rates, not your actual subscription cost.

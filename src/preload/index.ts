@@ -35,6 +35,7 @@ const api: TokenDockApi = {
   dashboardMinHeight: (height) => ipcRenderer.send(IPC.dashboardMinHeight, height),
   getOverview: () => ipcRenderer.invoke(IPC.getOverview),
   getTrends: (query) => ipcRenderer.invoke(IPC.getTrends, query),
+  getShare: (range) => ipcRenderer.invoke(IPC.getShare, range),
   getPricing: () => ipcRenderer.invoke(IPC.getPricing),
   syncPricing: () => ipcRenderer.invoke(IPC.syncPricing),
   setPriceOverride: (model, per1M) => ipcRenderer.invoke(IPC.setPriceOverride, model, per1M),

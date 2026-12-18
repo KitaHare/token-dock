@@ -216,6 +216,8 @@ export interface OverviewData {
   /** 按 token 从多到少，全部列出（界面自己合「其他 N 个」）。 */
   byModel: BreakdownItem[];
   byTool: BreakdownItem[];
+  /** 全部历史用过的每个模型（键同 byModel 的 id，未知模型为 'unknown'）的级别（R-042）。 */
+  modelTiers: Record<string, ModelTier>;
   /** Q-001 退路：Gemini 没计入时 included = false，reason 是给用户看的中文。 */
   gemini: { included: boolean; reason: string | null };
 }
@@ -243,6 +245,45 @@ export interface TrendsData {
   /** 图例：整个范围里每一组的合计，按 token 从多到少。 */
   series: BreakdownItem[];
   bars: TrendBar[];
+  gemini: { included: boolean; reason: string | null };
+}
+
+/** 百分比页时间范围：比趋势多「1 天」（本机今天 0 点至今）；趋势仍是 TrendRange（N-019）。 */
+export type ShareRange = '1d' | TrendRange;
+
+/**
+ * 某模型在本家里的级别（R-042）：全部历史用过的模型 + 当前生效单价，不随时间范围变。
+ * 前端按它上色：rank 决定先后，pos / steps 决定深浅（design/21-dashboard-share/draft-2/palette.js）。
+ */
+export interface ModelTier {
+  tool: UsageToolId;
+  /** 0 = 本家单价最高（最深），到 count - 1（最浅）。 */
+  rank: number;
+  /** 本家全部历史用过的模型数。 */
+  count: number;
+  /** 有没有生效单价（含手填）。 */
+  priced: boolean;
+  /** 0–1：本家色阶上的位置（0 最深）。按 rank 依次走：相邻两个同价位走 0.35 步，否则走 1 步；pos = 走到这一个的步数 ÷ steps；steps 为 0 时 pos = 0。 */
+  pos: number;
+  /** 本家从第一个走到最后一个的总步数；本家只有 1 个模型时为 0。 */
+  steps: number;
+}
+
+export interface ShareItem extends BreakdownItem {
+  /** 0–100：这一项费用占这段时间「有单价部分」费用合计的比例；这一项 costUsd 为 null、或合计为 0 时为 null。 */
+  costSharePercent: number | null;
+}
+
+export interface ShareData {
+  range: ShareRange;
+  generatedAt: string;
+  /** 时间段第一天（本地日期 YYYY-MM-DD）；1d 时就是今天。 */
+  from: string;
+  totalTokens: number;
+  totalCost: CostSummary;
+  /** 这段时间有用量的项，按 token 从多到少（同 breakdownItems 排序）；显示顺序由前端定。 */
+  byTool: ShareItem[];
+  byModel: ShareItem[];
   gemini: { included: boolean; reason: string | null };
 }
 
@@ -362,6 +403,7 @@ export interface TokenDockApi {
   dashboardMinHeight(height: number): void;
   getOverview(): Promise<OverviewData>;
   getTrends(query: TrendsQuery): Promise<TrendsData>;
+  getShare(range: ShareRange): Promise<ShareData>;
   getPricing(): Promise<PricingState>;
   syncPricing(): Promise<PricingState>;
   /** per1M 为 null 时删掉手填的单价。 */
@@ -421,6 +463,7 @@ export const IPC = {
   dashboardMinHeight: 'window:dashboardMinHeight',
   getOverview: 'dashboard:getOverview',
   getTrends: 'dashboard:getTrends',
+  getShare: 'dashboard:getShare',
   getPricing: 'pricing:get',
   syncPricing: 'pricing:sync',
   setPriceOverride: 'pricing:setOverride',

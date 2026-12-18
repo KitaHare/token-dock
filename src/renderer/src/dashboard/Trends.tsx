@@ -1,10 +1,14 @@
 // 仪表盘 · 趋势（R-008）：共用用量桶的 SVG 堆叠柱状图和分色折线图。
-import { useEffect, useMemo, useRef, useState } from 'react';
+// 按模型时同一家挨在一起、家里按级别由深到浅（R-039、R-042；设计定稿 design/21-dashboard-share/draft-2）。
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import type { BreakdownItem, TrendBar, TrendRange, TrendsData, TrendsQuery } from '@shared/contracts';
+import type { BreakdownItem, ModelTier, TrendBar, TrendRange, TrendsData, TrendsQuery } from '@shared/contracts';
 import { formatTokens, formatUsd } from '@shared/format';
 import { Seg } from './Seg';
-import { TOOL_COLORS, md, mdShort, modelColors, seriesLabel, weekday, type ShowTip } from './shared';
+import { md, mdShort, seriesLabel, weekday, type ShowTip } from './shared';
+import { TOOL_NAMES, itemColor } from './palette';
+import { familyCost, groupByFamily, topByTokens } from './grouping';
+import { pctText } from './donut';
 
 const RANGE_NAMES: Record<TrendRange, string> = { '7d': '最近 7 天', '30d': '最近 30 天', '90d': '最近 90 天', '1y': '最近 1 年', all: '全部时间' };
 const DEFAULT_MODEL_LINES = 6;
@@ -91,12 +95,24 @@ function Chart({ data, query, series, useFullTotals, colors, onTip }: {
   const aria = `${RANGE_NAMES[query.range]}${query.groupBy === 'tool' ? '按工具' : '按模型'}${weekly ? '每周' : '每天'}用量的${isLine ? '折线图' : '堆叠柱状图'}`;
   const hovered = isLine && hoverIdx !== null ? items[hoverIdx] : undefined;
 
+  /** 鼠标停在哪一桶：数据刷新、重新定价后用新数字和新颜色重出提示条（审查第 2 轮第 3 条） */
+  const lastTip = useRef<{ start: string; at: { clientX: number; clientY: number } } | null>(null);
+  useEffect(() => {
+    const t = lastTip.current;
+    if (!t) return;
+    const i = items.findIndex((b) => b.start === t.start);
+    if (i < 0) clearHover();
+    else showBucketTip(items[i]!, i, t.at);
+  }, [items, series, colors, bucketTotals]); // eslint-disable-line react-hooks/exhaustive-deps
+
   function clearHover() {
+    lastTip.current = null;
     setHoverIdx(null);
     onTip(null);
   }
 
-  function showBucketTip(b: TrendBar, i: number, e: React.MouseEvent<SVGRectElement>) {
+  function showBucketTip(b: TrendBar, i: number, e: { clientX: number; clientY: number }) {
+    lastTip.current = { start: b.start, at: { clientX: e.clientX, clientY: e.clientY } };
     if (isLine) setHoverIdx(i);
     const { tokens, cost } = bucketTotals[i]!;
     const rows = series.map((s) => ({ s, tokens: tokensFor(b, s.id) }))
@@ -177,13 +193,18 @@ function sameTrendView(a: TrendsQuery, b: TrendsQuery): boolean {
   return a.groupBy === b.groupBy && a.chart === b.chart && a.range === b.range;
 }
 
-export function Trends({ active, data, query, onQuery, onTip, feeNote }: {
+export function Trends({ active, data, tiers, query, onQuery, onTip, feeNote, failed = false, onRetry }: {
   active: boolean;
   data: TrendsData;
+  /** 概览给的级别表：按模型时决定先后和颜色。 */
+  tiers: Record<string, ModelTier>;
   query: TrendsQuery;
   onQuery: (q: TrendsQuery) => void;
   onTip: ShowTip;
   feeNote: (unpriced: string[], unknownTokens: number, extra?: string) => React.ReactNode;
+  /** 换了筛选后这一路没读到（三路分开取数，不影响概览和百分比）。 */
+  failed?: boolean;
+  onRetry?: () => void;
 }) {
   const [selected, setSelected] = useState<string[] | null>(null);
   const legendRef = useRef<HTMLDivElement | null>(null);
@@ -197,21 +218,27 @@ export function Trends({ active, data, query, onQuery, onTip, feeNote }: {
     legendRef.current?.querySelector<HTMLElement>('.lrow')?.focus();
   });
   const limitModels = query.chart === 'line' && query.groupBy === 'model' && data.series.length > DEFAULT_MODEL_LINES;
-  const defaultSeries = useMemo(() => limitModels ? data.series.slice(0, DEFAULT_MODEL_LINES) : data.series,
-    [data.series, limitModels]);
+  // 显示顺序：家按这段时间合计从多到少（柱子最底下），家里按级别（R-039）；图例同序
+  const groups = useMemo(() => groupByFamily(data.series, data.query.groupBy, tiers, (s) => s.tokens), [data.series, data.query.groupBy, tiers]);
+  const ordered = useMemo(() => groups.flatMap((g) => g.items), [groups]);
+  // 折线按模型默认只显示用量前 6 个（显式按用量选，和显示顺序无关）
+  const defaultSeries = useMemo(() => {
+    if (!limitModels) return ordered;
+    const top = topByTokens(data.series, DEFAULT_MODEL_LINES);
+    return ordered.filter((s) => top.has(s.id));
+  }, [data.series, ordered, limitModels]);
   const visibleSeries = useMemo(() => {
     if (selected === null) return defaultSeries;
     const ids = new Set(selected);
-    return data.series.filter((s) => ids.has(s.id));
-  }, [data.series, defaultSeries, selected]);
+    return ordered.filter((s) => ids.has(s.id));
+  }, [ordered, defaultSeries, selected]);
+
+  // 颜色固定：只看级别表，筛选、换时间范围都不变（R-042）。记住结果：图表据它判断要不要重出提示条
+  const colors = useMemo(() => Object.fromEntries(data.series.map((s) => [s.id, itemColor(s, data.query.groupBy, tiers)])), [data.series, data.query.groupBy, tiers]);
 
   if (!active) return null;
 
-  const colors = query.groupBy === 'tool'
-    ? Object.fromEntries(data.series.map((s) => [s.id, TOOL_COLORS[s.tool]]))
-    : query.chart === 'line'
-      ? { ...modelColors(data.series), ...modelColors(visibleSeries) }
-      : modelColors(data.series);
+  const rangeTokens = data.series.reduce((sum, s) => sum + s.tokens, 0);
   const visibleIds = new Set(visibleSeries.map((s) => s.id));
 
   function toggle(id: string) {
@@ -278,6 +305,8 @@ export function Trends({ active, data, query, onQuery, onTip, feeNote }: {
       {ready ? (
         <Chart data={data} query={query} series={visibleSeries}
           useFullTotals={selected === null && !limitModels} colors={colors} onTip={onTip} />
+      ) : failed ? (
+        <div className="dempty" role="alert"><b>无法获取统计数据</b><span>后台统计服务无响应，请点击重新读取；若仍异常，可从托盘菜单退出 TokenDock 后重新启动。</span><button className="btn" onClick={onRetry}>重新读取</button></div>
       ) : (
         <div className="chart chart-wait" role="status"><RefreshCw className="icon spin" aria-hidden="true" /><span>正在读取…</span></div>
       )}
@@ -288,19 +317,32 @@ export function Trends({ active, data, query, onQuery, onTip, feeNote }: {
             <span className="num">token</span><span className="num">费用</span><span className="num">占比</span>
           </div>
           <div className="legend" ref={legendRef}>
-            {data.series.map((s) => {
-              const on = visibleIds.has(s.id);
-              return (
-                <button key={s.id} className={`lrow${on ? '' : ' off'}`} aria-pressed={on}
-                  onClick={(e) => handleLegendClick(s.id, e.detail)}>
-                  <span className="lsw" style={{ background: colors[s.id] }} />
-                  <span className="lname">{seriesLabel(s, query.groupBy)}</span>
-                  <span className="ltok num">{formatTokens(s.tokens)}</span>
-                  <span className="lcost num">{formatUsd(s.costUsd)}</span>
-                  <span className="lpct num">{s.sharePercent.toFixed(1)}%</span>
-                </button>
-              );
-            })}
+            {groups.map((g) => (
+              <Fragment key={g.tool}>
+                {/* 按模型时每家一行小标题：家名和这家的合计（不能点，R-039） */}
+                {query.groupBy === 'model' && (
+                  <div className="lgroup">
+                    <span className="gname">{TOOL_NAMES[g.tool]}</span>
+                    <span className="num">{formatTokens(g.total)}</span>
+                    <span className="num gcost">{formatUsd(familyCost(g.items))}</span>
+                    <span className="num">{pctText(rangeTokens ? (100 * g.total) / rangeTokens : 0)}</span>
+                  </div>
+                )}
+                {g.items.map((s) => {
+                  const on = visibleIds.has(s.id);
+                  return (
+                    <button key={s.id} className={`lrow${on ? '' : ' off'}`} aria-pressed={on}
+                      onClick={(e) => handleLegendClick(s.id, e.detail)}>
+                      <span className="lsw" style={{ background: colors[s.id] }} />
+                      <span className="lname">{seriesLabel(s, query.groupBy)}</span>
+                      <span className="ltok num">{formatTokens(s.tokens)}</span>
+                      <span className="lcost num">{formatUsd(s.costUsd)}</span>
+                      <span className="lpct num">{pctText(s.sharePercent)}</span>
+                    </button>
+                  );
+                })}
+              </Fragment>
+            ))}
           </div>
           {feeNote(unpriced, unknownTokens, weeklyNote)}
         </>

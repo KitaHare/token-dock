@@ -16,6 +16,7 @@
 - 单价：手填（没有长上下文阶梯）→ 原名 → 按厂商加 anthropic/、openai/、gemini/、deepseek/（其他不加）→ 依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试；配不上就没单价。
   缺的单价：缓存读 → 输入；缓存写 → 输入；1 小时缓存写 → 缓存写。输入侧超过 *_above_<N>k_tokens 门槛的那次请求整次用阶梯价。
 - 柱状和折线共用分桶：7 / 30 / 90 天按本机时区的日历日，1 年和全部按周，周一开头。
+- 选填的 share 和 overview.modelTiers：指定 --data-dir 时从该目录的库只读提取用量，否则复用独立读出的日志。百分比按本地日截断，级别按全部历史和生效基础单价算。
 - 导出时日志还在写：每项都在「概览生成前 3 分钟」和「导出时刻」两个截止点各算一次，TokenDock 的数要落在两者之间；已经过完的日子两者相等，必须一模一样。
 用法：python -I scripts/verify-dashboard.py [--data 导出文件] [--data-dir TokenDock 数据目录] [--prices LiteLLM 原始 JSON] [--out 结果文件]；--self-test 只跑自测
 - 单价读 TokenDock 这次实际用的那份价格表（数据目录里的价格缓存，或内置表）和库里的手填单价；给了 --prices 时另外核对缓存里用到的条目和原始表一致。
@@ -32,6 +33,7 @@ import sqlite3
 import sys
 import tempfile
 import urllib.request
+from collections import Counter, defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location('verify_totals', os.path.join(HERE, 'verify-totals.py'))
@@ -46,9 +48,13 @@ PREFIX = {'claude': 'anthropic/', 'codex': 'openai/', 'gemini': 'gemini/', 'deep
 
 def tool_id(e):
     """分组和查价共用的厂商：Codex 和 Antigravity 按工具本身，Claude Code 和 Zed 按模型名，认不出的算 other。"""
-    if e.tool in TOOL_ID:
-        return TOOL_ID[e.tool]
-    name = e.model.lower()
+    return vendor(e.tool, e.model)
+
+
+def vendor(tool, model):
+    if tool in TOOL_ID:
+        return TOOL_ID[tool]
+    name = model.lower()
     if 'deepseek' in name:
         return 'deepseek'
     if re.search(r'claude|anthropic', name):
@@ -60,9 +66,18 @@ def tool_id(e):
     return 'other'
 
 
+def is_unknown(model):
+    return model == 'unknown' or re.fullmatch(r'gemini-model-\d+', model) is not None
+
+
+def model_id(e):
+    return 'unknown' if is_unknown(e.model) else e.model
+
+
 SUFFIXES = [r'-tiered-(?:low|medium|high)$', r'-(?:n|low|medium|high|minimal|thinking|preview|latest)$', r'-(?:\d{8}|\d{4}-\d{2}-\d{2})$']
 MODEL_NAME = re.compile(r'[A-Za-z0-9._:/-]{1,80}')
 LAG_MS = 180_000
+DAYS = {'1d': 1, '7d': 7, '30d': 30, '90d': 90, '1y': 365}
 
 
 class Ev:
@@ -483,6 +498,17 @@ def read_overrides(db_path):
     return {m: {'input': i, 'output': o, 'cacheRead': r, 'cacheWrite': w, 'cacheWrite1h': w1} for m, i, o, r, w, w1 in rows}
 
 
+def read_usage(db_path, cutoff):
+    """只取分组、时间和计费字段。每条记录独立判定长上下文档位。"""
+    con = sqlite3.connect('file:' + urllib.request.pathname2url(os.path.abspath(db_path)) + '?mode=ro', uri=True)
+    try:
+        rows = con.execute('SELECT tool, model, ts, uncachedInput, cacheWrite5m, cacheWrite1h, cacheRead, output '
+                           'FROM usage_events WHERE ts < ?', (cutoff,))
+        return [Ev(*row) for row in rows]
+    finally:
+        con.close()
+
+
 # ---------- 汇总 ----------
 
 def local(ts):
@@ -491,6 +517,10 @@ def local(ts):
 
 def monday(d):
     return d - dt.timedelta(days=d.weekday())
+
+
+def range_start(rng, today, first_day):
+    return first_day if rng == 'all' else today - dt.timedelta(days=DAYS[rng] - 1)
 
 
 class Tot:
@@ -524,7 +554,7 @@ def group(events, costs, keyfn):
     return out
 
 
-def overview(events, costs, today):
+def overview(events, costs, today, model_key=model_id):
     total = group(events, costs, lambda e: 0).get(0, Tot())
     days = group(events, costs, lambda e: local(e.ts).date())
     active = sorted(d for d, t in days.items() if t.tokens > 0)
@@ -534,7 +564,7 @@ def overview(events, costs, today):
         streak, d = streak + 1, d - dt.timedelta(days=1)
     ts = sorted(e.ts for e in events)
     active_ms = sum(b - a for a, b in zip(ts, ts[1:]) if b - a <= 300_000)
-    models = group(events, costs, lambda e: e.model)
+    models = group(events, costs, model_key)
     top = max(models.items(), key=lambda kv: kv[1].tokens)[0] if models else None
     heat_start = monday(today) - dt.timedelta(weeks=52)
     heat = [(heat_start + dt.timedelta(days=i)) for i in range((today - heat_start).days + 1)]
@@ -547,20 +577,17 @@ def overview(events, costs, today):
     }
 
 
-def trend(events, costs, group_by, rng, today, first_day):
+def trend(events, costs, group_by, rng, today, first_day, model_key=model_id):
     weekly = rng in ('1y', 'all')
     # 范围 = 最近 7 / 30 / 90 / 365 个本地日（含今天）或从第一条记录那天起；按周分桶时第一周只算落在范围里的天（派活单 06 第 5 条）
-    if rng == 'all':
-        start = first_day
-    else:
-        start = today - dt.timedelta(days={'7d': 7, '30d': 30, '90d': 90, '1y': 365}[rng] - 1)
+    start = range_start(rng, today, first_day)
     bucket_of = (lambda d: monday(d)) if weekly else (lambda d: d)
     series, buckets, per_series = {}, {}, {}
     for e, cost in zip(events, costs):
         day = local(e.ts).date()
         if not start <= day <= today:
             continue
-        sid = tool_id(e) if group_by == 'tool' else e.model
+        sid = tool_id(e) if group_by == 'tool' else model_key(e)
         series.setdefault(sid, Tot()).add(e, cost)
         b = bucket_of(day)
         buckets.setdefault(b, Tot()).add(e, cost)
@@ -578,6 +605,68 @@ def trend(events, costs, group_by, rng, today, first_day):
         }
         b += dt.timedelta(weeks=1) if weekly else dt.timedelta(days=1)
     return out
+
+
+def share_rows(amounts):
+    """费用分母只包括有单价的部分，免费模型在分母为正时占 0%。"""
+    tokens = sum(t for t, _ in amounts.values())
+    usd = sum(c for _, c in amounts.values() if c is not None)
+    return {key: {'tokens': t, 'costUsd': c, 'sharePercent': 100 * t / tokens,
+                  'costSharePercent': 100 * c / usd if c is not None and usd > 0 else None}
+            for key, (t, c) in amounts.items()}
+
+
+def share(events, costs, rng, today, included):
+    first_day = today
+    if rng == 'all':
+        first = min((e.ts for e in events if included or e.tool != 'antigravity'), default=None)
+        if first is not None:
+            first_day = local(first).date()
+    start = range_start(rng, today, first_day)
+    total = Tot()
+    groups = {'byTool': defaultdict(Tot), 'byModel': defaultdict(Tot)}
+    for e, cost in zip(events, costs):
+        if not e.tokens or (not included and e.tool == 'antigravity') or not start <= local(e.ts).date() <= today:
+            continue
+        total.add(e, cost)
+        groups['byTool'][tool_id(e)].add(e, cost)
+        groups['byModel'][model_id(e)].add(e, cost)
+    out = {'from': start.isoformat(), 'totalTokens': total.tokens, 'totalCost': total.cost}
+    for name, rows in groups.items():
+        out[name] = share_rows({key: (row.tokens, row.cost) for key, row in rows.items()})
+    return out
+
+
+def model_tiers(events, prices, today, included):
+    """按厂商分组，但按原始工具查价。同一个厂商可能合并多个原始工具。"""
+    tools, vendors = defaultdict(Counter), defaultdict(Counter)
+    for e in events:
+        if not e.tokens or (not included and e.tool == 'antigravity') or local(e.ts).date() > today:
+            continue
+        model = model_id(e)
+        tools[model][e.tool] += e.tokens
+        vendors[model][tool_id(e)] += e.tokens
+
+    def most_used(counts):
+        return min(counts, key=lambda key: (-counts[key], key))
+
+    families = defaultdict(list)
+    for model, counts in tools.items():
+        entry = None if model == 'unknown' else prices.entry(vendor(most_used(counts), model), model)
+        # 单价非负，缺价排在免费模型之后。只用基础价，手填已在 entry 中优先。
+        price = (entry['output'], entry['input']) if entry else (-1, -1)
+        families[most_used(vendors[model])].append((price, sum(counts.values()), model))
+
+    tiers = {}
+    for tool, family in families.items():
+        family.sort(key=lambda row: (-row[0][0], -row[0][1], -row[1], row[2]))
+        distances = [0]
+        for a, b in zip(family, family[1:]):
+            distances.append(distances[-1] + (35 if a[0] == b[0] else 100))
+        for rank, (price, _, model) in enumerate(family):
+            tiers[model] = {'tool': tool, 'rank': rank, 'count': len(family), 'priced': price[0] >= 0,
+                            'pos': distances[rank] / distances[-1] if distances[-1] else 0, 'steps': distances[-1] / 100}
+    return tiers
 
 
 # ---------- 比较 ----------
@@ -607,6 +696,11 @@ def series_cost_within(app, lo, hi):
     return hi is not None and within(app, 0 if lo is None else lo, hi)
 
 
+def unpriced_for_export(names, row):
+    # 有 unknownTokens 的导出单列未知模型的用量，缺价名单只列能填单价的模型。
+    return {m for m in names if 'unknownTokens' not in row or not is_unknown(m)}
+
+
 def compare_tots(label, app_items, lo, hi):
     bad = []
     ids = {i['id'] for i in app_items}
@@ -615,9 +709,86 @@ def compare_tots(label, app_items, lo, hi):
         bad.append({'多出': sorted(ids - want), '缺少': sorted(want - ids)})
     for item in app_items:
         L, H = lo.get(item['id'], Tot()), hi.get(item['id'], Tot())
-        if not within(item['tokens'], L.tokens, H.tokens) or not within(item['costUsd'], L.cost, H.cost) or set(item['unpricedModels']) not in (L.unpriced, H.unpriced):
-            bad.append({'id': item['id'], 'TokenDock': [item['tokens'], item['costUsd'], item['unpricedModels']], '核对': [[L.tokens, L.cost], [H.tokens, H.cost], sorted(H.unpriced)]})
+        missing = (unpriced_for_export(L.unpriced, item), unpriced_for_export(H.unpriced, item))
+        if not within(item['tokens'], L.tokens, H.tokens) or not within(item['costUsd'], L.cost, H.cost) or set(item['unpricedModels']) not in missing:
+            bad.append({'id': item['id'], 'TokenDock': [item['tokens'], item['costUsd'], item['unpricedModels']], '核对': [[L.tokens, L.cost], [H.tokens, H.cost], sorted(missing[1])]})
     check(label, not bad, bad[:5] or {'条数': len(app_items)})
+
+
+def share_group_errors(rows, lo, hi, tokens, usd):
+    amounts = {r['id']: (r['tokens'], r['costUsd']) for r in rows}
+    if len(amounts) != len(rows) or not lo.keys() <= amounts.keys() <= hi.keys():
+        return [{'缺少': sorted(lo.keys() - amounts.keys()), '多出': sorted(amounts.keys() - hi.keys()),
+                 '重复': len(rows) - len(amounts)}]
+    bad = []
+    for key, (t, c) in amounts.items():
+        lower, upper = lo.get(key, {}), hi[key]
+        # 用量恰好等于某个截止点时，费用也要和这一个截止点一致（包括 null）。
+        if t == upper['tokens']:
+            cost_ok = within(c, upper['costUsd'], upper['costUsd'])
+        elif t == lower.get('tokens'):
+            cost_ok = within(c, lower['costUsd'], lower['costUsd'])
+        else:
+            cost_ok = series_cost_within(c, lower.get('costUsd'), upper['costUsd'])
+        if t <= 0 or not within(t, lower.get('tokens', 0), upper['tokens']) or not cost_ok:
+            bad.append({'id': key, 'TokenDock': [t, c], '核对': [lower, upper]})
+    costs = [c for _, c in amounts.values() if c is not None]
+    cost_sum = sum(costs) if costs or not rows else None
+    if sum(t for t, _ in amounts.values()) != tokens or not within(usd, cost_sum, cost_sum):
+        bad.append('分组用量或费用之和与总计不符')
+    if bad:
+        return bad
+
+    # 两个截止点间可能多家同时增长，占比不一定单调。只有在用量变化时才按已逐项核过的当时数重算。
+    expected = hi if lo == hi else share_rows(amounts)
+    for field in ('sharePercent', 'costSharePercent'):
+        for row in rows:
+            want = expected[row['id']][field]
+            if field not in row or not within(row[field], want, want):
+                bad.append({'id': row['id'], '字段': field, 'TokenDock': row.get(field), '核对': want})
+        values = [r[field] for r in rows if r.get(field) is not None]
+        if values and not within(sum(values), 100.0, 100.0):
+            bad.append({field + ' 之和': sum(values)})
+    return bad
+
+
+def tier_errors(app, expected):
+    bad = []
+    for model in sorted(app.keys() | expected.keys()):
+        got, want = app.get(model), expected.get(model)
+        if (got is None or want is None or any(got.get(k) != want[k] for k in ('tool', 'rank', 'count'))
+                or got.get('priced') is not want['priced']
+                or any(not isnum(got.get(k)) or not within(got[k], want[k], want[k]) for k in ('pos', 'steps'))):
+            bad.append({'模型': model, 'TokenDock': got, '核对': want})
+    return bad
+
+
+def check_share_and_tiers(data, prices, lo_ev, lo_cs, events, costs):
+    overview_app = data['overview']
+    if 'modelTiers' in overview_app:
+        today = local(parse_ts(overview_app['generatedAt'])).date()
+        included = overview_app['gemini']['included']
+        tiers = overview_app['modelTiers']
+        bad = tier_errors(tiers, model_tiers(events, prices, today, included))
+        # 新增模型或同价模型换位时，整张表也可以与较早的截止点一致。
+        if bad and not tier_errors(tiers, model_tiers(lo_ev, prices, today, included)):
+            bad = []
+        check('概览 · 模型级别（厂商、排名、数量、定价、位置和步数）', not bad, bad[:5] or {'模型数': len(tiers)})
+
+    for rng, app in data.get('share', {}).items():
+        today = local(parse_ts(app['generatedAt'])).date()
+        included = app['gemini']['included']
+        lo, hi = share(lo_ev, lo_cs, rng, today, included), share(events, costs, rng, today, included)
+        tokens, usd = app['totalTokens'], app['totalCost']['usd']
+        lower_usd = lo['totalCost'] if lo['totalTokens'] else None
+        ok = (app['range'] == rng and app['from'] in (lo['from'], hi['from'])
+              and within(tokens, lo['totalTokens'], hi['totalTokens'])
+              and (usd == 0 if tokens == 0 else series_cost_within(usd, lower_usd, hi['totalCost'])))
+        check(f'百分比 {rng} · 起点、总用量和总费用', ok, {'TokenDock': [app['from'], tokens, usd],
+              '核对': [[s['from'], s['totalTokens'], s['totalCost']] for s in (lo, hi)]})
+        for name in ('byTool', 'byModel'):
+            bad = share_group_errors(app[name], lo[name], hi[name], tokens, usd)
+            check(f'百分比 {rng} · {name} 用量、费用和两种占比', not bad, bad[:5] or {'条数': len(app[name])})
 
 
 def price_row_errors(pricing, prices, events, lo_cut):
@@ -625,7 +796,7 @@ def price_row_errors(pricing, prices, events, lo_cut):
     totals = {}
     for ev in events:
         # 日志没写模型名的占位记录不在价格页列出。
-        if ev.model == 'unknown' or re.fullmatch(r'gemini-model-\d+', ev.model):
+        if is_unknown(ev.model):
             continue
         bounds = totals.setdefault((tool_id(ev), ev.model), [0, 0])
         if ev.ts < lo_cut:
@@ -682,7 +853,7 @@ def hand_cost(prices, events, model):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--data', default=os.path.join(HERE, '..', '..', 'evidence', 'build-2', 'dashboard-data.json'))
-    ap.add_argument('--data-dir', help='TokenDock 的数据目录（读价格缓存和库里的手填单价）；导出文件里带了价格副本时不用给')
+    ap.add_argument('--data-dir', help='TokenDock 的数据目录（读价格缓存、手填单价，并从库核对百分比和模型级别）；带价格副本时可省略')
     ap.add_argument('--prices', help='LiteLLM 原始价格表：可选，用来核对价格缓存里用到的条目')
     ap.add_argument('--out', default=os.path.join(HERE, '..', '..', 'evidence', 'build-2', 'verify-dashboard.json'))
     args = ap.parse_args()
@@ -737,10 +908,12 @@ def main():
 
     # 2) 概览
     today = local(gen).date()
-    L, H = overview(lo_ev, lo_cs, today), overview(events, costs, today)
+    model_key = model_id if 'unknownTokens' in ov_app['totalCost'] else lambda e: e.model
+    L, H = overview(lo_ev, lo_cs, today, model_key), overview(events, costs, today, model_key)
     check('概览 · 总 token', within(ov_app['totalTokens'], L['totalTokens'], H['totalTokens']), [ov_app['totalTokens'], L['totalTokens'], H['totalTokens']])
-    check('概览 · 总费用和没单价的模型', within(ov_app['totalCost']['usd'], L['totalCost'], H['totalCost']) and ov_app['totalCost']['unpricedModels'] == H['unpriced'],
-          [ov_app['totalCost'], L['totalCost'], H['totalCost'], H['unpriced']])
+    missing = sorted(unpriced_for_export(H['unpriced'], ov_app['totalCost']))
+    check('概览 · 总费用和没单价的模型', within(ov_app['totalCost']['usd'], L['totalCost'], H['totalCost']) and ov_app['totalCost']['unpricedModels'] == missing,
+          [ov_app['totalCost'], L['totalCost'], H['totalCost'], missing])
     for k in ('messages', 'activeDays', 'currentStreakDays'):
         check(f'概览 · {k}', within(ov_app[k], L[k], H[k]), [ov_app[k], L[k], H[k]])
     check('概览 · 活跃时长（分钟，允许差 1）', min(L['activeMinutes'], H['activeMinutes']) - 1 <= ov_app['activeMinutes'] <= max(L['activeMinutes'], H['activeMinutes']) + 1, [ov_app['activeMinutes'], L['activeMinutes'], H['activeMinutes']])
@@ -754,13 +927,24 @@ def main():
     compare_tots('概览 · 按工具（token、费用、没单价的模型）', ov_app['byTool'], L['byTool'], H['byTool'])
     compare_tots('概览 · 按模型（token、费用、没单价的模型）', ov_app['byModel'], L['byModel'], H['byModel'])
 
+    # 2b) 新导出可能只含部分范围，旧导出不需要这些字段或数据库。
+    if 'share' in data or 'modelTiers' in ov_app:
+        if args.data_dir:
+            usage = read_usage(os.path.join(args.data_dir, 'tokendock.db'), hi_cut)
+            priced = [prices.cost(e) for e in usage]
+            early = [e for e in usage if e.ts < lo_cut]
+            early_costs = [c for e, c in zip(usage, priced) if e.ts < lo_cut]
+            check_share_and_tiers(data, prices, early, early_costs, usage, priced)
+        else:
+            check_share_and_tiers(data, prices, lo_ev, lo_cs, events, costs)
+
     # 3) 趋势
     first_day = local(min(e.ts for e in events)).date()
     t_today = local(hi_cut).date()
     for key, t_app in data['trends'].items():
         q = t_app['query']
-        TL = trend(lo_ev, lo_cs, q['groupBy'], q['range'], t_today, first_day)
-        TH = trend(events, costs, q['groupBy'], q['range'], t_today, first_day)
+        TL = trend(lo_ev, lo_cs, q['groupBy'], q['range'], t_today, first_day, model_key)
+        TH = trend(events, costs, q['groupBy'], q['range'], t_today, first_day, model_key)
         compare_tots(f'趋势 {key} · 图例（每组 token、费用）', t_app['series'], TL['series'], TH['series'])
         rows = t_app['bars']
         fields = ('totalTokens', 'costUsd')
@@ -991,10 +1175,65 @@ def self_test():
            (daily['2026-11-24']['bySeries'], daily['2026-11-25']['bySeries']), ({'claude': 10}, {'claude': 20}))
     ov = overview(evs, cs, dt.date(2026, 11, 26))
     expect('概览：没单价的模型名单、连续天数（今天没用量从昨天数起）', (ov['unpriced'], ov['currentStreakDays'], ov['activeDays']), (['gpt-z'], 1, 2))
+
+    # 百分比只读计费字段。昨天、今天零点和截止点各放一条，GPT 里混合定价和未定价模型。
+    cutoff = midnight + hour
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'tokendock.db')
+        con = sqlite3.connect(path)
+        con.execute('CREATE TABLE usage_events (tool, model, ts, uncachedInput, cacheWrite5m, cacheWrite1h, cacheRead, output)')
+        con.executemany('INSERT INTO usage_events VALUES (?, ?, ?, ?, 0, 0, 0, 0)', [
+            ('claude', 'claude-x', midnight - 1, 10), ('claude', 'claude-x', midnight, 20),
+            ('codex', 'gpt-x', midnight + 1, 40), ('zed', 'gpt-x-low', midnight + 2, 10),
+            ('codex', 'gpt-z', midnight + 3, 30), ('codex', 'gpt-z', cutoff, 1000),
+        ])
+        con.commit()
+        con.close()
+        usage = read_usage(path, cutoff)
+    costs = [p.cost(e) for e in usage]
+    daily = share(usage, costs, '1d', today, True)
+    expect('百分比从今天零点算起', (daily['from'], daily['totalTokens'], round(daily['totalCost'], 12)), ('2026-11-25', 100, 180e-6))
+    expect('百分比全部从第一天算起', share(usage, costs, 'all', today, True)['from'], '2026-11-24')
+    for name, key, t, c in [('byTool', 'codex', 80, 100), ('byModel', 'gpt-x', 40, 80)]:
+        item = daily[name][key]
+        expect(f'{name} 用量、费用和两种占比', (item['tokens'], round(item['costUsd'], 12), item['sharePercent'], round(item['costSharePercent'], 9)),
+               (t, c / 1e6, t, round(100 * c / 180, 9)))
+    expect('缺价模型无费用占比', daily['byModel']['gpt-z']['costSharePercent'], None)
+    expect('合计免费无费用占比', share_rows({'free-x': (1, 0)})['free-x']['costSharePercent'], None)
+    unnamed = [Ev('antigravity', 'gemini-model-0', midnight, 20, 0, 0, 0, 0)]
+    expect('排除 Antigravity 后只剩空桶', share(unnamed, [None], 'all', today, False)['byTool'], {})
+    expect('未写模型名的用量合到 unknown', share(unnamed, [None], '1d', today, True)['byModel']['unknown']['tokens'], 20)
+    expect('排除 Antigravity 后无模型级别', model_tiers(unnamed, p, today, False), {})
+    unknowns = {'unknown', 'gemini-model-0', 'gpt-z'}
+    expect('新导出不把占位名列为缺价，旧格式保留原名单',
+           (unpriced_for_export(unknowns, {'unknownTokens': 20}), unpriced_for_export(unknowns, {})), ({'gpt-z'}, unknowns))
+
+    tiers = model_tiers(usage, p, today, True)
+    expect('同价按用量排，只走 0.35 步', tiers['gpt-x-low'],
+           {'tool': 'codex', 'rank': 1, 'count': 3, 'priced': True, 'pos': 35 / 135, 'steps': 1.35})
+    expect('缺价排最后', tiers['gpt-z'], {'tool': 'codex', 'rank': 2, 'count': 3, 'priced': False, 'pos': 1, 'steps': 1.35})
+    expect('厂商只有一个模型', (tiers['claude-x']['pos'], tiers['claude-x']['steps']), (0, 0))
+    expect('手填后两项不同价', model_tiers(usage, po, today, True)['gpt-x']['steps'], 2)
+    expect('级别核对能发现错误步数', bool(tier_errors({**tiers, 'gpt-x': dict(tiers['gpt-x'], steps=1)}, tiers)), True)
+
+    stamp = dt.datetime.fromtimestamp(cutoff / 1000, dt.timezone.utc).isoformat()
+    report = {'generatedAt': stamp, 'gemini': {'included': True}}
+    check_share_and_tiers({'overview': {}}, p, usage, costs, usage, costs)
+    expect('旧导出跳过新字段', len(results), 0)
+    one = {**report, 'range': '1d', 'from': '2026-11-25', 'totalTokens': 100, 'totalCost': {'usd': 180e-6}}
+    for name in ('byTool', 'byModel'):
+        rows = [dict(row, id=k) for k, row in daily[name].items()]
+        one[name] = rows
+        wrong = [dict(rows[0], sharePercent=0), *rows[1:]]
+        expect(f'{name} 错占比与错误合计都要报出', len(share_group_errors(wrong, daily[name], daily[name], 100, 180e-6)), 2)
+        wrong = [dict(row, costSharePercent=None) for row in rows]
+        expect(f'{name} 不能漏掉费用占比', bool(share_group_errors(wrong, {}, daily[name], 100, 180e-6)), True)
+    check_share_and_tiers({'overview': dict(report, modelTiers=tiers), 'share': {'1d': one}}, p, usage, costs, usage, costs)
+    expect('只导出 1 天也核对两种分组和级别', [r['pass'] for r in results], [True] * 4)
     if failures:
         print('自测没通过：\n' + '\n'.join(failures))
         sys.exit(1)
-    print('自测通过：protobuf 白名单字段、Antigravity 跳过没带用量的行、Claude Code 按模型名归厂商、价格页按厂商和模型合并、配单价的前缀和后缀、手填单价、价格缓存格式、缺单价的补法、长上下文阶梯、趋势日周分桶、系列费用区间 null -> 11 -> 24、本地午夜、没单价的合计')
+    print('自测通过：protobuf 白名单字段、Antigravity 跳过没带用量的行、Claude Code 按模型名归厂商、价格页按厂商和模型合并、配单价的前缀和后缀、手填单价、价格缓存格式、缺单价的补法、长上下文阶梯、趋势日周分桶、系列费用区间 null -> 11 -> 24、本地午夜、没单价的合计、百分比和模型级别、旧导出兼容')
 
 
 if __name__ == '__main__':

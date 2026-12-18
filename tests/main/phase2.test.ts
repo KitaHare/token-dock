@@ -157,6 +157,7 @@ describe('数据核心的查询和价格（第二期）', () => {
     } satisfies Pricing;
     const analytics = {
       overview: vi.fn(() => ({ totalTokens: 1 }) as never), trends: vi.fn(() => ({ granularity: 'day' }) as never),
+      share: vi.fn((range) => ({ range, totalTokens: 2 }) as never),
       usedModels: vi.fn(() => [{ tool: 'codex' as const, model: 'codex-auto-review', tokens: 5 }]),
       sessions: vi.fn(() => ({ total: 0, list: [] })),
     } satisfies Analytics;
@@ -180,6 +181,7 @@ describe('数据核心的查询和价格（第二期）', () => {
     const { host, analytics, pricing } = makeHost();
     await host.query({ kind: 'overview' });
     await host.query({ kind: 'trends', query: { groupBy: 'tool', chart: 'bars', range: '30d' } });
+    await expect(host.query({ kind: 'share', range: '1d' })).resolves.toEqual({ range: '1d', totalTokens: 2 });
     await host.query({ kind: 'pricing' });
     expect(analytics.overview).toHaveBeenCalledOnce();
     expect(analytics.trends).toHaveBeenCalledWith({ groupBy: 'tool', chart: 'bars', range: '30d' });
@@ -217,7 +219,7 @@ describe('数据核心的查询和价格（第二期）', () => {
       resolve: () => null, threshold: () => null, contextLimit: () => null,
       cost: (_tool: string, _model: string, c: { uncachedInput: number }) => c.uncachedInput * rate,
     } satisfies Pricing;
-    const analytics = { overview: vi.fn(), trends: vi.fn(), usedModels: vi.fn(() => []), sessions: vi.fn(() => ({ total: 0, list: [] })) } as unknown as Analytics;
+    const analytics = { overview: vi.fn(), trends: vi.fn(), share: vi.fn(), usedModels: vi.fn(() => []), sessions: vi.fn(() => ({ total: 0, list: [] })) } as unknown as Analytics;
     const emitted: ReturnType<typeof buildSnapshot>[] = [];
     const logs: string[] = [];
     const host = new CoreHost({

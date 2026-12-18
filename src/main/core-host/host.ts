@@ -6,7 +6,7 @@ import type { QuotaService } from '../../core/providers/quota-service';
 import type { ResetCreditService } from '../../core/providers/reset-credits';
 import type { UsageStore } from '../../core/storage/usage-store';
 import type { PriceRates, PricingLookup, QuotaProvider, ResetCreditsReading, Tool } from '../../core/types';
-import type { ActiveSession, DockSnapshot, ModelPriceRow, OverviewData, PricingState, ProviderId, Settings, TrendsData, TrendsQuery } from '../../shared/contracts';
+import type { ActiveSession, DockSnapshot, ModelPriceRow, OverviewData, PricingState, ProviderId, Settings, ShareData, ShareRange, TrendsData, TrendsQuery } from '../../shared/contracts';
 import type { CoreQuery, CoreQueryResult } from './protocol';
 import { buildSnapshot, STALE_MS } from './snapshot';
 
@@ -30,6 +30,7 @@ export interface Pricing extends PricingLookup {
 export interface Analytics {
   overview(): OverviewData;
   trends(query: TrendsQuery): TrendsData;
+  share(range: ShareRange): ShareData;
   usedModels(): { tool: Tool; model: string; tokens: number }[];
   sessions(tool: Tool, now: number): { total: number; list: ActiveSession[] };
 }
@@ -343,6 +344,8 @@ export class CoreHost {
         return analytics.overview();
       case 'trends':
         return analytics.trends(q.query);
+      case 'share':
+        return analytics.share(q.range);
       case 'pricing':
         return pricing.state(analytics.usedModels());
       case 'syncPricing':

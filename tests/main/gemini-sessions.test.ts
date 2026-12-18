@@ -46,6 +46,7 @@ function createHost(overrides: Partial<HostDeps> = {}) {
     analytics: {
       overview: () => { throw new Error('未查询概览'); },
       trends: () => { throw new Error('未查询趋势'); },
+      share: () => { throw new Error('未查询百分比'); },
       usedModels: () => [], sessions: (tool, now) => getActiveSessions(store, null, tool, now),
     },
     antigravitySummaries: { sync }, antigravity: { poll, recentOutput },

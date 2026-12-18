@@ -487,6 +487,10 @@ handle(IPC.getTrends, (_e, q) => {
   if (!query) throw new Error('趋势查询参数不对');
   return queryCore({ kind: 'trends', query });
 });
+handle(IPC.getShare, (_e, range) => {
+  if (!oneOf(range, ['1d', '7d', '30d', '90d', '1y', 'all'] as const)) throw new Error('百分比查询参数不对');
+  return queryCore({ kind: 'share', range });
+});
 handle(IPC.getPricing, () => queryCore({ kind: 'pricing' }));
 handle(IPC.syncPricing, () => queryCore({ kind: 'syncPricing' }));
 handle(IPC.setPriceOverride, (_e, model, per1M) => {

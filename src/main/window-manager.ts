@@ -1392,7 +1392,9 @@ export class WindowManager {
       w.setBounds({ ...bounds, x: Math.round(wa.x + (wa.width - bounds.width) / 2), y: Math.round(wa.y + (wa.height - bounds.height) / 2) });
       this.showSettings();
     } else {
-      w.setSize(bounds.width, bounds.height);
+      // 磨砂（透明）窗口在 Windows 上最小最大尺寸被锁在当前大小，setSize 缩不回去、底下露出第二道框；setBounds 不受限（第 21 轮验收，待办第 24 条）
+      const { x, y } = w.getBounds();
+      w.setBounds({ x, y, ...bounds });
     }
   }
 

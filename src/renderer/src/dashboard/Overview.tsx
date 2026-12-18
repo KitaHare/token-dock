@@ -3,7 +3,8 @@ import { useState } from 'react';
 import type { BreakdownItem, OverviewData } from '@shared/contracts';
 import { formatTokens, formatUsd, formatUsdShort } from '@shared/format';
 import { Seg } from './Seg';
-import { TOOL_COLORS, TOOL_NAMES, costTitle, heatmapScale, localDay, md, modelColors, modelLabel, weekday, type ShowTip } from './shared';
+import { TOOL_NAMES, costTitle, heatmapScale, localDay, md, modelLabel, weekday, type ShowTip } from './shared';
+import { itemColor } from './palette';
 
 function Stat({ value, label, note }: { value: React.ReactNode; label: string; note?: string }) {
   return (
@@ -74,7 +75,9 @@ export function Overview({ data, onTip, feeNote }: { data: OverviewData; onTip: 
   }
   const labels = starts.filter((s, i) => !(i === 0 && starts[1] && starts[1].c - s.c < 3));
   const today = data.heatmap[data.heatmap.length - 1]?.date;
-  const colors = { ...modelColors(data.byModel), ...Object.fromEntries(data.byTool.map((t) => [t.id, TOOL_COLORS[t.tool]])) };
+  // 按模型用级别表的固定颜色（R-042，三个页签一致）；按工具用各家品牌色
+  const modelColorMap = Object.fromEntries(data.byModel.map((m) => [m.id, itemColor(m, 'model', data.modelTiers)]));
+  const toolColorMap = Object.fromEntries(data.byTool.map((t) => [t.id, itemColor(t, 'tool', data.modelTiers)]));
   const summary = `最近 53 周里有 ${data.activeDays} 天有用量${data.peakDay ? `，最多的一天是 ${md(data.peakDay.date)}，${formatTokens(data.peakDay.tokens)} token` : ''}`;
 
   return (
@@ -116,8 +119,8 @@ export function Overview({ data, onTip, feeNote }: { data: OverviewData; onTip: 
         </div>
       </section>
       <div className="dshare">
-        <Share title="按模型" items={data.byModel} label={(it) => modelLabel(it.id)} colors={colors} />
-        <Share title="按工具" items={data.byTool} label={(it) => TOOL_NAMES[it.tool]} colors={colors} />
+        <Share title="按模型" items={data.byModel} label={(it) => modelLabel(it.id)} colors={modelColorMap} />
+        <Share title="按工具" items={data.byTool} label={(it) => TOOL_NAMES[it.tool]} colors={toolColorMap} />
       </div>
       {feeNote(data.totalCost.unpricedModels, data.totalCost.unknownTokens)}
     </>
