@@ -3,8 +3,12 @@
 // 第 21 轮：三个页签（概览 / 趋势 / 百分比），三路分开取数，改筛选只重查自己那一路（PLAN.md 2.2）。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, CircleAlert, Info, Minus, RefreshCw, X } from 'lucide-react';
-import type { ModelTier, OverviewData, ResizeEdge, ShareData, TrendsData, TrendsQuery } from '@shared/contracts';
+import { Check, CircleAlert, Info, Minus, RefreshCw, RotateCcw, X } from 'lucide-react';
+import {
+  DEFAULT_DASHBOARD_PREFS,
+  type DashboardPrefs, type DashboardTab, type ModelTier, type OverviewData, type OverviewHeatMetric,
+  type ResizeEdge, type ShareData, type TrendsData, type TrendsQuery,
+} from '@shared/contracts';
 import { formatTokens } from '@shared/format';
 import { api } from '../state';
 import { Overview } from './Overview';
@@ -14,8 +18,20 @@ import { Share, type ShareQuery } from './Share';
 import type { ShowTip, Tip } from './shared';
 import './dashboard.css';
 
-type Tab = 'overview' | 'trends' | 'share';
+type Tab = DashboardTab;
 const TABS: Array<[Tab, string]> = [['overview', '概览'], ['trends', '趋势'], ['share', '百分比']];
+
+function isDefaultPrefs(p: DashboardPrefs): boolean {
+  const d = DEFAULT_DASHBOARD_PREFS;
+  return p.tab === d.tab
+    && p.overviewHeat === d.overviewHeat
+    && p.trends.groupBy === d.trends.groupBy
+    && p.trends.chart === d.trends.chart
+    && p.trends.range === d.trends.range
+    && p.share.groupBy === d.share.groupBy
+    && p.share.metric === d.share.metric
+    && p.share.range === d.share.range;
+}
 const NO_TIERS: Record<string, ModelTier> = {};
 type Load = 'loading' | 'ready' | 'error';
 const EDGES: ResizeEdge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
@@ -52,13 +68,13 @@ function localDay(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-export function Dashboard() {
+export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialPrefs?: DashboardPrefs }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const [tab, setTab] = useState<Tab>('overview');
-  const [query, setQuery] = useState<TrendsQuery>({ groupBy: 'tool', chart: 'bars', range: '30d' });
-  // 百分比页：默认按工具、token、30 天；和趋势页各自独立，只在这次打开仪表盘期间保留（R-040）
-  const [shareQuery, setShareQuery] = useState<ShareQuery>({ groupBy: 'tool', metric: 'tokens', range: '30d' });
-  const [shareOpened, setShareOpened] = useState(false);
+  const [tab, setTab] = useState<Tab>(initialPrefs.tab);
+  const [overviewHeat, setOverviewHeat] = useState<OverviewHeatMetric>(initialPrefs.overviewHeat);
+  const [query, setQuery] = useState<TrendsQuery>(() => ({ ...initialPrefs.trends }));
+  const [shareQuery, setShareQuery] = useState<ShareQuery>(() => ({ ...initialPrefs.share }));
+  const [shareOpened, setShareOpened] = useState(initialPrefs.tab === 'share');
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [trends, setTrends] = useState<TrendsData | null>(null);
   const [trendsFailed, setTrendsFailed] = useState(false);
@@ -79,10 +95,21 @@ export function Dashboard() {
 
   // 三路各自只接收最后发出的那次结果；某一路失败不覆盖其他路、也不清掉自己已有的数据
   const seq = useRef({ overview: 0, trends: 0, share: 0 });
+  const prefs: DashboardPrefs = { tab, overviewHeat, trends: query, share: shareQuery };
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+  const persistPrefs = useCallback((next: DashboardPrefs) => {
+    prefsRef.current = next;
+    void api.updateSettings({ dashboardPrefs: next });
+  }, []);
   const queryRef = useRef(query);
   queryRef.current = query;
-  const shareRef = useRef({ opened: shareOpened, range: shareQuery.range });
-  shareRef.current = { opened: shareOpened, range: shareQuery.range };
+  const shareFrom = shareQuery.range === 'custom' ? shareQuery.from : undefined;
+  const shareTo = shareQuery.range === 'custom' ? shareQuery.to : undefined;
+  const shareRef = useRef<{ opened: boolean; range: ShareQuery['range']; from?: string; to?: string }>({
+    opened: shareOpened, range: shareQuery.range, from: shareFrom, to: shareTo,
+  });
+  shareRef.current = { opened: shareOpened, range: shareQuery.range, from: shareFrom, to: shareTo };
   const hasOverview = useRef(false);
   const fetchOverview = useCallback(async () => {
     const mine = ++seq.current.overview;
@@ -106,8 +133,11 @@ export function Dashboard() {
   const fetchTrends = useCallback(async (q: TrendsQuery) => {
     const mine = ++seq.current.trends;
     setTrendsFailed(false); // 上次（含静默刷新）失败过，这次请求返回前显示读取中，不闪出错（验收判卷第 3 节第 6 条）
+    const req: TrendsQuery = q.range === 'custom' && q.from && q.to
+      ? { groupBy: q.groupBy, chart: q.chart, range: 'custom', from: q.from, to: q.to }
+      : { groupBy: q.groupBy, chart: q.chart, range: q.range };
     try {
-      const tr = await api.getTrends(q);
+      const tr = await api.getTrends(req);
       if (mine === seq.current.trends) { setTrends(tr); setTrendsFailed(false); }
       return true;
     } catch {
@@ -115,11 +145,13 @@ export function Dashboard() {
       return false;
     }
   }, []);
-  const fetchShare = useCallback(async (range: ShareQuery['range']) => {
+  const fetchShare = useCallback(async (range: ShareQuery['range'], from?: string, to?: string) => {
     const mine = ++seq.current.share;
     setShareState('loading');
     try {
-      const sh = await api.getShare(range);
+      const sh = range === 'custom' && from && to
+        ? await api.getShare('custom', { from, to })
+        : await api.getShare(range);
       if (mine === seq.current.share) { setShare(sh); setShareAt(Date.now()); setShareState('ready'); }
       return true;
     } catch {
@@ -136,7 +168,7 @@ export function Dashboard() {
     const results = await Promise.all([
       fetchOverview(),
       fetchTrends(queryRef.current),
-      shareRef.current.opened ? fetchShare(shareRef.current.range) : Promise.resolve(true),
+      shareRef.current.opened ? fetchShare(shareRef.current.range, shareRef.current.from, shareRef.current.to) : Promise.resolve(true),
     ]);
     return results.every(Boolean);
   }, [fetchOverview, fetchTrends, fetchShare]);
@@ -148,7 +180,7 @@ export function Dashboard() {
     return () => clearTimeout(t);
   }, [fetchOverview]);
   useEffect(() => { void fetchTrends(query); }, [fetchTrends, query]);
-  useEffect(() => { if (shareOpened) void fetchShare(shareQuery.range); }, [fetchShare, shareOpened, shareQuery.range]);
+  useEffect(() => { if (shareOpened) void fetchShare(shareQuery.range, shareFrom, shareTo); }, [fetchShare, shareOpened, shareQuery.range, shareFrom, shareTo]);
   // 开着时每分钟重查；价格表或手填单价变了也重查
   useEffect(() => {
     const every = setInterval(() => void fetchAll(), 60_000);
@@ -220,11 +252,39 @@ export function Dashboard() {
     el.style.top = `${y}px`;
   }, [tip]);
 
-  // 切页签：收起上一页的提示条；百分比页第一次打开才开始取数
+  // 切页签、切换筛选条件时记住到设置里，下次打开仪表盘保持上次视图；支持一键还原默认
   function openTab(next: Tab) {
     setTab(next);
     setTip(null);
     if (next === 'share') setShareOpened(true);
+    persistPrefs({ ...prefsRef.current, tab: next });
+  }
+  function changeOverviewHeat(next: OverviewHeatMetric) {
+    setOverviewHeat(next);
+    persistPrefs({ ...prefsRef.current, overviewHeat: next });
+  }
+  function changeTrendsQuery(next: TrendsQuery) {
+    setQuery(next);
+    persistPrefs({ ...prefsRef.current, trends: next });
+  }
+  function changeShareQuery(next: ShareQuery) {
+    setShareQuery(next);
+    persistPrefs({ ...prefsRef.current, share: next });
+  }
+  function resetPrefs() {
+    const d: DashboardPrefs = {
+      tab: DEFAULT_DASHBOARD_PREFS.tab,
+      overviewHeat: DEFAULT_DASHBOARD_PREFS.overviewHeat,
+      trends: { ...DEFAULT_DASHBOARD_PREFS.trends },
+      share: { ...DEFAULT_DASHBOARD_PREFS.share },
+    };
+    setTab(d.tab);
+    setOverviewHeat(d.overviewHeat);
+    setQuery(d.trends);
+    setShareQuery(d.share);
+    setTip(null);
+    persistPrefs(d);
+    setLive('已还原仪表盘默认视图');
   }
   // 左右方向键在三个页签间循环
   function onTabKey(e: React.KeyboardEvent) {
@@ -310,7 +370,7 @@ export function Dashboard() {
             <span><b>概览刷新失败</b>　下面是上次读到的数据。<button className="linkbtn" onClick={() => void fetchOverview()}>重新读取</button></span>
           </div>
         )}
-        {tab === 'overview' && overview && <Overview data={overview} onTip={onTip} feeNote={feeNote} />}
+        {tab === 'overview' && overview && <Overview data={overview} heat={overviewHeat} onHeat={changeOverviewHeat} onTip={onTip} feeNote={feeNote} />}
         {tab === 'overview' && !overview && (
           <div className="dempty" role="alert">
             <CircleAlert className="icon" aria-hidden="true" />
@@ -319,22 +379,37 @@ export function Dashboard() {
             <button className="btn" onClick={() => void fetchOverview()}>重新读取</button>
           </div>
         )}
-        {trends && <Trends active={tab === 'trends'} data={trends} tiers={tiers} query={query} onQuery={setQuery} onTip={onTip} feeNote={feeNote}
+        {trends && <Trends active={tab === 'trends'} data={trends} tiers={tiers} query={query} onQuery={changeTrendsQuery} onTip={onTip} feeNote={feeNote}
           failed={trendsFailed} onRetry={() => void fetchTrends(query)} />}
         {tab === 'trends' && !trends && (trendsFailed
           ? <div className="dempty" role="alert"><b>无法获取统计数据</b><span>后台统计服务无响应，请点击重新读取；若仍异常，可从托盘菜单退出 TokenDock 后重新启动。</span><button className="btn" onClick={() => void fetchTrends(query)}>重新读取</button></div>
           : <div className="chart chart-wait" role="status"><RefreshCw className="icon spin" aria-hidden="true" /><span>正在读取…</span></div>)}
-        {tab === 'share' && <Share data={share} dataAt={shareAt} state={shareState} query={shareQuery} onQuery={setShareQuery} tiers={tiers} onTip={onTip} feeNote={feeNote}
-          onRetry={() => void fetchShare(shareQuery.range)} onOpenPricing={() => api.openSettings('pricing')} />}
+        {tab === 'share' && <Share data={share} dataAt={shareAt} state={shareState} query={shareQuery} onQuery={changeShareQuery} tiers={tiers} onTip={onTip} feeNote={feeNote}
+          onRetry={() => void fetchShare(shareQuery.range, shareFrom, shareTo)} onOpenPricing={() => api.openSettings('pricing')} />}
       </>
     );
   }
+
+  const atDefault = isDefaultPrefs(prefs);
 
   return (
     <div className="dash glass" ref={rootRef} aria-label="用量仪表盘">
       <header className="dhead">
         <h2>用量仪表盘</h2>
         <span className="dupd">{bare ? '' : updatedText}</span>
+        {!bare && (
+          <button
+            className="dreset-btn"
+            data-act="reset-prefs"
+            aria-label="还原默认视图"
+            title="还原默认视图（概览、30 天、按工具）"
+            disabled={atDefault}
+            onClick={resetPrefs}
+          >
+            <RotateCcw className="icon" aria-hidden="true" />
+            <span>还原默认</span>
+          </button>
+        )}
         <button className={`icon-btn${refreshing === 'busy' ? ' spinning' : ''}`} data-act="refresh" aria-label="刷新" title="刷新" disabled={refreshing !== 'idle'} onClick={() => void refresh()}>
           {refreshing === 'done' ? <Check className="icon" aria-hidden="true" /> : <RefreshCw className="icon" aria-hidden="true" />}
         </button>

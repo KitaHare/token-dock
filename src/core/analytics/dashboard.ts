@@ -1,7 +1,8 @@
 import type {
-  BreakdownItem, CostSummary, OverviewData, ShareData, ShareItem, ShareRange,
+  BreakdownItem, CostSummary, CustomDateRange, OverviewData, ShareData, ShareItem, ShareRange,
   TrendBar, TrendGroupBy, TrendsData, TrendsQuery, UsageToolId,
 } from '../../shared/contracts';
+import { countRangeDays, parseLocalDate, sanitizeCustomRange } from '../../shared/date-range';
 import type { UsageStore } from '../storage/usage-store';
 import type { PricingLookup, Tool } from '../types';
 import { rankModelTiers } from './model-tiers';
@@ -152,12 +153,17 @@ function calendarDays(first: Date, today: Date): Date[] {
   return days;
 }
 
-function rangeDates(store: UsageStore, geminiIncluded: boolean, timestamp: number, range: ShareRange) {
+function rangeDates(store: UsageStore, geminiIncluded: boolean, timestamp: number, range: ShareRange, custom?: CustomDateRange) {
   const today = startOfDay(timestamp);
+  if (range === 'custom') {
+    const valid = sanitizeCustomRange(custom?.from, custom?.to);
+    if (!valid) throw new Error('自定义日期范围无效');
+    return { first: parseLocalDate(valid.from), last: parseLocalDate(valid.to) };
+  }
   const first = range === 'all'
     ? startOfDay(store.firstUsageTs(geminiIncluded) ?? timestamp)
     : shiftDay(today, 1 - rangeDays[range]);
-  return { first, today };
+  return { first, last: today };
 }
 
 export function getOverview({ store, pricing, now, gemini }: DashboardDeps): OverviewData {
@@ -237,10 +243,10 @@ function shareItems(groups: Map<string, BreakdownTotals>, totalTokens: number): 
   }));
 }
 
-export function getShare({ store, pricing, now, gemini }: DashboardDeps, range: ShareRange): ShareData {
+export function getShare({ store, pricing, now, gemini }: DashboardDeps, range: ShareRange, custom?: CustomDateRange): ShareData {
   const timestamp = now();
-  const { first, today } = rangeDates(store, gemini.included, timestamp, range);
-  const boundaries = [first.getTime(), shiftDay(today, 1).getTime()];
+  const { first, last } = rangeDates(store, gemini.included, timestamp, range, custom);
+  const boundaries = [first.getTime(), shiftDay(last, 1).getTime()];
   const totals = emptyTotals();
   const tools = new Map<string, BreakdownTotals>();
   const models = new Map<string, BreakdownTotals>();
@@ -252,6 +258,7 @@ export function getShare({ store, pricing, now, gemini }: DashboardDeps, range: 
   }
   return {
     range, generatedAt: new Date(timestamp).toISOString(), from: dateLabel(first),
+    ...(range === 'custom' ? { to: dateLabel(last) } : {}),
     totalTokens: totals.tokens, totalCost: costSummary(totals),
     byTool: shareItems(tools, totals.tokens), byModel: shareItems(models, totals.tokens), gemini,
   };
@@ -288,13 +295,16 @@ function trendBar(start: string, days: PricedUsage[][], groupBy: TrendGroupBy): 
 }
 
 export function getTrends({ store, pricing, now, gemini }: DashboardDeps, query: TrendsQuery): TrendsData {
-  const { first, today } = rangeDates(store, gemini.included, now(), query.range);
+  const custom = query.range === 'custom' ? { from: query.from ?? '', to: query.to ?? '' } : undefined;
+  const { first, last } = rangeDates(store, gemini.included, now(), query.range, custom);
+  const spanDays = query.range === 'custom' ? countRangeDays(dateLabel(first), dateLabel(last)) : 0;
   const granularity = query.range === '7d' || query.range === '30d' || query.range === '90d'
+    || (query.range === 'custom' && spanDays <= 90)
     ? 'day' : 'week';
   const periods = new Map<string, PricedUsage[][]>();
   const usageByDay: PricedUsage[][] = [];
   const boundaries: number[] = [];
-  for (const day of calendarDays(first, today)) {
+  for (const day of calendarDays(first, last)) {
     const label = dateLabel(granularity === 'day' ? day : monday(day));
     let period = periods.get(label);
     if (!period) {
@@ -307,7 +317,7 @@ export function getTrends({ store, pricing, now, gemini }: DashboardDeps, query:
     usageByDay.push(usage);
     period.push(usage);
   }
-  boundaries.push(shiftDay(today, 1).getTime());
+  boundaries.push(shiftDay(last, 1).getTime());
 
   const groups = new Map<string, BreakdownTotals>();
   let rangeTokens = 0;

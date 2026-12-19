@@ -1,5 +1,9 @@
 // 设置的校验：读进来的 settings.json 可能是旧版本、手改坏的，一律整理成合法的 Settings。主进程和测试共用。
-import { DEEPSEEK_INTERVALS, DEFAULT_SETTINGS, PROVIDER_IDS, type DeepSeekInterval, type ProviderId, type Settings } from './contracts';
+import {
+  DEEPSEEK_INTERVALS, DEFAULT_DASHBOARD_PREFS, DEFAULT_SETTINGS, PROVIDER_IDS,
+  type DashboardPrefs, type DeepSeekInterval, type ProviderId, type Settings, type ShareRange, type TrendRange,
+} from './contracts';
+import { sanitizeCustomRange } from './date-range';
 import { clampTransparency } from './glass';
 
 function isProvider(v: unknown): v is ProviderId {
@@ -45,6 +49,55 @@ export function sanitizeSettings(raw: unknown): Settings {
     glassTransparency: clampTransparency(r.glassTransparency),
     glassMode: r.glassMode === 'fallback' ? 'fallback' : 'auto',
     dashboardBounds: sanitizeBounds(r.dashboardBounds),
+    dashboardPrefs: sanitizeDashboardPrefs(r.dashboardPrefs),
+  };
+}
+
+const TREND_RANGES: readonly TrendRange[] = ['7d', '30d', '90d', '1y', 'all', 'custom'];
+const SHARE_RANGES: readonly ShareRange[] = ['1d', '7d', '30d', '90d', '1y', 'all', 'custom'];
+
+function sanitizeDashboardPrefs(value: unknown): DashboardPrefs {
+  const d = DEFAULT_DASHBOARD_PREFS;
+  if (!value || typeof value !== 'object') {
+    return { tab: d.tab, overviewHeat: d.overviewHeat, trends: { ...d.trends }, share: { ...d.share } };
+  }
+  const r = value as Record<string, unknown>;
+  const tab = r.tab === 'overview' || r.tab === 'trends' || r.tab === 'share' ? r.tab : d.tab;
+  const overviewHeat = r.overviewHeat === 'cost' ? 'cost' : 'tokens';
+
+  const tr = (r.trends && typeof r.trends === 'object' ? r.trends : {}) as Record<string, unknown>;
+  const tGroupBy = tr.groupBy === 'model' ? 'model' : 'tool';
+  const tChart = tr.chart === 'line' ? 'line' : 'bars';
+  const tCustom = sanitizeCustomRange(tr.from, tr.to);
+  const tRawRange = typeof tr.range === 'string' && (TREND_RANGES as readonly string[]).includes(tr.range)
+    ? (tr.range as TrendRange)
+    : d.trends.range;
+  const tRange: TrendRange = tRawRange === 'custom' && !tCustom ? d.trends.range : tRawRange;
+
+  const sh = (r.share && typeof r.share === 'object' ? r.share : {}) as Record<string, unknown>;
+  const sGroupBy = sh.groupBy === 'model' ? 'model' : 'tool';
+  const sMetric = sh.metric === 'cost' ? 'cost' : 'tokens';
+  const sCustom = sanitizeCustomRange(sh.from, sh.to);
+  const sRawRange = typeof sh.range === 'string' && (SHARE_RANGES as readonly string[]).includes(sh.range)
+    ? (sh.range as ShareRange)
+    : d.share.range;
+  const sRange: ShareRange = sRawRange === 'custom' && !sCustom ? d.share.range : sRawRange;
+
+  return {
+    tab,
+    overviewHeat,
+    trends: {
+      groupBy: tGroupBy,
+      chart: tChart,
+      range: tRange,
+      ...(tCustom ? { from: tCustom.from, to: tCustom.to } : {}),
+    },
+    share: {
+      groupBy: sGroupBy,
+      metric: sMetric,
+      range: sRange,
+      ...(sCustom ? { from: sCustom.from, to: sCustom.to } : {}),
+    },
   };
 }
 

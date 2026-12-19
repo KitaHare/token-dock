@@ -2,16 +2,18 @@
 // 设计定稿 design/21-dashboard-share/draft-2（取舍 decisions-1.md）；颜色和三个页签一致（R-042）。
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { CircleAlert, RefreshCw } from 'lucide-react';
-import type { ModelTier, ShareData, ShareItem, ShareRange, TrendGroupBy } from '@shared/contracts';
+import type { ModelTier, ShareData, ShareItem, ShareMetric, ShareRange, TrendGroupBy } from '@shared/contracts';
+import { defaultCustomRange } from '@shared/date-range';
 import { formatTokens, formatUsd, formatUsdShort } from '@shared/format';
+import { DateRangeBar } from './DateRangeBar';
 import { Seg } from './Seg';
-import { md, modelLabel, localDay, type ShowTip } from './shared';
+import { formatCustomRangeLabel, md, modelLabel, localDay, type ShowTip } from './shared';
 import { TOOL_NAMES, itemColor } from './palette';
 import { familyCost, groupByFamily, tierOf } from './grouping';
 import { arcOutside, arcPath, donutAngles, pctText } from './donut';
 
-export type ShareMetric = 'tokens' | 'cost';
-export interface ShareQuery { groupBy: TrendGroupBy; metric: ShareMetric; range: ShareRange }
+export type { ShareMetric };
+export interface ShareQuery { groupBy: TrendGroupBy; metric: ShareMetric; range: ShareRange; from?: string; to?: string }
 
 // 圆环：直径 272、环宽 32、段间 1.5px 透底缝；悬停的段外凸 4px（DESIGN.md「仪表盘图表配色」）
 const C = 136, R = 128, r = 96, GAP = 1.5, LIFT = 4;
@@ -50,7 +52,10 @@ export function Share({ data, dataAt, state, query, onQuery, tiers, onTip, feeNo
   const ringRef = useRef<SVGSVGElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const { groupBy, metric, range } = query;
-  const current = data !== null && data.range === range ? data : null;
+  const customRange = query.from && query.to ? { from: query.from, to: query.to } : defaultCustomRange();
+  const current = data !== null && data.range === range
+    && (range !== 'custom' || (data.from === customRange.from && data.to === customRange.to))
+    ? data : null;
 
   const view = useMemo(() => {
     if (!current) return null;
@@ -66,7 +71,7 @@ export function Share({ data, dataAt, state, query, onQuery, tiers, onTip, feeNo
   }, [current, groupBy, metric, tiers]);
 
   // 换了条件、或者刷新后段的组成和先后变了：收起高亮和提示条。每分钟自动刷新、内容没变时不收（验收照做发现）
-  const viewKey = view ? `${groupBy}|${metric}|${range}|${view.ordered.map((x) => x.id).join(',')}` : '';
+  const viewKey = view ? `${groupBy}|${metric}|${range}|${range === 'custom' ? `${customRange.from}..${customRange.to}|` : ''}${view.ordered.map((x) => x.id).join(',')}` : '';
   // 段没变（同一个 key）时用新数字重出提示条；key 变了由下一句收起。只在 key 没变时重出：那时这次渲染一定走到了 tipFor 用的那些量
   const shownKey = useRef('');
   useEffect(() => {
@@ -85,13 +90,26 @@ export function Share({ data, dataAt, state, query, onQuery, tiers, onTip, feeNo
     onQuery(next);
   }
 
+  function selectRange(rg: ShareRange) {
+    if (rg === 'custom') {
+      change({ ...query, range: 'custom', from: customRange.from, to: customRange.to });
+    } else {
+      change({ ...query, range: rg });
+    }
+  }
+
   const bar = (
-    <div className="tbar">
-      <Seg label="分组" value={groupBy} options={[['tool', '按工具'], ['model', '按模型']]} onChange={(g) => change({ ...query, groupBy: g })} />
-      <Seg label="占比按" value={metric} options={[['tokens', 'token'], ['cost', '费用']]} onChange={(m) => change({ ...query, metric: m })} />
-      <span className="grow" />
-      <Seg label="时间范围" value={range} options={[['1d', '1 天'], ['7d', '7 天'], ['30d', '30 天'], ['90d', '90 天'], ['1y', '1 年'], ['all', '全部']]} onChange={(rg) => change({ ...query, range: rg })} />
-    </div>
+    <>
+      <div className="tbar">
+        <Seg label="分组" value={groupBy} options={[['tool', '按工具'], ['model', '按模型']]} onChange={(g) => change({ ...query, groupBy: g })} />
+        <Seg label="占比按" value={metric} options={[['tokens', 'token'], ['cost', '费用']]} onChange={(m) => change({ ...query, metric: m })} />
+        <span className="grow" />
+        <Seg label="时间范围" value={range} options={[['1d', '1 天'], ['7d', '7 天'], ['30d', '30 天'], ['90d', '90 天'], ['1y', '1 年'], ['all', '全部'], ['custom', '自定义']]} onChange={selectRange} />
+      </div>
+      {range === 'custom' && (
+        <DateRangeBar value={customRange} onChange={(c) => change({ ...query, range: 'custom', from: c.from, to: c.to })} />
+      )}
+    </>
   );
 
   if (!current || !view) {
@@ -229,7 +247,9 @@ export function Share({ data, dataAt, state, query, onQuery, tiers, onTip, feeNo
     </div>
   );
   const rangeLine = range === '1d' ? '今天 00:00 至今'
-    : `${from.getFullYear() !== new Date().getFullYear() ? `${from.getFullYear()}年` : ''}${md(current.from)}至今`;
+    : range === 'custom' && current.to
+      ? formatCustomRangeLabel(current.from, current.to)
+      : `${from.getFullYear() !== new Date().getFullYear() ? `${from.getFullYear()}年` : ''}${md(current.from)}至今`;
 
   return (
     <>

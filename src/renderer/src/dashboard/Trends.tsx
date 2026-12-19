@@ -3,14 +3,20 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { BreakdownItem, ModelTier, TrendBar, TrendRange, TrendsData, TrendsQuery } from '@shared/contracts';
+import { defaultCustomRange } from '@shared/date-range';
 import { formatTokens, formatUsd } from '@shared/format';
+import { DateRangeBar } from './DateRangeBar';
 import { Seg } from './Seg';
-import { md, mdShort, seriesLabel, weekday, type ShowTip } from './shared';
+import { formatCustomRangeLabel, md, mdShort, seriesLabel, weekday, type ShowTip } from './shared';
 import { TOOL_NAMES, itemColor } from './palette';
 import { familyCost, groupByFamily, topByTokens } from './grouping';
 import { pctText } from './donut';
 
-const RANGE_NAMES: Record<TrendRange, string> = { '7d': '最近 7 天', '30d': '最近 30 天', '90d': '最近 90 天', '1y': '最近 1 年', all: '全部时间' };
+const RANGE_NAMES: Record<Exclude<TrendRange, 'custom'>, string> = { '7d': '最近 7 天', '30d': '最近 30 天', '90d': '最近 90 天', '1y': '最近 1 年', all: '全部时间' };
+function rangeTitle(query: TrendsQuery): string {
+  if (query.range === 'custom' && query.from && query.to) return formatCustomRangeLabel(query.from, query.to);
+  return query.range === 'custom' ? '自定义时间' : RANGE_NAMES[query.range];
+}
 const DEFAULT_MODEL_LINES = 6;
 const DOUBLE_CLICK_MS = 250;
 
@@ -92,7 +98,7 @@ function Chart({ data, query, series, useFullTotals, colors, onTip }: {
   const cx = (i: number) => padL + slot * (i + 0.5);
   const bw = Math.max(2, Math.min(28, slot * 0.62));
   const labelEvery = Math.max(1, Math.ceil(items.length / (w < 820 ? 7 : 9)));
-  const aria = `${RANGE_NAMES[query.range]}${query.groupBy === 'tool' ? '按工具' : '按模型'}${weekly ? '每周' : '每天'}用量的${isLine ? '折线图' : '堆叠柱状图'}`;
+  const aria = `${rangeTitle(query)}${query.groupBy === 'tool' ? '按工具' : '按模型'}${weekly ? '每周' : '每天'}用量的${isLine ? '折线图' : '堆叠柱状图'}`;
   const hovered = isLine && hoverIdx !== null ? items[hoverIdx] : undefined;
 
   /** 鼠标停在哪一桶：数据刷新、重新定价后用新数字和新颜色重出提示条（审查第 2 轮第 3 条） */
@@ -190,7 +196,8 @@ function Chart({ data, query, series, useFullTotals, colors, onTip }: {
 }
 
 function sameTrendView(a: TrendsQuery, b: TrendsQuery): boolean {
-  return a.groupBy === b.groupBy && a.chart === b.chart && a.range === b.range;
+  if (a.groupBy !== b.groupBy || a.chart !== b.chart || a.range !== b.range) return false;
+  return a.range !== 'custom' || (a.from === b.from && a.to === b.to);
 }
 
 export function Trends({ active, data, tiers, query, onQuery, onTip, feeNote, failed = false, onRetry }: {
@@ -239,6 +246,7 @@ export function Trends({ active, data, tiers, query, onQuery, onTip, feeNote, fa
   if (!active) return null;
 
   const rangeTokens = data.series.reduce((sum, s) => sum + s.tokens, 0);
+  const rangeCost = rangeTokens === 0 ? 0 : familyCost(data.series);
   const visibleIds = new Set(visibleSeries.map((s) => s.id));
 
   function toggle(id: string) {
@@ -291,7 +299,18 @@ export function Trends({ active, data, tiers, query, onQuery, onTip, feeNote, fa
     : `${query.groupBy === 'model' ? `共 ${data.series.length} 个模型 · ` : ''}${legendHint}`;
   const unpriced = [...new Set(data.series.flatMap((s) => s.unpricedModels))];
   const unknownTokens = data.series.reduce((sum, s) => sum + s.unknownTokens, 0);
-  const weeklyNote = data.granularity === 'week' ? '「1 年」与「全部」按周汇总，每周从周一开始。' : '';
+  const weeklyNote = data.granularity === 'week'
+    ? (query.range === 'custom' ? '自定义区间超过 90 天时按周汇总，每周从周一开始。' : '「1 年」与「全部」按周汇总，每周从周一开始。')
+    : '';
+  const customRange = query.from && query.to ? { from: query.from, to: query.to } : defaultCustomRange();
+
+  function selectRange(range: TrendRange) {
+    if (range === 'custom') {
+      changeQuery({ ...query, range: 'custom', from: customRange.from, to: customRange.to });
+    } else {
+      changeQuery({ ...query, range });
+    }
+  }
 
   return (
     <>
@@ -299,8 +318,20 @@ export function Trends({ active, data, tiers, query, onQuery, onTip, feeNote, fa
         <Seg label="分组" value={query.groupBy} options={[['tool', '按工具'], ['model', '按模型']]} onChange={(groupBy) => changeQuery({ ...query, groupBy })} />
         <Seg label="图表类型" value={query.chart} options={[['bars', '柱状'], ['line', '折线']]} onChange={(chart) => changeQuery({ ...query, chart })} />
         <span className="grow" />
-        <Seg label="时间范围" value={query.range} options={[['7d', '7 天'], ['30d', '30 天'], ['90d', '90 天'], ['1y', '1 年'], ['all', '全部']]} onChange={(range) => changeQuery({ ...query, range })} />
+        <Seg label="时间范围" value={query.range} options={[['7d', '7 天'], ['30d', '30 天'], ['90d', '90 天'], ['1y', '1 年'], ['all', '全部'], ['custom', '自定义']]} onChange={selectRange} />
       </div>
+      {query.range === 'custom' && (
+        <DateRangeBar value={customRange} onChange={(c) => changeQuery({ ...query, range: 'custom', from: c.from, to: c.to })} />
+      )}
+      {ready && (
+        <div className="tsum">
+          <span className="tsum-range">{rangeTitle(query)}</span>
+          <span className="tsum-sep" aria-hidden="true">·</span>
+          <span>合计 <b className="num">{formatTokens(rangeTokens)}</b> token</span>
+          <span className="tsum-sep" aria-hidden="true">·</span>
+          <span>约 <b className="num">{formatUsd(rangeCost)}</b></span>
+        </div>
+      )}
       {ready && limitModels && <div className="chart-hint">折线图默认展示用量前 {DEFAULT_MODEL_LINES} 个模型，点击下方图例可切换或对比其他模型。</div>}
       {ready ? (
         <Chart data={data} query={query} series={visibleSeries}

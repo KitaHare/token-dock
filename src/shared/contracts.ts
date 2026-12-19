@@ -111,6 +111,41 @@ export interface DockSnapshot {
 export type DeepSeekInterval = 5 | 15 | 30 | 60 | 360 | 720 | 1440;
 export const DEEPSEEK_INTERVALS: readonly DeepSeekInterval[] = [5, 15, 30, 60, 360, 720, 1440];
 
+export type DashboardTab = 'overview' | 'trends' | 'share';
+export type OverviewHeatMetric = 'tokens' | 'cost';
+export type ShareMetric = 'tokens' | 'cost';
+
+export interface CustomDateRange {
+  from: string;
+  to: string;
+}
+
+export interface DashboardPrefs {
+  tab: DashboardTab;
+  overviewHeat: OverviewHeatMetric;
+  trends: {
+    groupBy: TrendGroupBy;
+    chart: TrendChartType;
+    range: TrendRange;
+    from?: string;
+    to?: string;
+  };
+  share: {
+    groupBy: TrendGroupBy;
+    metric: ShareMetric;
+    range: ShareRange;
+    from?: string;
+    to?: string;
+  };
+}
+
+export const DEFAULT_DASHBOARD_PREFS: DashboardPrefs = {
+  tab: 'overview',
+  overviewHeat: 'tokens',
+  trends: { groupBy: 'tool', chart: 'bars', range: '30d' },
+  share: { groupBy: 'tool', metric: 'tokens', range: '30d' },
+};
+
 export interface Settings {
   orientation: DockOrientation;
   dockEdge: DockEdge | null;
@@ -127,6 +162,8 @@ export interface Settings {
   glassMode: 'auto' | 'fallback';
   /** 仪表盘上次的位置和大小（逻辑像素）；主进程自己记，界面改不了。 */
   dashboardBounds: { x: number; y: number; width: number; height: number } | null;
+  /** 仪表盘记忆的页签、口径与时间范围筛选；关闭重开及重启后保留。 */
+  dashboardPrefs: DashboardPrefs;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -141,6 +178,7 @@ export const DEFAULT_SETTINGS: Settings = {
   glassTransparency: 80,
   glassMode: 'auto',
   dashboardBounds: null,
+  dashboardPrefs: DEFAULT_DASHBOARD_PREFS,
 };
 
 export type GlassFallbackReason = 'transparency-off' | 'high-contrast' | 'unsupported' | 'api-failed' | 'forced';
@@ -176,7 +214,7 @@ export interface InitialState {
 export type UsageToolId = 'claude' | 'codex' | 'gemini' | 'deepseek' | 'other';
 export type TrendGroupBy = 'tool' | 'model';
 export type TrendChartType = 'bars' | 'line';
-export type TrendRange = '7d' | '30d' | '90d' | '1y' | 'all';
+export type TrendRange = '7d' | '30d' | '90d' | '1y' | 'all' | 'custom';
 
 /** 合计费用：只加有单价的；范围里有用量但全部没单价时 usd 为 null；没有用量时为 0。 */
 /** unknownTokens：日志里没写模型名的 token（照常计入用量，但算不出费用，也不算在「没单价的模型」里）。 */
@@ -226,6 +264,9 @@ export interface TrendsQuery {
   groupBy: TrendGroupBy;
   chart: TrendChartType;
   range: TrendRange;
+  /** range === 'custom' 时的起止日期（本机时区 YYYY-MM-DD，含首尾）。 */
+  from?: string;
+  to?: string;
 }
 
 /** 柱状和折线共用的用量桶：start 是本地日期或该周的周一。 */
@@ -279,6 +320,8 @@ export interface ShareData {
   generatedAt: string;
   /** 时间段第一天（本地日期 YYYY-MM-DD）；1d 时就是今天。 */
   from: string;
+  /** 仅自定义区间提供结束日期（本地日期 YYYY-MM-DD，含当日）。 */
+  to?: string;
   totalTokens: number;
   totalCost: CostSummary;
   /** 这段时间有用量的项，按 token 从多到少（同 breakdownItems 排序）；显示顺序由前端定。 */
@@ -403,7 +446,7 @@ export interface TokenDockApi {
   dashboardMinHeight(height: number): void;
   getOverview(): Promise<OverviewData>;
   getTrends(query: TrendsQuery): Promise<TrendsData>;
-  getShare(range: ShareRange): Promise<ShareData>;
+  getShare(range: ShareRange, custom?: CustomDateRange): Promise<ShareData>;
   getPricing(): Promise<PricingState>;
   syncPricing(): Promise<PricingState>;
   /** per1M 为 null 时删掉手填的单价。 */

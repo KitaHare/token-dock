@@ -573,6 +573,52 @@ it('百分比 IPC 拒绝非主帧和非法范围，只转发六档时间；趋�
   }
 });
 
+it('趋势和百分比 IPC 校验自定义日期区间，拒绝缺省/倒挂/非法日期，并允许更新仪表盘偏好', async () => {
+  await startMain(true);
+  openFrom(windowFor('dock'), IPC.openDashboard);
+  const sender = windowFor('dashboard').webContents;
+  const event = { sender, senderFrame: sender.mainFrame };
+  const share = handle.mock.calls.find(([name]) => name === IPC.getShare)![1];
+  const trends = handle.mock.calls.find(([name]) => name === IPC.getTrends)![1];
+  const updateSettings = handle.mock.calls.find(([name]) => name === IPC.updateSettings)![1];
+  core.postMessage.mockClear();
+
+  // 非法 custom 参数一律拒绝
+  expect(() => share(event, 'custom')).toThrow('查询参数不对');
+  expect(() => share(event, 'custom', { from: '2026-11-25', to: '2026-11-20' })).toThrow('查询参数不对');
+  expect(() => share(event, '7d', { from: '2026-11-20', to: '2026-11-22' })).toThrow('查询参数不对');
+  expect(() => trends(event, { chart: 'bars', groupBy: 'tool', range: 'custom' })).toThrow('趋势查询参数不对');
+  expect(() => trends(event, { chart: 'bars', groupBy: 'tool', range: 'custom', from: '2026-02-30', to: '2026-03-01' })).toThrow('趋势查询参数不对');
+  expect(core.postMessage).not.toHaveBeenCalled();
+
+  // 合法 custom 参数转发到 core
+  const custom = { from: '2026-11-22', to: '2026-11-24' };
+  const shareRes = share(event, 'custom', custom);
+  const shareMsg = core.postMessage.mock.lastCall![0];
+  expect(shareMsg.query).toEqual({ kind: 'share', range: 'custom', custom });
+  core.emit('message', { type: 'queryDone', id: shareMsg.id, ok: true, result: { range: 'custom' } });
+  await expect(shareRes).resolves.toEqual({ range: 'custom' });
+
+  const trendQuery = { chart: 'line', groupBy: 'model', range: 'custom', ...custom };
+  const trendRes = trends(event, trendQuery);
+  const trendMsg = core.postMessage.mock.lastCall![0];
+  expect(trendMsg.query).toEqual({ kind: 'trends', query: trendQuery });
+  core.emit('message', { type: 'queryDone', id: trendMsg.id, ok: true, result: { query: trendQuery } });
+  await expect(trendRes).resolves.toEqual({ query: trendQuery });
+
+  // 更新 dashboardPrefs 经 EDITABLE 放行
+  const nextSettings = updateSettings(event, {
+    dashboardPrefs: {
+      tab: 'share',
+      overviewHeat: 'cost',
+      trends: { groupBy: 'model', chart: 'line', range: '7d' },
+      share: { groupBy: 'tool', metric: 'cost', range: 'custom', ...custom },
+    },
+  }) as { dashboardPrefs: { tab: string; share: { range: string; from?: string; to?: string } } };
+  expect(nextSettings.dashboardPrefs.tab).toBe('share');
+  expect(nextSettings.dashboardPrefs.share).toMatchObject({ range: 'custom', ...custom });
+});
+
 it('四个检查更新的 IPC 只接受设置窗口主帧，状态只推给设置窗口', async () => {
   await startMain(true);
   const dock = windowFor('dock');

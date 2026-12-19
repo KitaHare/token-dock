@@ -1,5 +1,6 @@
 // 仪表盘共用的小东西：颜色、日期、悬停气泡的数据结构（设计稿 design/draft-8/dashboard.js）。
 import type { BreakdownItem } from '@shared/contracts';
+import { countRangeDays } from '@shared/date-range';
 import { formatTokens } from '@shared/format';
 import { isUnknownModel } from '@shared/models';
 
@@ -35,6 +36,16 @@ const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周�
 export const md = (s: string) => { const d = localDay(s); return `${d.getMonth() + 1}月${d.getDate()}日`; };
 export const mdShort = (s: string) => { const d = localDay(s); return `${d.getMonth() + 1}/${d.getDate()}`; };
 export const weekday = (s: string) => WEEK[localDay(s).getDay()]!;
+
+export function formatCustomRangeLabel(from: string, to: string, nowYear = new Date().getFullYear()): string {
+  const f = localDay(from);
+  const t = localDay(to);
+  const days = countRangeDays(from, to);
+  const fy = f.getFullYear() !== nowYear ? `${f.getFullYear()}年` : '';
+  const ty = t.getFullYear() !== f.getFullYear() || (t.getFullYear() !== nowYear && from === to) ? `${t.getFullYear()}年` : '';
+  if (from === to) return `${fy}${md(from)}（1 天）`;
+  return `${fy}${md(from)}–${ty}${md(to)}（${days} 天）`;
+}
 
 /** 悬停气泡：第一行日期，第二行合计和金额，下面每项一行（有颜色的前面带色块），数字右对齐（DESIGN.md 第 2 节 2026-11-25 21:43）。 */
 export interface Tip {
