@@ -4,7 +4,7 @@ import { release } from 'node:os';
 import { BrowserWindow, Menu, nativeTheme, powerMonitor, screen, systemPreferences, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import type { AnchorRect, DashboardAction, DockEdge, DockOrientation, DockSnapshot, EdgeWindowMode, GlassStatus, HoverId, HoverState, ResizeEdge, Settings, SettingsTab, ViewName } from '../shared/contracts';
 import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, DOCK_HEIGHT, DOCK_WIDTH, HOVER_HIDE_DELAY, SETTINGS_WIDTH, dockLayoutKey } from '../shared/layout';
-import { cardRect, clampDockRect, edgeHasSystemInset, edgeWindowRect, effectiveDockWorkArea, floatingDockRect, inHotZone, inSafeZone, resizeDash, snapDockToEdge, snapPreviewRect, toPx, type Rect } from './geometry';
+import { cardRect, clampDockRect, edgeHasSystemInset, edgeWindowRect, effectiveDockWorkArea, floatingDockRect, inHotZone, inSafeZone, resizeDash, snapDockToEdge, snapPreviewRect, toPx, toPxAtOrigin, type Rect } from './geometry';
 import { queryMacChromeVisibility, type MacChromeVisibility } from './darwin/processes';
 import { afterApply, decideGlass, describeGlass, windowsBuildOf } from './glass-policy';
 import type { SettingsStore } from './settings-store';
@@ -106,7 +106,7 @@ export class WindowManager {
   private lastLayoutSkip: string | null = null;
   private cardReport: Size | null = null;
   private dockRect: Rect | null = null;
-  private dockDragging: { x: number; y: number; rect: Rect; display: Electron.Display } | null = null;
+  private dockDragging: { x: number; y: number; rect: Rect } | null = null;
   private dockAnimTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSnapFrom: Rect | null = null;
   private snapPreviewEdge: DockEdge | null = null;
@@ -205,19 +205,28 @@ export class WindowManager {
 
     screen.on('display-metrics-changed', () => {
       this.cachedDisplay = null;
-      this.dockDragging = null;
+      if (this.dockDragging) {
+        this.dockDragging = null;
+        this.clearSnapPreview(true);
+      }
       this.scheduleGlass('显示器缩放变化');
       this.layout();
       if (IS_MAC && this.macChromeWatchedEdge) void this.refreshMacChrome(false);
     });
     screen.on('display-added', () => {
       this.cachedDisplay = null;
-      this.dockDragging = null;
+      if (this.dockDragging) {
+        this.dockDragging = null;
+        this.clearSnapPreview(true);
+      }
       this.layout();
     });
     screen.on('display-removed', () => {
       this.cachedDisplay = null;
-      this.dockDragging = null;
+      if (this.dockDragging) {
+        this.dockDragging = null;
+        this.clearSnapPreview(true);
+      }
       this.layout();
     });
     powerMonitor.on('suspend', () => {
@@ -343,9 +352,16 @@ export class WindowManager {
     win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
   }
 
-  private setWindowBounds(win: BrowserWindow, rect: Rect, scaleFactor: number): void {
+  private toDisplayPx(rect: Rect, display: Electron.Display): Rect {
+    const monPx = typeof screen.dipToScreenRect === 'function'
+      ? screen.dipToScreenRect(null, display.bounds)
+      : toPx(display.bounds, display.scaleFactor);
+    return toPxAtOrigin(rect, display.bounds, monPx, display.scaleFactor);
+  }
+
+  private setWindowBounds(win: BrowserWindow, rect: Rect, display: Electron.Display): void {
     if (IS_WIN) {
-      setWindowRectPx(hwndOf(win), toPx(rect, scaleFactor));
+      setWindowRectPx(hwndOf(win), this.toDisplayPx(rect, display));
       return;
     }
     win.setBounds?.({
@@ -463,10 +479,19 @@ export class WindowManager {
         !('dockEdge' in patch) && !('dockPosition' in patch)) {
       patch = { ...patch, dockEdge: orientation, dockPosition: null };
     }
+    // 兼容旧配置文件：在副屏上点「居中对齐 / 切边」把 dockPosition 清空时，保留当前副屏不弹回主屏。
+    if ('dockPosition' in patch && patch.dockPosition === null && !('dockDisplayId' in patch) &&
+        prev.dockDisplayId === null && prev.dockPosition !== null) {
+      const cur = this.displayForDockPosition(prev.dockPosition);
+      const primaryId = screen.getPrimaryDisplay().id;
+      if (cur && typeof cur.id === 'number' && cur.id !== primaryId) {
+        patch = { ...patch, dockDisplayId: cur.id };
+      }
+    }
     const next = this.deps.store.update(patch);
     if ('glassTransparency' in patch) this.previewTransparency = null;
     const modeChanged = prev.layer !== next.layer || prev.orientation !== next.orientation;
-    const placeChanged = modeChanged || prev.dockEdge !== next.dockEdge || 'dockPosition' in patch;
+    const placeChanged = modeChanged || prev.dockEdge !== next.dockEdge || 'dockPosition' in patch || prev.dockDisplayId !== next.dockDisplayId;
     if (placeChanged) {
       this.dockDragging = null;
       this.stopAutohide();
@@ -507,8 +532,71 @@ export class WindowManager {
 
   // ---------- 摆放 ----------
 
-  private display() {
-    const d = screen.getPrimaryDisplay();
+  private displayForPoint(point: { x: number; y: number }): Electron.Display {
+    const p = { x: Math.round(point.x), y: Math.round(point.y) };
+    if (typeof screen.getAllDisplays === 'function') {
+      const hit = screen.getAllDisplays().find((d) =>
+        p.x >= d.bounds.x && p.x < d.bounds.x + d.bounds.width &&
+        p.y >= d.bounds.y && p.y < d.bounds.y + d.bounds.height,
+      );
+      if (hit) return hit;
+    }
+    if (typeof screen.getDisplayNearestPoint === 'function') {
+      return screen.getDisplayNearestPoint(p);
+    }
+    return screen.getDisplayMatching({ x: p.x, y: p.y, width: 1, height: 1 });
+  }
+
+  private displayById(id: number): Electron.Display | null {
+    if (typeof screen.getAllDisplays !== 'function') return null;
+    return screen.getAllDisplays().find((d) => d.id === id) ?? null;
+  }
+
+  private displayForDockPosition(pos: { x: number; y: number }): Electron.Display | null {
+    const p = { x: Math.round(pos.x), y: Math.round(pos.y) };
+    const s = this.deps.store.get();
+    const orientKey = dockLayoutKey(s.orientation, s.layer);
+    const size = (this.dockReport?.key === orientKey ? this.dockReport : null) ?? this.dockSizes[s.orientation] ?? {
+      width: s.orientation === 'right' ? DOCK_WIDTH : 1,
+      height: s.orientation === 'right' ? 1 : DOCK_HEIGHT,
+    };
+    const rect = {
+      x: p.x,
+      y: p.y,
+      width: Math.max(1, Math.round(size.width)),
+      height: Math.max(1, Math.round(size.height)),
+    };
+    if (typeof screen.getAllDisplays === 'function') {
+      const displays = screen.getAllDisplays();
+      const hit = displays.find((d) =>
+        p.x >= d.bounds.x && p.x < d.bounds.x + d.bounds.width &&
+        p.y >= d.bounds.y && p.y < d.bounds.y + d.bounds.height,
+      );
+      if (hit) return hit;
+      let best: Electron.Display | null = null;
+      let bestArea = 0;
+      for (const d of displays) {
+        const left = Math.max(rect.x, d.bounds.x);
+        const top = Math.max(rect.y, d.bounds.y);
+        const right = Math.min(rect.x + rect.width, d.bounds.x + d.bounds.width);
+        const bottom = Math.min(rect.y + rect.height, d.bounds.y + d.bounds.height);
+        const area = Math.max(0, right - left) * Math.max(0, bottom - top);
+        if (area > bestArea) {
+          bestArea = area;
+          best = d;
+        }
+      }
+      return best;
+    }
+    return screen.getDisplayMatching(rect);
+  }
+
+  private display(): Electron.Display {
+    const { dockPosition, dockDisplayId } = this.deps.store.get();
+    const byPos = dockPosition ? this.displayForDockPosition(dockPosition) : null;
+    const byId = !byPos && dockDisplayId !== null ? this.displayById(dockDisplayId) : null;
+    // 副屏断开后旧坐标与旧显示器 ID 均不可用，自动回落到主屏。
+    const d = byPos ?? byId ?? screen.getPrimaryDisplay();
     this.cachedDisplay = d;
     return d;
   }
@@ -720,7 +808,7 @@ export class WindowManager {
     schedule(MAC_CHROME_WATCH_MS);
   }
 
-  /** 移动时使用起拖时的逻辑坐标和工作区，松开后再保存贴边状态和位置。 */
+  /** 移动时按指针实时定位目标显示器，支持跨屏拖动；松开后再保存贴边状态和位置。 */
   dockDrag(phase: 'start' | 'move' | 'end', x: number, y: number): void {
     const dock = this.dock;
     const rect = this.dockRect;
@@ -730,7 +818,7 @@ export class WindowManager {
     if (phase === 'start') {
       this.cancelDockAnim();
       this.pendingSnapFrom = null;
-      this.dockDragging = { x, y, rect, display: this.display() };
+      this.dockDragging = { x, y, rect };
       this.leaveSince = null;
       this.hideHover();
       return;
@@ -738,8 +826,8 @@ export class WindowManager {
 
     const drag = this.dockDragging;
     if (!drag) return;
-    const { scaleFactor } = drag.display;
-    const workArea = this.dockWorkArea(drag.display);
+    const targetDisplay = this.displayForPoint({ x, y });
+    const workArea = this.dockWorkArea(targetDisplay);
     const next = clampDockRect({
       ...drag.rect,
       x: drag.rect.x + (x - drag.x),
@@ -747,18 +835,22 @@ export class WindowManager {
     }, workArea);
     if (phase === 'move') {
       this.dockRect = next;
-      this.setWindowBounds(dock, next, scaleFactor);
-      this.updateSnapPreview(next, workArea, scaleFactor);
+      this.cachedDisplay = targetDisplay;
+      this.setWindowBounds(dock, next, targetDisplay);
+      this.updateSnapPreview(next, workArea, targetDisplay);
       return;
     }
 
     this.dockDragging = null;
     this.clearSnapPreview(true);
+    this.cachedDisplay = targetDisplay;
+    const primaryId = screen.getPrimaryDisplay().id;
+    const dockDisplayId = typeof targetDisplay.id === 'number' && targetDisplay.id !== primaryId ? targetDisplay.id : null;
     const currentOrient = this.deps.store.get().orientation;
     const snap = snapDockToEdge(next, workArea, undefined, currentOrient);
     if (snap.edge === null) {
       this.pendingSnapFrom = null;
-      this.updateSettings({ dockEdge: null, dockPosition: snap.dockPosition });
+      this.updateSettings({ dockEdge: null, dockPosition: snap.dockPosition, dockDisplayId });
     } else {
       const preview = snapPreviewRect(next, currentOrient, workArea, this.dockSizes);
       const dockPosition = preview
@@ -766,11 +858,11 @@ export class WindowManager {
         : snap.dockPosition;
       const sameOrient = snap.orientation === currentOrient;
       this.pendingSnapFrom = sameOrient ? next : null;
-      this.updateSettings({ dockEdge: snap.edge, orientation: snap.orientation, dockPosition });
+      this.updateSettings({ dockEdge: snap.edge, orientation: snap.orientation, dockPosition, dockDisplayId });
     }
   }
 
-  private updateSnapPreview(moving: Rect, workArea: Rect, scaleFactor: number): void {
+  private updateSnapPreview(moving: Rect, workArea: Rect, display: Electron.Display): void {
     const s = this.effectiveSettings();
     const preview = snapPreviewRect(moving, s.orientation, workArea, this.dockSizes);
     if (!preview) {
@@ -781,7 +873,7 @@ export class WindowManager {
     const edge = this.ensureEdge('preview');
     if (!hadEdge) this.previewOwnsEdge = !(s.layer === 'autohide' && s.dockEdge !== null);
     if (IS_WIN) setCorners(hwndOf(edge), true);
-    this.setWindowBounds(edge, preview.rect, scaleFactor);
+    this.setWindowBounds(edge, preview.rect, display);
     if (this.snapPreviewEdge !== preview.edge || !edge.isVisible()) {
       edge.webContents.send(IPC.edgeMode, 'preview');
       edge.showInactive();
@@ -809,7 +901,7 @@ export class WindowManager {
     this.dockAnimTimer = null;
   }
 
-  private animateDockBounds(from: Rect, to: Rect, scaleFactor: number): void {
+  private animateDockBounds(from: Rect, to: Rect, display: Electron.Display): void {
     this.cancelDockAnim();
     const startAt = Date.now();
     const step = () => {
@@ -825,7 +917,7 @@ export class WindowManager {
           width: to.width,
           height: to.height,
         };
-      this.setWindowBounds(this.dock, cur, scaleFactor);
+      this.setWindowBounds(this.dock, cur, display);
       if (t < 1) this.dockAnimTimer = setTimeout(step, DOCK_SNAP_ANIM_FRAME_MS);
     };
     this.dockAnimTimer = setTimeout(step, DOCK_SNAP_ANIM_FRAME_MS);
@@ -935,8 +1027,8 @@ export class WindowManager {
       Math.abs(snapFrom.width - rect.width) < 1 && Math.abs(snapFrom.height - rect.height) < 1 &&
       Math.hypot(rect.x - snapFrom.x, rect.y - snapFrom.y) > 1,
     );
-    if (canSlide && snapFrom) this.animateDockBounds(snapFrom, rect, sf);
-    else this.setWindowBounds(this.dock, rect, sf);
+    if (canSlide && snapFrom) this.animateDockBounds(snapFrom, rect, d);
+    else this.setWindowBounds(this.dock, rect, d);
     if (IS_WIN) setCorners(hwndOf(this.dock), true);
 
     if (autohide) {
@@ -947,7 +1039,7 @@ export class WindowManager {
         this.dock.hide();
         const line = edgeWindowRect(s.orientation, d.bounds, area, s.dockEdge, this.dockRect);
         if (IS_WIN) setCorners(hwndOf(edge), false);
-        this.setWindowBounds(edge, line, sf);
+        this.setWindowBounds(edge, line, d);
         edge.webContents.send(IPC.edgeMode, 'line');
         edge.webContents.send(IPC.settingsChanged, this.effectiveSettings());
         edge.showInactive();
@@ -1058,7 +1150,7 @@ export class WindowManager {
     const s = this.effectiveSettings();
     const d = this.display();
     const rect = cardRect(s.orientation, this.dockRect, this.anchor, r, this.dockWorkArea(d), s.layer === 'appbar' ? undefined : s.dockEdge);
-    this.setWindowBounds(this.card, rect, d.scaleFactor);
+    this.setWindowBounds(this.card, rect, d);
     this.cardShownRect = rect;
     if (!this.card.isVisible()) {
       this.card.showInactive();

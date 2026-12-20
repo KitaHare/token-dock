@@ -92,6 +92,10 @@ describe('设置校验', () => {
     ]) {
       expect(sanitizeSettings({ dockPosition: value }).dockPosition).toBeNull();
     }
+    expect(sanitizeSettings({ dockDisplayId: 3964666242 }).dockDisplayId).toBe(3964666242);
+    for (const value of [undefined, null, '102', 1.5, Number.NaN, Infinity]) {
+      expect(sanitizeSettings({ dockDisplayId: value }).dockDisplayId).toBeNull();
+    }
   });
   it('缺 glassTransparency 用 80；越界夹到 40–100；应急项只认 fallback', () => {
     const s = sanitizeSettings({ orientation: 'top', layer: 'appbar', glassTransparency: 7, glassMode: 'weird' });
