@@ -92,7 +92,9 @@ export function Share({ data, dataAt, state, query, onQuery, tiers, onTip, feeNo
 
   function selectRange(rg: ShareRange) {
     if (rg === 'custom') {
-      change({ ...query, range: 'custom', from: customRange.from, to: customRange.to });
+      // 没记住过自定义日期时按点击当时的日期取默认区间（跨过午夜不漏今天）
+      const c = query.from && query.to ? customRange : defaultCustomRange();
+      change({ ...query, range: 'custom', from: c.from, to: c.to });
     } else {
       change({ ...query, range: rg });
     }

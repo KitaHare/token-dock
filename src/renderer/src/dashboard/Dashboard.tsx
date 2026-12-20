@@ -9,6 +9,7 @@ import {
   type DashboardPrefs, type DashboardTab, type ModelTier, type OverviewData, type OverviewHeatMetric,
   type ResizeEdge, type ShareData, type TrendsData, type TrendsQuery,
 } from '@shared/contracts';
+import { clampRangeToToday } from '@shared/date-range';
 import { formatTokens } from '@shared/format';
 import { api } from '../state';
 import { Overview } from './Overview';
@@ -71,14 +72,21 @@ function localDay(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+/** 打开仪表盘时按当天收紧记住的自定义区间（应用常驻期间换了时区、跨了天，结束日期不晚于今天）。 */
+function freshRange<T extends { from?: string; to?: string }>(q: T): T {
+  return q.from && q.to ? { ...q, ...clampRangeToToday({ from: q.from, to: q.to }, localDay()) } : { ...q };
+}
+
 export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialPrefs?: DashboardPrefs }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [tab, setTab] = useState<Tab>(initialPrefs.tab);
   const [overviewHeat, setOverviewHeat] = useState<OverviewHeatMetric>(initialPrefs.overviewHeat);
-  const [query, setQuery] = useState<TrendsQuery>(() => ({ ...initialPrefs.trends }));
+  const [query, setQuery] = useState<TrendsQuery>(() => freshRange(initialPrefs.trends));
   // 还原默认时换 key 重建趋势页，连同图例筛选等页内状态一起清掉
   const [trendsKey, setTrendsKey] = useState(0);
-  const [shareQuery, setShareQuery] = useState<ShareQuery>(() => ({ ...initialPrefs.share }));
+  const [shareQuery, setShareQuery] = useState<ShareQuery>(() => freshRange(initialPrefs.share));
+  /** 趋势页图例筛选手动改过（不写盘，只影响「还原默认」能不能点） */
+  const [trendsFiltered, setTrendsFiltered] = useState(false);
   const [shareOpened, setShareOpened] = useState(initialPrefs.tab === 'share');
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [trends, setTrends] = useState<TrendsData | null>(null);
@@ -385,7 +393,7 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
             <button className="btn" onClick={() => void fetchOverview()}>重新读取</button>
           </div>
         )}
-        {trends && <Trends key={trendsKey} active={tab === 'trends'} data={trends} tiers={tiers} query={query} onQuery={changeTrendsQuery} onTip={onTip} feeNote={feeNote}
+        {trends && <Trends key={trendsKey} onFiltered={setTrendsFiltered} active={tab === 'trends'} data={trends} tiers={tiers} query={query} onQuery={changeTrendsQuery} onTip={onTip} feeNote={feeNote}
           failed={trendsFailed} onRetry={() => void fetchTrends(query)} />}
         {tab === 'trends' && !trends && (trendsFailed
           ? <div className="dempty" role="alert"><b>无法获取统计数据</b><span>后台统计服务无响应，请点击重新读取；若仍异常，可从托盘菜单退出 TokenDock 后重新启动。</span><button className="btn" onClick={() => void fetchTrends(query)}>重新读取</button></div>
@@ -396,7 +404,7 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
     );
   }
 
-  const atDefault = isDefaultPrefs(prefs);
+  const atDefault = isDefaultPrefs(prefs) && !trendsFiltered;
 
   return (
     <div className="dash glass" ref={rootRef} aria-label="用量仪表盘">

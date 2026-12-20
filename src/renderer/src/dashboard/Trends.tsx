@@ -9,7 +9,7 @@ import { DateRangeBar } from './DateRangeBar';
 import { Seg } from './Seg';
 import { formatCustomRangeLabel, md, mdShort, seriesLabel, weekday, type ShowTip } from './shared';
 import { TOOL_NAMES, itemColor } from './palette';
-import { familyCost, groupByFamily, topByTokens } from './grouping';
+import { familyCost, groupByFamily, rangeCostOf, topByTokens } from './grouping';
 import { pctText } from './donut';
 
 const RANGE_NAMES: Record<Exclude<TrendRange, 'custom'>, string> = { '7d': '最近 7 天', '30d': '最近 30 天', '90d': '最近 90 天', '1y': '最近 1 年', all: '全部时间' };
@@ -200,7 +200,7 @@ function sameTrendView(a: TrendsQuery, b: TrendsQuery): boolean {
   return a.range !== 'custom' || (a.from === b.from && a.to === b.to);
 }
 
-export function Trends({ active, data, tiers, query, onQuery, onTip, feeNote, failed = false, onRetry }: {
+export function Trends({ active, data, tiers, query, onQuery, onTip, feeNote, failed = false, onRetry, onFiltered }: {
   active: boolean;
   data: TrendsData;
   /** 概览给的级别表：按模型时决定先后和颜色。 */
@@ -212,8 +212,14 @@ export function Trends({ active, data, tiers, query, onQuery, onTip, feeNote, fa
   /** 换了筛选后这一路没读到（三路分开取数，不影响概览和百分比）。 */
   failed?: boolean;
   onRetry?: () => void;
+  /** 图例筛选有没有手动改过：计入「还原默认」能不能点（不写盘）。 */
+  onFiltered?: (filtered: boolean) => void;
 }) {
   const [selected, setSelected] = useState<string[] | null>(null);
+  useEffect(() => {
+    onFiltered?.(selected !== null);
+    return () => onFiltered?.(false);
+  }, [selected, onFiltered]);
   const legendRef = useRef<HTMLDivElement | null>(null);
   const lastClick = useRef<{ id: string; at: number } | null>(null);
   // 清除筛选后，将焦点移到图例第一行。
@@ -246,9 +252,7 @@ export function Trends({ active, data, tiers, query, onQuery, onTip, feeNote, fa
   if (!active) return null;
 
   const rangeTokens = data.series.reduce((sum, s) => sum + s.tokens, 0);
-  // 先收到 1e-6 美元再显示：各项相加的浮点误差不该让按工具、按模型的合计差一分
-  const summedCost = familyCost(data.series);
-  const rangeCost = rangeTokens === 0 ? 0 : summedCost === null ? null : Math.round(summedCost * 1e6) / 1e6;
+  const rangeCost = rangeTokens === 0 ? 0 : rangeCostOf(data.series);
   const visibleIds = new Set(visibleSeries.map((s) => s.id));
 
   function toggle(id: string) {
@@ -308,7 +312,9 @@ export function Trends({ active, data, tiers, query, onQuery, onTip, feeNote, fa
 
   function selectRange(range: TrendRange) {
     if (range === 'custom') {
-      changeQuery({ ...query, range: 'custom', from: customRange.from, to: customRange.to });
+      // 没记住过自定义日期时按点击当时的日期取默认区间（跨过午夜不漏今天）
+      const c = query.from && query.to ? customRange : defaultCustomRange();
+      changeQuery({ ...query, range: 'custom', from: c.from, to: c.to });
     } else {
       changeQuery({ ...query, range });
     }
