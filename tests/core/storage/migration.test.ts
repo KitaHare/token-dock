@@ -272,12 +272,13 @@ it('打开库时把 Antigravity 内部别名下存的用量改到基础模型上
     { ...event('antigravity:s:2', 's'), tool: 'antigravity', model: 'gemini-4-argon-trial' },
     { ...event('antigravity:s:3', 's'), tool: 'antigravity', model: 'gemini-4-neon' },
     { ...event('antigravity:s:4', 's'), tool: 'antigravity', model: 'gemini-4-neon-b' },
+    { ...event('antigravity:s:5', 's'), tool: 'antigravity', model: 'gemini-4-neon-s' },
     { ...event('zed:s:1', 's'), tool: 'zed', model: 'gemini-4-neon-control' },
   ]);
   old.close();
   const store = UsageStore.open(file);
   expect(store.modelTokenTotals()).toEqual([
-    { tool: 'antigravity', model: 'gemini-4-neon', tokens: 45 },
+    { tool: 'antigravity', model: 'gemini-4-neon', tokens: 60 },
     { tool: 'antigravity', model: 'gemini-4-argon', tokens: 15 },
     { tool: 'zed', model: 'gemini-4-neon-control', tokens: 15 },
   ]);
