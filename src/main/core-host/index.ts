@@ -82,8 +82,8 @@ port.on('message', (e: { data: ToCore }) => {
             s.shrinkMemory();
             return data;
           },
-          share: (range) => {
-            const data = getShare({ store: s, pricing, now: Date.now, gemini }, range);
+          share: (range, custom) => {
+            const data = getShare({ store: s, pricing, now: Date.now, gemini }, range, custom);
             s.shrinkMemory();
             return data;
           },

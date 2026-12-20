@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS } from '../../src/shared/contracts';
+import { DEFAULT_DASHBOARD_PREFS, DEFAULT_SETTINGS } from '../../src/shared/contracts';
+import { clampRangeToToday, countRangeDays, formatLocalDate, isValidDateString, presetCustomRange, sanitizeCustomRange } from '../../src/shared/date-range';
+import { shiftDateString } from '../../src/renderer/src/dashboard/shared';
 import { formatPercent } from '../../src/shared/format';
 import { clampTransparency, tintFor } from '../../src/shared/glass';
 import { applySettingsPatch, sanitizeSettings } from '../../src/shared/settings';
@@ -116,5 +118,77 @@ describe('设置校验', () => {
     expect(s.shown).toEqual({ claude: true, codex: true, gemini: true, deepseek: false });
     expect(s.glassTransparency).toBe(55);
     expect(s.layer).toBe(DEFAULT_SETTINGS.layer);
+  });
+  it('仪表盘偏好校验：保留合法选项、非法自定义区间回退到 30d', () => {
+    expect(sanitizeSettings({}).dashboardPrefs).toEqual(DEFAULT_DASHBOARD_PREFS);
+    const valid = sanitizeSettings({
+      dashboardPrefs: {
+        tab: 'trends',
+        overviewHeat: 'cost',
+        trends: { groupBy: 'model', chart: 'line', range: 'custom', from: '2026-11-20', to: '2026-11-22' },
+        share: { groupBy: 'model', metric: 'cost', range: '7d' },
+      },
+    }).dashboardPrefs;
+    expect(valid).toEqual({
+      tab: 'trends',
+      overviewHeat: 'cost',
+      trends: { groupBy: 'model', chart: 'line', range: 'custom', from: '2026-11-20', to: '2026-11-22' },
+      share: { groupBy: 'model', metric: 'cost', range: '7d' },
+    });
+    const badCustom = sanitizeSettings({
+      dashboardPrefs: {
+        tab: 'bogus',
+        trends: { groupBy: 'tool', chart: 'bars', range: 'custom', from: '2026-11-25', to: '2026-11-20' },
+        share: { groupBy: 'tool', metric: 'tokens', range: 'custom', from: '2026-02-30', to: '2026-03-01' },
+      },
+    }).dashboardPrefs;
+    expect(badCustom.tab).toBe('overview');
+    expect(badCustom.trends.range).toBe('30d');
+    expect(badCustom.share.range).toBe('30d');
+  });
+  it('仪表盘偏好恢复时，自定义区间的结束日期不晚于本机今天', () => {
+    const today = formatLocalDate(new Date());
+    const tomorrow = shiftDateString(today, 1);
+    const prefs = sanitizeSettings({
+      dashboardPrefs: {
+        trends: { groupBy: 'tool', chart: 'bars', range: 'custom', from: shiftDateString(today, -2), to: tomorrow },
+        share: { groupBy: 'tool', metric: 'tokens', range: 'custom', from: tomorrow, to: tomorrow },
+      },
+    }).dashboardPrefs;
+    expect(prefs.trends).toMatchObject({ range: 'custom', from: shiftDateString(today, -2), to: today });
+    expect(prefs.share).toMatchObject({ range: 'custom', from: today, to: today });
+  });
+});
+
+describe('自定义日期区间校验与快捷预设', () => {
+  it('校验合法日期、闰年与起止顺序', () => {
+    expect(isValidDateString('2024-02-29')).toBe(true);
+    expect(isValidDateString('2026-02-29')).toBe(false);
+    expect(isValidDateString('2026-02-30')).toBe(false);
+    expect(sanitizeCustomRange('2026-11-20', '2026-11-22')).toEqual({ from: '2026-11-20', to: '2026-11-22' });
+    expect(sanitizeCustomRange('2026-11-22', '2026-11-20')).toBeNull();
+    expect(sanitizeCustomRange('2010-01-01', '2026-01-01')).toBeNull();
+    expect(countRangeDays('2026-11-20', '2026-11-22')).toBe(3);
+    expect(countRangeDays('2026-11-22', '2026-11-22')).toBe(1);
+  });
+  it('日期加减与按今天收紧区间', () => {
+    expect(shiftDateString('2026-12-31', 1)).toBe('2027-01-01');
+    expect(shiftDateString('2024-03-01', -1)).toBe('2024-02-29');
+    // 最长 3660 天：日期栏用它算输入框上下限
+    expect(countRangeDays(shiftDateString('2026-12-19', -3659), '2026-12-19')).toBe(3660);
+    expect(clampRangeToToday({ from: '2026-12-18', to: '2026-12-20' }, '2026-12-19')).toEqual({ from: '2026-12-18', to: '2026-12-19' });
+    expect(clampRangeToToday({ from: '2026-12-20', to: '2026-12-20' }, '2026-12-19')).toEqual({ from: '2026-12-19', to: '2026-12-19' });
+    expect(clampRangeToToday({ from: '2026-12-01', to: '2026-12-10' }, '2026-12-19')).toEqual({ from: '2026-12-01', to: '2026-12-10' });
+  });
+  it('快捷预设按本地日历计算（周一为本周起点）', () => {
+    // 2026-11-25 是周三
+    const wed = new Date(2026, 10, 25, 14, 30).getTime();
+    expect(presetCustomRange('3d', wed)).toEqual({ from: '2026-11-23', to: '2026-11-25' });
+    expect(presetCustomRange('yesterday', wed)).toEqual({ from: '2026-11-24', to: '2026-11-24' });
+    expect(presetCustomRange('thisWeek', wed)).toEqual({ from: '2026-11-23', to: '2026-11-25' });
+    expect(presetCustomRange('thisMonth', wed)).toEqual({ from: '2026-11-01', to: '2026-11-25' });
+    // 周日归入同一自然周（周一至周日）
+    const sun = new Date(2026, 10, 29, 9, 0).getTime();
+    expect(presetCustomRange('thisWeek', sun)).toEqual({ from: '2026-11-23', to: '2026-11-29' });
   });
 });

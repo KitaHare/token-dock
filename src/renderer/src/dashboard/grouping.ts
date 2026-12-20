@@ -55,6 +55,12 @@ export function familyCost(items: ReadonlyArray<{ costUsd: number | null; tokens
   return sum;
 }
 
+/** 区间合计费用：只去掉各项相加的浮点噪声（收到 1e-10 美元），不改真实精度，按工具、按模型加出来的显示一致。 */
+export function rangeCostOf(items: ReadonlyArray<{ costUsd: number | null; tokens?: number }>): number | null {
+  const sum = familyCost(items);
+  return sum === null ? null : Math.round(sum * 1e10) / 1e10;
+}
+
 /** 折线图按模型时默认显示的：token 最多的前 n 个（显式按用量选，和显示顺序无关）。 */
 export function topByTokens<T extends { id: string; tokens: number }>(items: readonly T[], n: number): Set<string> {
   return new Set([...items].sort((a, b) => b.tokens - a.tokens || (a.id < b.id ? -1 : 1)).slice(0, n).map((x) => x.id));
