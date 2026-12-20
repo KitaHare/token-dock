@@ -1,7 +1,7 @@
 // 第 21 轮：按模型配色、按家成块、圆环几何（R-039、R-041、R-042）。
 import { describe, expect, it } from 'vitest';
 import { ladderColor, modelColor, itemColor, TOOL_COLORS } from '../../src/renderer/src/dashboard/palette';
-import { groupByFamily, familyCost, topByTokens, tierOf } from '../../src/renderer/src/dashboard/grouping';
+import { groupByFamily, familyCost, rangeCostOf, topByTokens, tierOf } from '../../src/renderer/src/dashboard/grouping';
 import { donutAngles, arcPath, arcOutside, pctText } from '../../src/renderer/src/dashboard/donut';
 
 const lightness = (c: string) => Number(/oklch\(([\d.]+)/.exec(c)![1]);
@@ -237,3 +237,18 @@ describe('分级配色和归家（加严）', () => {
   });
 });
 
+
+describe('区间合计费用（趋势页合计行）', () => {
+  it('只去掉浮点噪声：按工具、按模型加出来的结果相同，不把真实的半分以下进位', () => {
+    // 审查第 2 轮第 2 条：两种分组加出 0.0149995 和 0.014999499999999999，原先收到 1e-6 后进位成 $0.02
+    const byTool = rangeCostOf([{ costUsd: 0.0149995, tokens: 1 }]);
+    const byModel = rangeCostOf([{ costUsd: 0.014999499999999999, tokens: 1 }]);
+    expect(byTool).toBe(byModel);
+    expect(byTool).toBe(0.0149995);
+    expect(rangeCostOf([{ costUsd: 0.01499975, tokens: 1 }])).toBe(0.01499975);
+    // 第 1 轮第 4 条的样例：0.13499999999999998 和 0.135 收成同一个数
+    expect(rangeCostOf([{ costUsd: 0.13499999999999998, tokens: 1 }])).toBe(rangeCostOf([{ costUsd: 0.135, tokens: 1 }]));
+    expect(rangeCostOf([{ costUsd: 0.1, tokens: 1 }, { costUsd: 0.2, tokens: 1 }])).toBe(0.3);
+    expect(rangeCostOf([{ costUsd: null, tokens: 5 }])).toBeNull();
+  });
+});

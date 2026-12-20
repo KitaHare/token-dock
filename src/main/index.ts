@@ -4,7 +4,8 @@ import { createReadStream } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Menu, Tray, app, ipcMain, powerMonitor, session, utilityProcess, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type UtilityProcess } from 'electron';
-import { HOVER_IDS, IPC, type AnchorRect, type HoverId, type ModelPriceRow, type ResizeEdge, type Settings, type TrendsQuery, type ViewName } from '../shared/contracts';
+import { HOVER_IDS, IPC, type AnchorRect, type CustomDateRange, type HoverId, type ModelPriceRow, type ResizeEdge, type Settings, type ShareRange, type TrendsQuery, type ViewName } from '../shared/contracts';
+import { sanitizeCustomRange } from '../shared/date-range';
 import { installClaudeQuotaPlugin, readClaudePluginState } from './claude-plugin';
 import type { CorePaths, CoreQuery, CoreQueryResult, FromCore, ToCore } from './core-host/protocol';
 import { createDarwinUpdateDriver } from './darwin/updater';
@@ -383,12 +384,29 @@ if (process.env['TOKENDOCK_TEST_HOOK'] === '1') {
 const isHoverId = (v: unknown): v is HoverId => typeof v === 'string' && (HOVER_IDS as readonly string[]).includes(v);
 const oneOf = <T extends string>(v: unknown, list: readonly T[]): v is T => typeof v === 'string' && (list as readonly string[]).includes(v);
 const EDGES: readonly ResizeEdge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
-/** 趋势查询只接收分组、图表类型和时间范围的枚举值。 */
+/** 趋势查询只接收分组、图表类型和时间范围的枚举值；custom 时校验合法起止日期。 */
 function cleanTrends(v: unknown): TrendsQuery | null {
   const q = v as Record<string, unknown> | null;
   if (!q || typeof q !== 'object') return null;
-  if (!oneOf(q.groupBy, ['tool', 'model'] as const) || !oneOf(q.chart, ['bars', 'line'] as const) || !oneOf(q.range, ['7d', '30d', '90d', '1y', 'all'] as const)) return null;
+  if (!oneOf(q.groupBy, ['tool', 'model'] as const) || !oneOf(q.chart, ['bars', 'line'] as const)
+    || !oneOf(q.range, ['7d', '30d', '90d', '1y', 'all', 'custom'] as const)) return null;
+  if (q.range === 'custom') {
+    const custom = sanitizeCustomRange(q.from, q.to);
+    if (!custom) return null;
+    return { groupBy: q.groupBy, chart: q.chart, range: 'custom', from: custom.from, to: custom.to };
+  }
   return { groupBy: q.groupBy, chart: q.chart, range: q.range };
+}
+function cleanShare(range: unknown, customRaw: unknown): { range: ShareRange; custom?: CustomDateRange } | null {
+  if (!oneOf(range, ['1d', '7d', '30d', '90d', '1y', 'all', 'custom'] as const)) return null;
+  if (range === 'custom') {
+    const c = customRaw as Record<string, unknown> | null;
+    const custom = c && typeof c === 'object' ? sanitizeCustomRange(c.from, c.to) : null;
+    if (!custom) return null;
+    return { range: 'custom', custom };
+  }
+  if (customRaw !== undefined) return null;
+  return { range };
 }
 /** 手填单价：美元 / 百万 token；输入、输出必填，其余可空；都要是 0 到 10000（不含）之间的数。 */
 function cleanPer1M(v: unknown): ModelPriceRow['per1M'] | undefined {
@@ -407,7 +425,7 @@ const isRect = (v: unknown): v is AnchorRect => {
   return !!r && isNum(r.x) && isNum(r.y) && isNum(r.width) && isNum(r.height);
 };
 /** 界面能改的设置项；glassMode 是应急项，只能手改配置文件。 */
-const EDITABLE: ReadonlyArray<keyof Settings> = ['orientation', 'dockEdge', 'dockPosition', 'layer', 'order', 'shown', 'deepseekIntervalMinutes', 'autostart', 'glassTransparency'];
+const EDITABLE: ReadonlyArray<keyof Settings> = ['orientation', 'dockEdge', 'dockPosition', 'layer', 'order', 'shown', 'deepseekIntervalMinutes', 'autostart', 'glassTransparency', 'dashboardPrefs'];
 function cleanPatch(v: unknown): Partial<Settings> {
   if (!v || typeof v !== 'object') return {};
   const out: Record<string, unknown> = {};
@@ -487,9 +505,10 @@ handle(IPC.getTrends, (_e, q) => {
   if (!query) throw new Error('趋势查询参数不对');
   return queryCore({ kind: 'trends', query });
 });
-handle(IPC.getShare, (_e, range) => {
-  if (!oneOf(range, ['1d', '7d', '30d', '90d', '1y', 'all'] as const)) throw new Error('百分比查询参数不对');
-  return queryCore({ kind: 'share', range });
+handle(IPC.getShare, (_e, range, custom) => {
+  const clean = cleanShare(range, custom);
+  if (!clean) throw new Error('百分比查询参数不对');
+  return queryCore(clean.custom ? { kind: 'share', range: clean.range, custom: clean.custom } : { kind: 'share', range: clean.range });
 });
 handle(IPC.getPricing, () => queryCore({ kind: 'pricing' }));
 handle(IPC.syncPricing, () => queryCore({ kind: 'syncPricing' }));

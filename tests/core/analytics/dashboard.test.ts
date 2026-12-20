@@ -520,3 +520,61 @@ it('同名模型按总用量最多的厂商归家，按用量最多的原始工�
     'claude-fixture': { tool: 'claude', rank: 1, count: 2, priced: true, pos: 1, steps: 0.35 },
   });
 });
+
+it('自定义日期区间支持单日、多日与超 90 天按周汇总，并拒绝非法区间', () => {
+  store.upsertEvents([
+    event('before', november(20), 'claude-alpha', 50),
+    event('d1', november(22), 'claude-alpha', 30),
+    event('d2', november(23), 'codex-beta', 20, { tool: 'codex' }),
+    event('d3', november(24), 'claude-alpha', 10),
+    event('after', november(25), 'claude-alpha', 90),
+  ]);
+  const options = deps(fakePricing({ cost: (_tool, model, counts) => (model === 'claude-alpha' ? 2 : 3) * billableTokens(counts) }));
+
+  // 3 天自定义区间：只含 22–24 日，不含 20 日和 25 日
+  const share3 = getShare(options, 'custom', { from: '2026-11-22', to: '2026-11-24' });
+  expect(share3.range).toBe('custom');
+  expect(share3.from).toBe('2026-11-22');
+  expect(share3.to).toBe('2026-11-24');
+  expect(share3.totalTokens).toBe(60);
+  expect(share3.totalCost.usd).toBe(40 * 2 + 20 * 3);
+  expect(share3.byTool.map(({ id, tokens }) => [id, tokens])).toEqual([['claude', 40], ['codex', 20]]);
+
+  // 单日区间
+  const share1 = getShare(options, 'custom', { from: '2026-11-23', to: '2026-11-23' });
+  expect(share1.from).toBe('2026-11-23');
+  expect(share1.to).toBe('2026-11-23');
+  expect(share1.totalTokens).toBe(20);
+
+  // 趋势：<= 90 天按天
+  const trend3 = getTrends(options, { groupBy: 'tool', chart: 'bars', range: 'custom', from: '2026-11-22', to: '2026-11-24' });
+  expect(trend3.granularity).toBe('day');
+  expect(trend3.bars.map((b) => [b.start, b.totalTokens])).toEqual([
+    ['2026-11-22', 30],
+    ['2026-11-23', 20],
+    ['2026-11-24', 10],
+  ]);
+
+  // 趋势：> 90 天按周
+  const trendLong = getTrends(options, { groupBy: 'tool', chart: 'line', range: 'custom', from: '2026-08-01', to: '2026-11-25' });
+  expect(trendLong.granularity).toBe('week');
+  // 2026-08-01（周六）所在周的周一是 07-27，到 11-23 那周共 18 个周桶，每桶从周一开始，合计等于同区间的百分比合计
+  expect(trendLong.bars).toHaveLength(18);
+  expect(trendLong.bars[0]!.start).toBe('2026-07-27');
+  expect(trendLong.bars.at(-1)!.start).toBe('2026-11-23');
+  expect(trendLong.bars.every((b) => new Date(`${b.start}T00:00:00`).getDay() === 1)).toBe(true);
+  const longShare = getShare(options, 'custom', { from: '2026-08-01', to: '2026-11-25' });
+  expect(trendLong.bars.reduce((sum, b) => sum + b.totalTokens, 0)).toBe(longShare.totalTokens);
+
+  // 90 天按天、91 天按周（切换边界）
+  const trend90 = getTrends(options, { groupBy: 'tool', chart: 'bars', range: 'custom', from: '2026-08-28', to: '2026-11-25' });
+  expect(trend90.granularity).toBe('day');
+  expect(trend90.bars).toHaveLength(90);
+  const trend91 = getTrends(options, { groupBy: 'tool', chart: 'bars', range: 'custom', from: '2026-08-27', to: '2026-11-25' });
+  expect(trend91.granularity).toBe('week');
+
+  // 非法自定义区间抛错
+  expect(() => getShare(options, 'custom')).toThrow();
+  expect(() => getShare(options, 'custom', { from: '2026-11-25', to: '2026-11-22' })).toThrow();
+  expect(() => getTrends(options, { groupBy: 'tool', chart: 'bars', range: 'custom', from: '2026-02-30', to: '2026-03-01' })).toThrow();
+});

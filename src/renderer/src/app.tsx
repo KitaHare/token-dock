@@ -43,7 +43,7 @@ function App() {
       {view === 'dock' && <Dock snapshot={state.snapshot} settings={state.settings} hoverId={state.hover?.id ?? null} />}
       {view === 'card' && <Card snapshot={state.snapshot} settings={state.settings} hover={state.hover} />}
       {view === 'settings' && <SettingsView settings={state.settings} glass={state.glass} />}
-      {view === 'dashboard' && <Dashboard />}
+      {view === 'dashboard' && <Dashboard initialPrefs={state.settings.dashboardPrefs} />}
     </Suspense>
   );
 }

@@ -1,6 +1,5 @@
 // 仪表盘 · 概览（R-008）：8 项数字、最近 53 周的热力图（token / 费用）、按模型和按工具的占比。
-import { useState } from 'react';
-import type { BreakdownItem, OverviewData } from '@shared/contracts';
+import type { BreakdownItem, OverviewData, OverviewHeatMetric } from '@shared/contracts';
 import { formatTokens, formatUsd, formatUsdShort } from '@shared/format';
 import { Seg } from './Seg';
 import { TOOL_NAMES, costTitle, heatmapScale, localDay, md, modelLabel, weekday, type ShowTip } from './shared';
@@ -58,8 +57,13 @@ function Share({ title, items, label, colors }: { title: string; items: Breakdow
   );
 }
 
-export function Overview({ data, onTip, feeNote }: { data: OverviewData; onTip: ShowTip; feeNote: (unpriced: string[], unknownTokens: number) => React.ReactNode }) {
-  const [heat, setHeat] = useState<'tokens' | 'cost'>('tokens');
+export function Overview({ data, heat, onHeat, onTip, feeNote }: {
+  data: OverviewData;
+  heat: OverviewHeatMetric;
+  onHeat: (next: OverviewHeatMetric) => void;
+  onTip: ShowTip;
+  feeNote: (unpriced: string[], unknownTokens: number) => React.ReactNode;
+}) {
   const mins = data.activeMinutes;
   // 热力图：GitHub 风格（Tukey 去极值后按数值等分 4 档），0 是最暗的底
   const level = heatmapScale(data.heatmap.map((c) => (heat === 'tokens' ? c.tokens : c.costUsd ?? 0)));
@@ -97,7 +101,7 @@ export function Overview({ data, onTip, feeNote }: { data: OverviewData; onTip: 
           <h3>每日用量</h3>
           <span className="grow" />
           <span className="hlegend" aria-hidden="true"><span>少</span><i className="l0" /><i className="l1" /><i className="l2" /><i className="l3" /><i className="l4" /><span>多</span></span>
-          <Seg label="热力图显示" value={heat} options={[['tokens', 'token'], ['cost', '费用']]} onChange={setHeat} />
+          <Seg label="热力图显示" value={heat} options={[['tokens', 'token'], ['cost', '费用']]} onChange={onHeat} />
         </div>
         <div className="heat" style={{ '--cols': cols } as React.CSSProperties} role="img" aria-label={summary}>
           <div className="hgrid" onMouseLeave={() => onTip(null)}>
