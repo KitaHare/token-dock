@@ -3,7 +3,7 @@ import {
   DEEPSEEK_INTERVALS, DEFAULT_DASHBOARD_PREFS, DEFAULT_SETTINGS, PROVIDER_IDS,
   type DashboardPrefs, type DeepSeekInterval, type ProviderId, type Settings, type ShareRange, type TrendRange,
 } from './contracts';
-import { sanitizeCustomRange } from './date-range';
+import { clampRangeToToday, formatLocalDate, sanitizeCustomRange } from './date-range';
 import { clampTransparency } from './glass';
 
 function isProvider(v: unknown): v is ProviderId {
@@ -68,7 +68,10 @@ function sanitizeDashboardPrefs(value: unknown): DashboardPrefs {
   const tr = (r.trends && typeof r.trends === 'object' ? r.trends : {}) as Record<string, unknown>;
   const tGroupBy = tr.groupBy === 'model' ? 'model' : 'tool';
   const tChart = tr.chart === 'line' ? 'line' : 'bars';
-  const tCustom = sanitizeCustomRange(tr.from, tr.to);
+  // 恢复的自定义区间结束日期不晚于本机今天（换时区、跨天后打开）
+  const today = formatLocalDate(new Date());
+  const clampCustom = (from: unknown, to: unknown) => { const c = sanitizeCustomRange(from, to); return c && clampRangeToToday(c, today); };
+  const tCustom = clampCustom(tr.from, tr.to);
   const tRawRange = typeof tr.range === 'string' && (TREND_RANGES as readonly string[]).includes(tr.range)
     ? (tr.range as TrendRange)
     : d.trends.range;
@@ -77,7 +80,7 @@ function sanitizeDashboardPrefs(value: unknown): DashboardPrefs {
   const sh = (r.share && typeof r.share === 'object' ? r.share : {}) as Record<string, unknown>;
   const sGroupBy = sh.groupBy === 'model' ? 'model' : 'tool';
   const sMetric = sh.metric === 'cost' ? 'cost' : 'tokens';
-  const sCustom = sanitizeCustomRange(sh.from, sh.to);
+  const sCustom = clampCustom(sh.from, sh.to);
   const sRawRange = typeof sh.range === 'string' && (SHARE_RANGES as readonly string[]).includes(sh.range)
     ? (sh.range as ShareRange)
     : d.share.range;

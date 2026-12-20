@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_DASHBOARD_PREFS, DEFAULT_SETTINGS } from '../../src/shared/contracts';
-import { countRangeDays, isValidDateString, presetCustomRange, sanitizeCustomRange } from '../../src/shared/date-range';
+import { clampRangeToToday, countRangeDays, formatLocalDate, isValidDateString, presetCustomRange, sanitizeCustomRange } from '../../src/shared/date-range';
+import { shiftDateString } from '../../src/renderer/src/dashboard/shared';
 import { formatPercent } from '../../src/shared/format';
 import { clampTransparency, tintFor } from '../../src/shared/glass';
 import { applySettingsPatch, sanitizeSettings } from '../../src/shared/settings';
@@ -145,6 +146,18 @@ describe('设置校验', () => {
     expect(badCustom.trends.range).toBe('30d');
     expect(badCustom.share.range).toBe('30d');
   });
+  it('仪表盘偏好恢复时，自定义区间的结束日期不晚于本机今天', () => {
+    const today = formatLocalDate(new Date());
+    const tomorrow = shiftDateString(today, 1);
+    const prefs = sanitizeSettings({
+      dashboardPrefs: {
+        trends: { groupBy: 'tool', chart: 'bars', range: 'custom', from: shiftDateString(today, -2), to: tomorrow },
+        share: { groupBy: 'tool', metric: 'tokens', range: 'custom', from: tomorrow, to: tomorrow },
+      },
+    }).dashboardPrefs;
+    expect(prefs.trends).toMatchObject({ range: 'custom', from: shiftDateString(today, -2), to: today });
+    expect(prefs.share).toMatchObject({ range: 'custom', from: today, to: today });
+  });
 });
 
 describe('自定义日期区间校验与快捷预设', () => {
@@ -157,6 +170,15 @@ describe('自定义日期区间校验与快捷预设', () => {
     expect(sanitizeCustomRange('2010-01-01', '2026-01-01')).toBeNull();
     expect(countRangeDays('2026-11-20', '2026-11-22')).toBe(3);
     expect(countRangeDays('2026-11-22', '2026-11-22')).toBe(1);
+  });
+  it('日期加减与按今天收紧区间', () => {
+    expect(shiftDateString('2026-12-31', 1)).toBe('2027-01-01');
+    expect(shiftDateString('2024-03-01', -1)).toBe('2024-02-29');
+    // 最长 3660 天：日期栏用它算输入框上下限
+    expect(countRangeDays(shiftDateString('2026-12-19', -3659), '2026-12-19')).toBe(3660);
+    expect(clampRangeToToday({ from: '2026-12-18', to: '2026-12-20' }, '2026-12-19')).toEqual({ from: '2026-12-18', to: '2026-12-19' });
+    expect(clampRangeToToday({ from: '2026-12-20', to: '2026-12-20' }, '2026-12-19')).toEqual({ from: '2026-12-19', to: '2026-12-19' });
+    expect(clampRangeToToday({ from: '2026-12-01', to: '2026-12-10' }, '2026-12-19')).toEqual({ from: '2026-12-01', to: '2026-12-10' });
   });
   it('快捷预设按本地日历计算（周一为本周起点）', () => {
     // 2026-11-25 是周三

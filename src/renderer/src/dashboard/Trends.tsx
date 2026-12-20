@@ -246,7 +246,9 @@ export function Trends({ active, data, tiers, query, onQuery, onTip, feeNote, fa
   if (!active) return null;
 
   const rangeTokens = data.series.reduce((sum, s) => sum + s.tokens, 0);
-  const rangeCost = rangeTokens === 0 ? 0 : familyCost(data.series);
+  // 先收到 1e-6 美元再显示：各项相加的浮点误差不该让按工具、按模型的合计差一分
+  const summedCost = familyCost(data.series);
+  const rangeCost = rangeTokens === 0 ? 0 : summedCost === null ? null : Math.round(summedCost * 1e6) / 1e6;
   const visibleIds = new Set(visibleSeries.map((s) => s.id));
 
   function toggle(id: string) {

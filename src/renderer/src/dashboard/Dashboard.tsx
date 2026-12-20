@@ -30,7 +30,10 @@ function isDefaultPrefs(p: DashboardPrefs): boolean {
     && p.trends.range === d.trends.range
     && p.share.groupBy === d.share.groupBy
     && p.share.metric === d.share.metric
-    && p.share.range === d.share.range;
+    && p.share.range === d.share.range
+    // 记住的自定义起止也算：还原会清掉它们，按钮状态要和还原的效果一致
+    && p.trends.from === undefined && p.trends.to === undefined
+    && p.share.from === undefined && p.share.to === undefined;
 }
 const NO_TIERS: Record<string, ModelTier> = {};
 type Load = 'loading' | 'ready' | 'error';
@@ -73,6 +76,8 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
   const [tab, setTab] = useState<Tab>(initialPrefs.tab);
   const [overviewHeat, setOverviewHeat] = useState<OverviewHeatMetric>(initialPrefs.overviewHeat);
   const [query, setQuery] = useState<TrendsQuery>(() => ({ ...initialPrefs.trends }));
+  // 还原默认时换 key 重建趋势页，连同图例筛选等页内状态一起清掉
+  const [trendsKey, setTrendsKey] = useState(0);
   const [shareQuery, setShareQuery] = useState<ShareQuery>(() => ({ ...initialPrefs.share }));
   const [shareOpened, setShareOpened] = useState(initialPrefs.tab === 'share');
   const [overview, setOverview] = useState<OverviewData | null>(null);
@@ -281,6 +286,7 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
     setTab(d.tab);
     setOverviewHeat(d.overviewHeat);
     setQuery(d.trends);
+    setTrendsKey((k) => k + 1);
     setShareQuery(d.share);
     setTip(null);
     persistPrefs(d);
@@ -379,7 +385,7 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
             <button className="btn" onClick={() => void fetchOverview()}>重新读取</button>
           </div>
         )}
-        {trends && <Trends active={tab === 'trends'} data={trends} tiers={tiers} query={query} onQuery={changeTrendsQuery} onTip={onTip} feeNote={feeNote}
+        {trends && <Trends key={trendsKey} active={tab === 'trends'} data={trends} tiers={tiers} query={query} onQuery={changeTrendsQuery} onTip={onTip} feeNote={feeNote}
           failed={trendsFailed} onRetry={() => void fetchTrends(query)} />}
         {tab === 'trends' && !trends && (trendsFailed
           ? <div className="dempty" role="alert"><b>无法获取统计数据</b><span>后台统计服务无响应，请点击重新读取；若仍异常，可从托盘菜单退出 TokenDock 后重新启动。</span><button className="btn" onClick={() => void fetchTrends(query)}>重新读取</button></div>

@@ -558,7 +558,20 @@ it('自定义日期区间支持单日、多日与超 90 天按周汇总，并拒
   // 趋势：> 90 天按周
   const trendLong = getTrends(options, { groupBy: 'tool', chart: 'line', range: 'custom', from: '2026-08-01', to: '2026-11-25' });
   expect(trendLong.granularity).toBe('week');
-  expect(trendLong.bars.length).toBeGreaterThan(12);
+  // 2026-08-01（周六）所在周的周一是 07-27，到 11-23 那周共 18 个周桶，每桶从周一开始，合计等于同区间的百分比合计
+  expect(trendLong.bars).toHaveLength(18);
+  expect(trendLong.bars[0]!.start).toBe('2026-07-27');
+  expect(trendLong.bars.at(-1)!.start).toBe('2026-11-23');
+  expect(trendLong.bars.every((b) => new Date(`${b.start}T00:00:00`).getDay() === 1)).toBe(true);
+  const longShare = getShare(options, 'custom', { from: '2026-08-01', to: '2026-11-25' });
+  expect(trendLong.bars.reduce((sum, b) => sum + b.totalTokens, 0)).toBe(longShare.totalTokens);
+
+  // 90 天按天、91 天按周（切换边界）
+  const trend90 = getTrends(options, { groupBy: 'tool', chart: 'bars', range: 'custom', from: '2026-08-28', to: '2026-11-25' });
+  expect(trend90.granularity).toBe('day');
+  expect(trend90.bars).toHaveLength(90);
+  const trend91 = getTrends(options, { groupBy: 'tool', chart: 'bars', range: 'custom', from: '2026-08-27', to: '2026-11-25' });
+  expect(trend91.granularity).toBe('week');
 
   // 非法自定义区间抛错
   expect(() => getShare(options, 'custom')).toThrow();

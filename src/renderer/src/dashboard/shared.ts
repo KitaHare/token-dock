@@ -1,6 +1,6 @@
 // 仪表盘共用的小东西：颜色、日期、悬停气泡的数据结构（设计稿 design/draft-8/dashboard.js）。
 import type { BreakdownItem } from '@shared/contracts';
-import { countRangeDays } from '@shared/date-range';
+import { countRangeDays, formatLocalDate, parseLocalDate } from '@shared/date-range';
 import { formatTokens } from '@shared/format';
 import { isUnknownModel } from '@shared/models';
 
@@ -36,6 +36,13 @@ const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周�
 export const md = (s: string) => { const d = localDay(s); return `${d.getMonth() + 1}月${d.getDate()}日`; };
 export const mdShort = (s: string) => { const d = localDay(s); return `${d.getMonth() + 1}/${d.getDate()}`; };
 export const weekday = (s: string) => WEEK[localDay(s).getDay()]!;
+
+/** 日期字符串加减天数（本机时区），日期栏算输入框上下限用。 */
+export function shiftDateString(value: string, offsetDays: number): string {
+  const d = parseLocalDate(value);
+  d.setDate(d.getDate() + offsetDays);
+  return formatLocalDate(d);
+}
 
 export function formatCustomRangeLabel(from: string, to: string, nowYear = new Date().getFullYear()): string {
   const f = localDay(from);

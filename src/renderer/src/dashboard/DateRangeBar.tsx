@@ -1,6 +1,11 @@
 // 自定义日期区间栏（趋势 / 百分比共用）：快捷选择近 3 天、昨天、本周、本月，或任选起止日期。
+import { useState } from 'react';
 import type { CustomDateRange } from '@shared/contracts';
-import { countRangeDays, formatLocalDate, isValidDateString, presetCustomRange, type CustomRangePreset } from '@shared/date-range';
+import {
+  MAX_CUSTOM_RANGE_DAYS, countRangeDays, formatLocalDate, isValidDateString, presetCustomRange, sanitizeCustomRange,
+  type CustomRangePreset,
+} from '@shared/date-range';
+import { shiftDateString } from './shared';
 
 const PRESETS: Array<[CustomRangePreset, string]> = [
   ['3d', '近 3 天'],
@@ -8,26 +13,39 @@ const PRESETS: Array<[CustomRangePreset, string]> = [
   ['thisWeek', '本周'],
   ['thisMonth', '本月'],
 ];
+const MIN_DATE = '2000-01-01';
 
 export function DateRangeBar({ value, onChange }: {
   value: CustomDateRange;
   onChange: (next: CustomDateRange) => void;
 }) {
+  // 超过最长天数时不提交、保留上一次的合法区间，并在天数处提示
+  const [tooLong, setTooLong] = useState(false);
+  // 渲染时的今天只用于输入框上限和快捷项高亮；点击、改日期时按当时的本机日期重算（跨过午夜也不差一天）
   const today = formatLocalDate(new Date());
   const days = countRangeDays(value.from, value.to);
+  const fromMin = [MIN_DATE, shiftDateString(value.to, 1 - MAX_CUSTOM_RANGE_DAYS)].sort()[1]!;
+  const toMax = [today, shiftDateString(value.from, MAX_CUSTOM_RANGE_DAYS - 1)].sort()[0]!;
+
+  function commit(next: CustomDateRange) {
+    const valid = sanitizeCustomRange(next.from, next.to);
+    setTooLong(!valid);
+    if (valid && (valid.from !== value.from || valid.to !== value.to)) onChange(valid);
+  }
 
   function pickFrom(raw: string) {
     if (!isValidDateString(raw)) return;
-    const from = raw > today ? today : raw;
-    const to = from > value.to ? from : value.to;
-    if (from !== value.from || to !== value.to) onChange({ from, to });
+    const now = formatLocalDate(new Date());
+    const from = raw > now ? now : raw;
+    const to = value.to > now ? now : value.to;
+    commit({ from, to: from > to ? from : to });
   }
 
   function pickTo(raw: string) {
     if (!isValidDateString(raw)) return;
-    const to = raw > today ? today : raw;
-    const from = to < value.from ? to : value.from;
-    if (from !== value.from || to !== value.to) onChange({ from, to });
+    const now = formatLocalDate(new Date());
+    const to = raw > now ? now : raw;
+    commit({ from: to < value.from ? to : value.from, to });
   }
 
   return (
@@ -42,7 +60,7 @@ export function DateRangeBar({ value, onChange }: {
               type="button"
               className={`cpreset${active ? ' on' : ''}`}
               aria-pressed={active}
-              onClick={() => onChange(p)}
+              onClick={() => commit(presetCustomRange(id))}
             >
               {label}
             </button>
@@ -56,7 +74,7 @@ export function DateRangeBar({ value, onChange }: {
           type="date"
           aria-label="开始日期"
           value={value.from}
-          min="2000-01-01"
+          min={fromMin}
           max={today}
           onChange={(e) => pickFrom(e.target.value)}
         />
@@ -68,12 +86,12 @@ export function DateRangeBar({ value, onChange }: {
           type="date"
           aria-label="结束日期"
           value={value.to}
-          min="2000-01-01"
-          max={today}
+          min={MIN_DATE}
+          max={toMax}
           onChange={(e) => pickTo(e.target.value)}
         />
       </label>
-      <span className="cdays num">共 {days} 天</span>
+      <span className={`cdays num${tooLong ? ' warn' : ''}`} role="status">{tooLong ? `最长 ${MAX_CUSTOM_RANGE_DAYS} 天` : `共 ${days} 天`}</span>
     </div>
   );
 }

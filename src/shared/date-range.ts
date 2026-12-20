@@ -48,6 +48,12 @@ export function sanitizeCustomRange(from: unknown, to: unknown): CustomDateRange
   return { from, to };
 }
 
+/** 结束日期不晚于 today（换时区、跨天后恢复的旧区间），开始日期随之不倒挂。 */
+export function clampRangeToToday(range: CustomDateRange, today: string): CustomDateRange {
+  const to = range.to > today ? today : range.to;
+  return { from: range.from > to ? to : range.from, to };
+}
+
 export type CustomRangePreset = '3d' | 'yesterday' | 'thisWeek' | 'thisMonth';
 
 function shiftedLocalDate(now: number, offsetDays: number): Date {

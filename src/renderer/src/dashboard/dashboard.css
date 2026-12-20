@@ -140,9 +140,10 @@
 .cdate input[type="date"]:focus-visible { outline: 2px solid #fff; outline-offset: -1px; box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.6); }
 .csep { color: var(--text-3); }
 .cdays { color: var(--text-3); margin-left: 2px; white-space: nowrap; }
+.cdays.warn { color: var(--text); font-weight: 600; }
 /* 趋势页所选区间汇总行 */
 .tsum {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
   font-size: var(--fs-s); color: var(--text-2); margin-top: -4px;
 }
 .tsum .tsum-range { color: var(--text-3); }
@@ -228,7 +229,7 @@
 .donut-c { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; text-align: center; }
 .donut-c .v { font-size: var(--fs-big); font-weight: 600; line-height: 30px; }
 .donut-c .l { font-size: var(--fs-s); color: var(--text-2); }
-.donut-c .d { font-size: var(--fs-s); color: var(--text-3); }
+.donut-c .d { font-size: var(--fs-s); color: var(--text-3); max-width: 176px; word-break: keep-all; }
 
 .scol { display: flex; flex-direction: column; min-height: 0; }
 .slist { display: flex; flex-direction: column; min-height: 0; overflow: auto; padding-bottom: 4px; }
