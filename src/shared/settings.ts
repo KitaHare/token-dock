@@ -37,6 +37,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     orientation,
     dockEdge,
     dockPosition: sanitizeDockPosition(r.dockPosition),
+    dockDisplayId: sanitizeDisplayId(r.dockDisplayId),
     layer,
     order,
     shown,
@@ -56,6 +57,10 @@ function sanitizeDockPosition(value: unknown): Settings['dockPosition'] {
   if (!value || typeof value !== 'object') return null;
   const { x, y } = value as Record<string, unknown>;
   return isDockCoordinate(x) && isDockCoordinate(y) ? { x, y } : null;
+}
+
+function sanitizeDisplayId(value: unknown): Settings['dockDisplayId'] {
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : null;
 }
 
 /** 仪表盘的位置和大小：四个有限整数、宽高不小于最小尺寸 920×620（用户 1B），否则当没记过。 */

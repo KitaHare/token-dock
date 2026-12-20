@@ -9,7 +9,20 @@ const SWP_NOOWNERZORDER = 0x200;
 
 export function setWindowRectPx(hwnd: number, r: PxRect): boolean {
   try {
-    return Boolean(win32().SetWindowPos(hwnd, 0, Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height), SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER));
+    const x = Math.round(r.x);
+    const y = Math.round(r.y);
+    const width = Math.round(r.width);
+    const height = Math.round(r.height);
+    const flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    const ok = Boolean(win32().SetWindowPos(hwnd, 0, x, y, width, height, flags));
+    if (!ok) return false;
+    // 跨不同 DPI 屏幕移动时，SetWindowPos 内同步触发 WM_DPICHANGED，Chromium 会按新旧缩放比二次缩放宽高；
+    // 立即核对并补调一次 SetWindowPos 可在首帧前恢复精确像素尺寸。
+    const actual = getWindowRectPx(hwnd);
+    if (actual && (actual.x !== x || actual.y !== y || actual.width !== width || actual.height !== height)) {
+      win32().SetWindowPos(hwnd, 0, x, y, width, height, flags);
+    }
+    return true;
   } catch {
     return false;
   }

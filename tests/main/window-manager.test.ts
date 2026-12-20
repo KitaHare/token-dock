@@ -11,6 +11,61 @@ const display = {
   scaleFactor: 2,
 };
 
+type FakeDisplay = {
+  id?: number;
+  bounds: Electron.Rectangle;
+  workArea: Electron.Rectangle;
+  scaleFactor: number;
+  pxOrigin?: { x: number; y: number };
+};
+
+let activeDisplays: FakeDisplay[] = [display];
+
+function nearestDisplayFor(pt: { x: number; y: number }): FakeDisplay {
+  let best = activeDisplays[0] ?? display;
+  let bestDist = Infinity;
+  for (const d of activeDisplays) {
+    const cx = Math.max(d.bounds.x, Math.min(pt.x, d.bounds.x + d.bounds.width));
+    const cy = Math.max(d.bounds.y, Math.min(pt.y, d.bounds.y + d.bounds.height));
+    const dist = Math.hypot(pt.x - cx, pt.y - cy);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = d;
+    }
+  }
+  return best;
+}
+
+function matchingDisplayFor(rect: Electron.Rectangle): FakeDisplay {
+  let best: FakeDisplay | null = null;
+  let bestArea = 0;
+  for (const d of activeDisplays) {
+    const left = Math.max(rect.x, d.bounds.x);
+    const top = Math.max(rect.y, d.bounds.y);
+    const right = Math.min(rect.x + rect.width, d.bounds.x + d.bounds.width);
+    const bottom = Math.min(rect.y + rect.height, d.bounds.y + d.bounds.height);
+    const area = Math.max(0, right - left) * Math.max(0, bottom - top);
+    if (area > bestArea) {
+      bestArea = area;
+      best = d;
+    }
+  }
+  return best ?? nearestDisplayFor({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
+}
+
+function fakeDipToScreenRect(_w: unknown, r: Electron.Rectangle): Electron.Rectangle {
+  const d = matchingDisplayFor(r);
+  if (d.pxOrigin) {
+    return {
+      x: d.pxOrigin.x + Math.round((r.x - d.bounds.x) * d.scaleFactor),
+      y: d.pxOrigin.y + Math.round((r.y - d.bounds.y) * d.scaleFactor),
+      width: Math.round(r.width * d.scaleFactor),
+      height: Math.round(r.height * d.scaleFactor),
+    };
+  }
+  return r;
+}
+
 let cursor = { x: 500, y: 500 };
 const windows: FakeWindow[] = [];
 
@@ -77,9 +132,11 @@ vi.mock('electron', () => ({
   powerMonitor: Object.assign(powerEmitter, { getSystemIdleState, getSystemIdleTime }),
   screen: Object.assign(screenEmitter, {
     getPrimaryDisplay,
-    getDisplayMatching: () => display,
+    getAllDisplays: () => activeDisplays,
+    getDisplayNearestPoint: (pt: { x: number; y: number }) => nearestDisplayFor(pt),
+    getDisplayMatching: (r: Electron.Rectangle) => matchingDisplayFor(r),
     getCursorScreenPoint,
-    dipToScreenRect: (_w: unknown, r: unknown) => r,
+    dipToScreenRect: fakeDipToScreenRect,
     screenToDipRect: (_w: unknown, r: unknown) => r,
   }),
   systemPreferences: {
@@ -146,17 +203,27 @@ async function createAutohideManager(orientation: Settings['orientation'] = 'rig
   };
 }
 
-function expectWindowBounds(win: FakeWindow, bounds: Electron.Rectangle): void {
+function expectWindowBoundsOn(win: FakeWindow, bounds: Electron.Rectangle, target: FakeDisplay = display): void {
   if (process.platform === 'win32') {
     const { x, y, width, height } = bounds;
-    const scale = display.scaleFactor;
+    const scale = target.scaleFactor;
+    const origin = target.pxOrigin ?? { x: target.bounds.x, y: target.bounds.y };
     const hwnd = fakeHwnd(win);
     const calls = vi.mocked(setWindowRectPx).mock.calls.filter(([id]) => id === hwnd);
     expect(calls.length).toBeGreaterThan(0);
-    expect(calls[calls.length - 1]).toEqual([hwnd, { x: x * scale, y: y * scale, width: width * scale, height: height * scale }]);
+    expect(calls[calls.length - 1]).toEqual([hwnd, {
+      x: origin.x + Math.round((x - target.bounds.x) * scale),
+      y: origin.y + Math.round((y - target.bounds.y) * scale),
+      width: Math.ceil(width * scale - 0.01),
+      height: Math.ceil(height * scale - 0.01),
+    }]);
   } else {
     expect(win.getBounds()).toEqual(bounds);
   }
+}
+
+function expectWindowBounds(win: FakeWindow, bounds: Electron.Rectangle): void {
+  expectWindowBoundsOn(win, bounds, display);
 }
 
 beforeEach(() => {
@@ -166,6 +233,8 @@ beforeEach(() => {
   getSystemIdleTime.mockReset();
   isSessionLocked.mockReset();
   windows.length = 0;
+  activeDisplays = [display];
+  getPrimaryDisplay.mockReturnValue(display);
   cursor = { x: 500, y: 500 };
   screenEmitter.removeAllListeners();
   powerEmitter.removeAllListeners();
@@ -1060,6 +1129,184 @@ describe('WindowManager 自动隐藏轮询与锁屏/睡眠暂停（M1）', () =>
     const secondCard = views.get('card')!;
     expect(secondCard).not.toBe(firstCard);
     expect(secondCard.isDestroyed()).toBe(false);
+    wm.dispose();
+  });
+});
+
+describe('WindowManager 多屏跨屏拖动与混合 DPI', () => {
+  // 还原真实双屏场景：主屏 125%，右侧竖屏副屏 150% 且含负 Y 坐标
+  const primary: FakeDisplay = {
+    id: 101,
+    bounds: { x: 0, y: 0, width: 2048, height: 1152 },
+    workArea: { x: 0, y: 0, width: 2048, height: 1104 },
+    scaleFactor: 1.25,
+    pxOrigin: { x: 0, y: 0 },
+  };
+  const secondary: FakeDisplay = {
+    id: 102,
+    bounds: { x: 2048, y: -428, width: 1068, height: 1708 },
+    workArea: { x: 2048, y: -428, width: 1068, height: 1708 },
+    scaleFactor: 1.5,
+    pxOrigin: { x: 2560, y: -641 },
+  };
+
+  it('从 125% 主屏跨屏拖到 150% 负 Y 副屏右边吸附，悬停卡、自动隐藏细线和设置窗都跟随副屏', async () => {
+    activeDisplays = [primary, secondary];
+    getPrimaryDisplay.mockReturnValue(primary);
+    const { wm, dock, views, AUTOHIDE_POLL_MS, AUTOHIDE_COLLAPSED_POLL_MS, DOCK_SNAP_ANIM_MS } = await createAutohideManager();
+
+    // 初始在主屏右边居中：x = 2048 - 8 - 88 = 1952, y = (1104 - 500) / 2 = 302
+    expectWindowBoundsOn(dock, { x: 1952, y: 302, width: 88, height: 500 }, primary);
+
+    // 起拖：从主屏拖过共享边界（x=2048）到副屏右侧（负 Y 区域）
+    wm.dockDrag('start', 1996, 552);
+    // 先停在主屏右边缘内侧（x=2040）仍归主屏
+    wm.dockDrag('move', 2040, 552);
+    expectWindowBoundsOn(dock, { x: 1960, y: 302, width: 88, height: 500 }, primary);
+
+    // 指针越过 x=2048 进入副屏，小条切到副屏左沿
+    wm.dockDrag('move', 2056, 552);
+    expectWindowBoundsOn(dock, { x: 2048, y: 302, width: 88, height: 500 }, secondary);
+
+    // 继续拖到副屏右沿偏上（y = -100，小条顶部 y = -350）
+    wm.dockDrag('move', 3070, -100);
+    expectWindowBoundsOn(dock, { x: 3026, y: -350, width: 88, height: 500 }, secondary);
+    wm.dockDrag('end', 3070, -100);
+    expect(wm.effectiveSettings()).toMatchObject({
+      dockEdge: 'right',
+      orientation: 'right',
+      dockPosition: { x: 3020, y: -350 },
+    });
+    vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS);
+    expectWindowBoundsOn(dock, { x: 3020, y: -350, width: 88, height: 500 }, secondary);
+
+    // 悬停卡在副屏小条左侧展开并按 150% 物理原点定位
+    wm.hoverEnter('claude', { x: 10, y: 100, width: 20, height: 20 });
+    const card = views.get('card')!;
+    card.emit('ready-to-show');
+    wm.reportContentSize(card.webContents as never, { width: 200, height: 120, key: 'claude' });
+    expectWindowBoundsOn(card, { x: 2812, y: -300, width: 200, height: 120 }, secondary);
+    expect(card.isVisible()).toBe(true);
+
+    // 离开安全区自动收起，细线贴副屏右边并能从副屏边缘热区唤回
+    cursor = { x: 2500, y: 0 };
+    vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY + AUTOHIDE_POLL_MS);
+    const line = views.get('edge')!;
+    expect(dock.isVisible()).toBe(false);
+    expect(line.isVisible()).toBe(true);
+    expectWindowBoundsOn(line, { x: 3086, y: -160, width: 30, height: 120 }, secondary);
+
+    cursor = { x: 3115, y: -100 };
+    vi.advanceTimersByTime(AUTOHIDE_COLLAPSED_POLL_MS + AUTOHIDE_SHOW_DELAY + AUTOHIDE_POLL_MS);
+    expect(dock.isVisible()).toBe(true);
+    expect(line.isVisible()).toBe(false);
+
+    // 打开设置窗口居中在副屏工作区
+    wm.openSettings();
+    const settingsWin = views.get('settings')!;
+    wm.reportContentSize(settingsWin.webContents as never, { width: 420, height: 500, key: 'settings' });
+    const sb = settingsWin.getBounds();
+    expect(sb.x).toBeGreaterThanOrEqual(secondary.workArea.x);
+    expect(sb.x + sb.width).toBeLessThanOrEqual(secondary.workArea.x + secondary.workArea.width);
+
+    wm.dispose();
+  });
+
+  it('跨屏自由悬浮与顶边换向吸附到副屏，断开副屏后自动回落主屏并在重连后恢复', async () => {
+    activeDisplays = [primary, secondary];
+    getPrimaryDisplay.mockReturnValue(primary);
+    const { wm, dock } = await createAutohideManager();
+
+    // 拖到副屏中部自由悬浮
+    wm.dockDrag('start', 1996, 552);
+    wm.dockDrag('move', 2544, 200);
+    wm.dockDrag('end', 2544, 200);
+    expect(wm.effectiveSettings()).toMatchObject({
+      dockEdge: null,
+      dockPosition: { x: 2500, y: -50 },
+    });
+    expectWindowBoundsOn(dock, { x: 2500, y: -50, width: 88, height: 500 }, secondary);
+
+    // 断开副屏：display-removed 触发后自动回落并夹紧到主屏工作区
+    activeDisplays = [primary];
+    screenEmitter.emit('display-removed');
+    expectWindowBoundsOn(dock, { x: 1960, y: 0, width: 88, height: 500 }, primary);
+
+    // 副屏重新接回：未移动位置时自动回到副屏原位置
+    activeDisplays = [primary, secondary];
+    screenEmitter.emit('display-added');
+    expectWindowBoundsOn(dock, { x: 2500, y: -50, width: 88, height: 500 }, secondary);
+
+    // 从副屏自由态拖到副屏顶边，切换为横条吸附
+    wm.dockDrag('start', 2544, 200);
+    wm.dockDrag('move', 2544, -400);
+    wm.dockDrag('end', 2544, -400);
+    expect(wm.effectiveSettings()).toMatchObject({
+      dockEdge: 'top',
+      orientation: 'top',
+    });
+    expect(wm.effectiveSettings().dockPosition?.y).toBe(-420);
+    wm.reportContentSize(dock.webContents as never, { width: 500, height: 56, key: 'top/float' });
+    const savedPos = wm.effectiveSettings().dockPosition!;
+    expectWindowBoundsOn(dock, { x: savedPos.x, y: -420, width: 500, height: 56 }, secondary);
+
+    wm.dispose();
+  });
+
+  it('副屏上点居中对齐、回边居中和切边都在副屏内居中，不弹回主屏；拖回主屏后恢复主屏居中', async () => {
+    activeDisplays = [primary, secondary];
+    getPrimaryDisplay.mockReturnValue(primary);
+    const { wm, dock, DOCK_SNAP_ANIM_MS } = await createAutohideManager();
+
+    // 拖到副屏右边偏上
+    wm.dockDrag('start', 1996, 552);
+    wm.dockDrag('move', 3070, -100);
+    wm.dockDrag('end', 3070, -100);
+    vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS);
+    expect(wm.effectiveSettings()).toMatchObject({
+      dockEdge: 'right',
+      dockPosition: { x: 3020, y: -350 },
+      dockDisplayId: secondary.id,
+    });
+
+    // 在副屏点「居中对齐」：dockPosition 清零但留在副屏右边居中（y = -428 + (1708 - 500) / 2 = 176）
+    wm.updateSettings({ dockPosition: null });
+    expect(wm.effectiveSettings()).toMatchObject({
+      dockEdge: 'right',
+      dockPosition: null,
+      dockDisplayId: secondary.id,
+    });
+    expectWindowBoundsOn(dock, { x: 3020, y: 176, width: 88, height: 500 }, secondary);
+
+    // 在副屏切「屏幕顶部」：留在副屏顶边居中（x = 2048 + (1068 - 500) / 2 = 2332, y = -428 + 8 = -420）
+    wm.updateSettings({ orientation: 'top', dockEdge: 'top', dockPosition: null });
+    wm.reportContentSize(dock.webContents as never, { width: 500, height: 56, key: 'top/float' });
+    expectWindowBoundsOn(dock, { x: 2332, y: -420, width: 500, height: 56 }, secondary);
+
+    // 副屏居中状态下断开副屏：自动回落主屏顶边居中（x = (2048 - 500) / 2 = 774, y = 8）；重连后回到副屏居中
+    activeDisplays = [primary];
+    screenEmitter.emit('display-removed');
+    expectWindowBoundsOn(dock, { x: 774, y: 8, width: 500, height: 56 }, primary);
+    activeDisplays = [primary, secondary];
+    screenEmitter.emit('display-added');
+    expectWindowBoundsOn(dock, { x: 2332, y: -420, width: 500, height: 56 }, secondary);
+
+    // 拖回主屏后 dockDisplayId 重置为 null，再点「居中对齐」回到主屏居中
+    wm.dockDrag('start', 2582, -392);
+    wm.dockDrag('move', 500, 10);
+    wm.dockDrag('end', 500, 10);
+    vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS);
+    expect(wm.effectiveSettings().dockDisplayId).toBeNull();
+    wm.updateSettings({ dockPosition: null });
+    expectWindowBoundsOn(dock, { x: 774, y: 8, width: 500, height: 56 }, primary);
+
+    // 兼容旧配置：仅有副屏 dockPosition、无 dockDisplayId 时点「居中对齐」仍留在副屏居中
+    wm.updateSettings({ orientation: 'right', dockEdge: 'right', dockPosition: { x: 3020, y: -350 }, dockDisplayId: null });
+    wm.reportContentSize(dock.webContents as never, { width: 88, height: 500, key: 'right/float' });
+    wm.updateSettings({ dockPosition: null });
+    expect(wm.effectiveSettings().dockDisplayId).toBe(secondary.id);
+    expectWindowBoundsOn(dock, { x: 3020, y: 176, width: 88, height: 500 }, secondary);
+
     wm.dispose();
   });
 });

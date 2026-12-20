@@ -116,6 +116,8 @@ export interface Settings {
   dockEdge: DockEdge | null;
   /** 小条左上角的屏幕逻辑坐标，null 时使用默认位置。 */
   dockPosition: { x: number; y: number } | null;
+  /** 小条所在显示器的 ID；主进程自己记，null 表示主屏。 */
+  dockDisplayId: number | null;
   layer: DockLayerMode;
   order: ProviderId[];
   shown: Record<ProviderId, boolean>;
@@ -133,6 +135,7 @@ export const DEFAULT_SETTINGS: Settings = {
   orientation: 'right',
   dockEdge: 'right',
   dockPosition: null,
+  dockDisplayId: null,
   layer: 'topmost',
   order: ['claude', 'codex', 'gemini', 'deepseek'],
   shown: { claude: true, codex: true, gemini: true, deepseek: true },

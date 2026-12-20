@@ -315,6 +315,19 @@ export function toPx(r: Rect, scale: number): Rect {
   return { x, y, width: Math.ceil(r.width * scale - 0.01), height: Math.ceil(r.height * scale - 0.01) };
 }
 
+/**
+ * 多屏异 DPI 下按目标显示器的物理原点换算逻辑矩形到实际像素。
+ * 主屏（bounds 原点为 0,0 且 monitorPxOrigin 为 0,0）时与 toPx 结果完全一致。
+ */
+export function toPxAtOrigin(r: Rect, displayBounds: Point, monitorPxOrigin: Point, scale: number): Rect {
+  return {
+    x: monitorPxOrigin.x + Math.round((r.x - displayBounds.x) * scale),
+    y: monitorPxOrigin.y + Math.round((r.y - displayBounds.y) * scale),
+    width: Math.ceil(r.width * scale - 0.01),
+    height: Math.ceil(r.height * scale - 0.01),
+  };
+}
+
 export function toDip(r: Rect, scale: number): Rect {
   return { x: r.x / scale, y: r.y / scale, width: r.width / scale, height: r.height / scale };
 }

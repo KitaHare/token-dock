@@ -2,7 +2,7 @@ import { mkdtempDisposable, readFile, readdir, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cardRect, clampDockRect, edgeHasSystemInset, edgeLineRect, edgeWindowRect, effectiveDockWorkArea, floatingDockRect, inHotZone, inSafeZone, snapDockToEdge, snapPreviewRect, toPx } from '../../src/main/geometry';
+import { cardRect, clampDockRect, edgeHasSystemInset, edgeLineRect, edgeWindowRect, effectiveDockWorkArea, floatingDockRect, inHotZone, inSafeZone, snapDockToEdge, snapPreviewRect, toPx, toPxAtOrigin } from '../../src/main/geometry';
 import { afterApply, decideGlass, windowsBuildOf, type GlassEnv } from '../../src/main/glass-policy';
 import { SettingsStore, WRITE_DEBOUNCE_MS } from '../../src/main/settings-store';
 import { sanitizeSettings } from '../../src/shared/settings';
@@ -320,6 +320,18 @@ describe('小条四边吸附与自由定位', () => {
     expect(snapPreviewRect({ x: -775, y: 260, width: 500, height: 56 }, 'top', wa, { right: { width: 88, height: 420 } })).toEqual({
       edge: 'left', orientation: 'right', rect: { x: -772, y: 78, width: 88, height: 420 },
     });
+  });
+
+  it('toPxAtOrigin 在主屏与 toPx 一致，在多屏异 DPI 副屏按物理原点精确换算', () => {
+    const r = { x: 100, y: 120, width: 88, height: 500 };
+    expect(toPxAtOrigin(r, { x: 0, y: 0 }, { x: 0, y: 0 }, 1.25)).toEqual(toPx(r, 1.25));
+    // 主屏 125%（0..2048）右侧接竖屏 150%（DIP 原点 2048,-428，物理原点 2560,-641）
+    expect(toPxAtOrigin(
+      { x: 3020, y: -328, width: 88, height: 500 },
+      { x: 2048, y: -428 },
+      { x: 2560, y: -641 },
+      1.5,
+    )).toEqual({ x: 4018, y: -491, width: 132, height: 750 });
   });
 });
 
