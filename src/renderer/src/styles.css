@@ -303,6 +303,9 @@ select option { background: var(--surface); }
 .upd .meter { height: 4px; margin-top: 8px; border-radius: 2px; background: var(--track); overflow: hidden; }
 .upd .meter i { display: block; height: 100%; background: var(--text-2); }
 .upd .more { display: flex; gap: 8px; margin-top: 8px; }
+/* 第 24 轮（design/24-update-notify/draft-2）：「更新」一节版本行在上，两个开关在下（R-043、R-045、R-046） */
+.upd .sw { margin-top: 12px; }
+.upd .sw + .hint { margin-top: 2px; }
 .btn.primary:hover { background: #5d8af0; }
 .mlist { list-style: none; margin: 0; padding: 0; }
 .mlist li { padding: 8px 0; }
@@ -325,3 +328,29 @@ select option { background: var(--surface); }
 .mlist .edit .err { color: var(--low); }
 .settings .body::-webkit-scrollbar { width: 8px; }
 .settings .body::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.28); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
+
+/* ---------- 新版本提醒（第 24 轮，design/24-update-notify/draft-2） ---------- */
+/* 齿轮按钮的小圆点：有没跳过的新版本时显示（R-044）。用设置里「开」和主按钮那个蓝，外面一圈深色，白底上也看得见 */
+.icon-btn.has-dot { position: relative; }
+.icon-btn .update-dot {
+  position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: 50%;
+  background: #4f7fe0; box-shadow: 0 0 0 2px rgba(16, 20, 28, 0.9); pointer-events: none;
+}
+
+/* 提醒卡片（R-045）：单独的不抢焦点的磨砂窗口，宽同悬停卡，叠色跟透明度滑块 */
+.notify-inner { position: absolute; left: 0; top: 0; width: var(--card-w); padding: 14px 16px 16px; }
+.notify-inner .head { display: flex; align-items: center; gap: 8px; }
+.notify-inner .head .title { font-size: var(--fs-l); font-weight: 600; }
+.notify-inner .head .icon-btn { width: 24px; height: 24px; margin: -4px -6px -4px auto; }
+.notify-inner .head .icon-btn .icon { width: 14px; height: 14px; }
+.notify-inner .desc { margin: 6px 0 0; font-size: var(--fs-s); line-height: 1.5; color: var(--text-2); }
+.notify-inner .acts { display: flex; gap: 8px; margin-top: 12px; }
+/* 玻璃上的按钮：深色底 + 淡白边（和小条悬停同一套），主按钮实心蓝；圆角 = 外圆角 8 − 内边距 16，取最小 4 */
+.notify-inner .btn {
+  padding: 5px 12px; font-size: var(--fs-m); color: var(--text); white-space: nowrap; border-radius: 4px;
+  background: rgba(0, 0, 0, 0.24); border: 1px solid rgba(255, 255, 255, 0.22);
+}
+.notify-inner .btn:hover { background: rgba(0, 0, 0, 0.4); }
+.notify-inner .btn.primary { background: #4f7fe0; border-color: #4f7fe0; color: #fff; text-shadow: none; }
+.notify-inner .btn.primary:hover { background: #5d8af0; border-color: #5d8af0; }
+.notify-inner .btn:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }

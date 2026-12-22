@@ -158,8 +158,8 @@ for (const [dir, exts] of scans) {
 }
 
 if (process.env.TOKENDOCK_UPDATE_TEST_BUILD !== '1') {
-  for (const file of resourceFiles(resolve(sourceRoot, '..', 'out', 'main'), /\.js$/i)) {
-    if (!readFileSync(file, 'utf8').includes('TOKENDOCK_UPDATE_TEST_URL')) continue;
+  for (const file of resourceFiles(resolve(sourceRoot, '..', 'out'), /./)) {
+    if (!readFileSync(file).includes('TOKENDOCK_UPDATE_TEST_')) continue;
     console.error(relative(process.cwd(), file).split(sep).join('/') + ' 正式构建里有检查更新的测试开关');
     passed = false;
   }

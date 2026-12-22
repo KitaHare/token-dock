@@ -1,4 +1,6 @@
 // 小条（R-001、R-002、R-009）：今日 token 和费用（R-010）、各家双圈、会话数、每秒 token、仪表盘（R-005）、刷新和设置。
+// 第 24 轮（R-044、R-045）：有没跳过的新版本时齿轮加小圆点、提示改成「打开设置（发现新版本 x.y.z）」；
+// 齿轮的位置报给主进程（提醒卡片对着它摆）；新版本出现时读屏念一次。
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { ChartColumn, Check, RefreshCw, Settings as SettingsIcon } from 'lucide-react';
 import type { AnchorRect, DockSnapshot, HoverId, ProviderCard, Settings } from '@shared/contracts';
@@ -66,7 +68,13 @@ function ProviderButton({ card, active, now, interval }: { card: ProviderCard; a
 
 type RefreshState = 'idle' | 'busy' | 'done';
 
-export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot | null; settings: Settings; hoverId: HoverId | null }) {
+/** 新版本出现时悬浮栏读屏念的话（decisions-1.md 第 6.2 条） */
+export const updateAnnounce = (version: string, platform: string | undefined): string =>
+  `TokenDock 发现新版本 ${version}，可在设置或${platform === 'darwin' ? '菜单栏菜单' : '托盘菜单'}中更新`;
+
+export function Dock({ snapshot, settings, hoverId, updateAvailable }: {
+  snapshot: DockSnapshot | null; settings: Settings; hoverId: HoverId | null; updateAvailable: string | null;
+}) {
   const now = useNow();
   const innerRef = useRef<HTMLElement | null>(null);
   const finishDrag = useRef<(() => void) | null>(null);
@@ -76,6 +84,9 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
   const [entering, setEntering] = useState(false);
   const [refresh, setRefresh] = useState<RefreshState>('idle');
   const [live, setLive] = useState('');
+  const [updateLive, setUpdateLive] = useState('');
+  const gearRef = useRef<HTMLButtonElement | null>(null);
+  const prevUpdate = useRef<string | null | undefined>(undefined);
   const prevShape = useRef<string | null>(null);
   const enterRaf = useRef<number | null>(null);
   const enterTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -134,6 +145,40 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
     ro.observe(el);
     return () => ro.disconnect();
   });
+
+  // 齿轮按钮的位置（相对窗口左上角）报给主进程，提醒卡片对着它摆；布局变了、窗口改大小了再报
+  const lastGear = useRef('');
+  useEffect(() => {
+    const el = innerRef.current;
+    const gear = gearRef.current;
+    if (!el || !gear) return;
+    lastGear.current = ''; // 换了摆法主进程会清掉旧位置，这里一定重报
+    const send = () => {
+      const r = anchorOf(gear);
+      if (r.width <= 0 || r.height <= 0) return;
+      const sig = `${r.x},${r.y},${r.width},${r.height}`;
+      if (sig === lastGear.current) return;
+      lastGear.current = sig;
+      api.reportGearRect(r);
+    };
+    send();
+    // 停靠顶部时 dock-inner 占满宽、内容居中，里面变宽变窄它自己不变：连里面各块一起盯
+    const ro = new ResizeObserver(send);
+    ro.observe(el);
+    for (const child of Array.from(el.children)) ro.observe(child);
+    window.addEventListener('resize', send);
+    return () => { ro.disconnect(); window.removeEventListener('resize', send); };
+  }, [key]);
+
+  // 新版本出现（或换成更高版本）时念一次；刚挂上时已经有的不念（主进程弹卡片只发生在自动检查查到的那一刻）
+  useEffect(() => {
+    const prev = prevUpdate.current;
+    prevUpdate.current = updateAvailable;
+    // 标记消失（跳过、关掉自动检查、已是最新）：清掉读屏区，别留着过期的「发现新版本」（审查第 1 轮第 6 条）
+    if (!updateAvailable) { setUpdateLive(''); return; }
+    if (prev === undefined || !updateAvailable || prev === updateAvailable) return;
+    setUpdateLive(updateAnnounce(updateAvailable, api.platform));
+  }, [updateAvailable]);
 
   // 键盘焦点在小条里时，自动隐藏不收起（鼠标点出来的焦点不算）
   useEffect(() => {
@@ -265,6 +310,7 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
   const sTitle = sessions === null ? '正在读取' : `最近 2 分钟内活跃会话：${sessions} 个${sOnly}`;
   const pTitle = tps === null ? '正在读取' : `最近 1 分钟平均输出速率：${tps} tok/s${pOnly}`;
   const refreshTitle = refresh === 'done' ? live : '立即刷新';
+  const gearLabel = updateAvailable ? `打开设置（发现新版本 ${updateAvailable}）` : '打开设置';
 
   return (
     <div
@@ -337,12 +383,20 @@ export function Dock({ snapshot, settings, hoverId }: { snapshot: DockSnapshot |
           >
             {refresh === 'done' ? <Check className="icon" aria-hidden="true" /> : <RefreshCw className="icon" aria-hidden="true" />}
           </button>
-          <button className="icon-btn" aria-label="打开设置" title="打开设置" onClick={(e) => { e.stopPropagation(); api.openSettings(); }}>
+          <button
+            ref={gearRef}
+            className={`icon-btn${updateAvailable ? ' has-dot' : ''}`}
+            aria-label={gearLabel}
+            title={gearLabel}
+            onClick={(e) => { e.stopPropagation(); api.openSettings(); }}
+          >
             <SettingsIcon className="icon" aria-hidden="true" />
+            {updateAvailable && <span className="update-dot" aria-hidden="true" />}
           </button>
         </div>
       </nav>
       <div className="sr-only" aria-live="polite">{live}</div>
+      <div className="sr-only" aria-live="polite">{updateLive}</div>
     </div>
   );
 }

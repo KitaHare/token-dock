@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Menu, Tray, app, ipcMain, powerMonitor, session, utilityProcess, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type UtilityProcess } from 'electron';
+import { parseVersion } from '../core/update/release';
 import { HOVER_IDS, IPC, type AnchorRect, type CustomDateRange, type HoverId, type ModelPriceRow, type ResizeEdge, type Settings, type ShareRange, type TrendsQuery, type ViewName } from '../shared/contracts';
 import { sanitizeCustomRange } from '../shared/date-range';
 import { installClaudeQuotaPlugin, readClaudePluginState } from './claude-plugin';
@@ -14,10 +15,13 @@ import { downloadFile, fetchLatestRelease } from './net/update-transport';
 import { deepSeekKeyInjectedAtStartup } from './win32/registry';
 import { SettingsStore } from './settings-store';
 import { trayIcon } from './tray-icon';
+import { readCheckRecord } from './update/check-record';
 import { openReleasePage } from './update/open-release-page';
+import { UpdateScheduler, parseTestSchedule } from './update/scheduler';
 import { UpdateService } from './update/service';
+import { isSessionLocked } from './win32/ffi';
 import { createWin32UpdateDriver } from './win32/updater';
-import { WindowManager } from './window-manager';
+import { POWER_RECHECK_IDLE_SECONDS, WindowManager } from './window-manager';
 
 const testDataDir = __ENABLE_UPDATE_TEST_SERVER__ ? process.env['TOKENDOCK_DATA_DIR'] : undefined;
 const hasLoopbackUpdateUrls = __ENABLE_UPDATE_TEST_SERVER__
@@ -91,6 +95,7 @@ const store = new SettingsStore(join(dataDir, 'settings.json'), (what) => log(wh
 const deepseekKeyInjected = process.platform === 'win32' ? deepSeekKeyInjectedAtStartup() : false;
 let quitting = false;
 let tray: Tray | null = null;
+let scheduler: UpdateScheduler | undefined;
 
 // ---------- 数据核心进程 ----------
 
@@ -182,7 +187,10 @@ function updatePower(change: () => void): void {
   const before = !systemSuspended && !screenLocked;
   change();
   const active = !systemSuspended && !screenLocked;
-  if (active !== before) toCore({ type: 'power', active });
+  if (active !== before) {
+    toCore({ type: 'power', active });
+    scheduler?.setActive(active);
+  }
 }
 
 function watchPower(): void {
@@ -190,6 +198,9 @@ function watchPower(): void {
   powerMonitor.on('resume', () => updatePower(() => { systemSuspended = false; }));
   powerMonitor.on('lock-screen', () => updatePower(() => { screenLocked = true; }));
   powerMonitor.on('unlock-screen', () => updatePower(() => { screenLocked = false; }));
+  // 启动前已锁屏时补一次通知，让窗口管理器也能在漏掉解锁事件时复查会话。
+  const locked = isSessionLocked() ?? (powerMonitor.getSystemIdleState(POWER_RECHECK_IDLE_SECONDS) === 'locked');
+  if (locked) powerMonitor.emit('lock-screen');
 }
 
 function refreshNow(): Promise<{ ok: boolean }> {
@@ -280,6 +291,7 @@ const wm = new WindowManager({
   store,
   onSettingsChanged(next: Settings, prev: Settings) {
     toCore({ type: 'settings', settings: next });
+    if (next.autoCheckUpdates !== prev.autoCheckUpdates) scheduler?.setEnabled(next.autoCheckUpdates);
     if (next.autostart !== prev.autostart) applyAutostart(next.autostart);
   },
   onPowerRecovered() {
@@ -319,9 +331,20 @@ const updater = new UpdateService({
       await closed;
     }
   },
-  send: (state) => wm.sendToSettings(IPC.updateState, state),
+  settings: store.get(),
+  saveSkippedVersion(skippedUpdateVersion) {
+    wm.updateSettings({ skippedUpdateVersion });
+    store.flush();
+  },
+  send(state) {
+    wm.setUpdateAvailable(state.availableVersion);
+    wm.sendToSettings(IPC.updateState, state);
+  },
+  notify: (version) => wm.showUpdateNotify(version),
+  onManualUpdate: (running, checkedAt) => scheduler?.onManualUpdate(running, checkedAt),
   async quitForUpdate() {
     quitting = true;
+    scheduler?.dispose();
     wm.dispose();
     tray?.destroy();
     await shutdownCoreGracefully();
@@ -329,6 +352,20 @@ const updater = new UpdateService({
   },
   log,
 });
+
+if (updateDriver.supported) {
+  scheduler = new UpdateScheduler({
+    service: updater,
+    now: Date.now,
+    setTimer(callback, ms) {
+      const timer = setTimeout(callback, ms);
+      return () => clearTimeout(timer);
+    },
+    timing: __ENABLE_UPDATE_TEST_SERVER__ && hasLoopbackUpdateUrls
+      ? parseTestSchedule(process.env['TOKENDOCK_UPDATE_TEST_SCHEDULE']) : undefined,
+    log,
+  });
+}
 
 async function markUpdateReady(): Promise<void> {
   await updater.markReady(process.env);
@@ -425,7 +462,10 @@ const isRect = (v: unknown): v is AnchorRect => {
   return !!r && isNum(r.x) && isNum(r.y) && isNum(r.width) && isNum(r.height);
 };
 /** 界面能改的设置项；glassMode 是应急项，只能手改配置文件。 */
-const EDITABLE: ReadonlyArray<keyof Settings> = ['orientation', 'dockEdge', 'dockPosition', 'layer', 'order', 'shown', 'deepseekIntervalMinutes', 'autostart', 'glassTransparency', 'dashboardPrefs'];
+const EDITABLE: ReadonlyArray<keyof Settings> = [
+  'orientation', 'dockEdge', 'dockPosition', 'layer', 'order', 'shown', 'deepseekIntervalMinutes',
+  'autostart', 'glassTransparency', 'dashboardPrefs', 'autoCheckUpdates', 'notifyOnUpdate',
+];
 function cleanPatch(v: unknown): Partial<Settings> {
   if (!v || typeof v !== 'object') return {};
   const out: Record<string, unknown> = {};
@@ -456,6 +496,8 @@ handle(IPC.getInitial, (e) => ({
   settings: wm.effectiveSettings(),
   glass: wm.getGlass(),
   hover: wm.getHover(),
+  updateAvailable: updater.getState().availableVersion,
+  appVersion: app.getVersion(),
 }));
 handle(IPC.refreshNow, () => refreshNow());
 handle(IPC.updateSettings, (_e, patch) => wm.updateSettings(cleanPatch(patch)));
@@ -485,6 +527,29 @@ handle(IPC.openReleasePage, (e) => {
   if (!wm.isSettingsSender(e.sender)) throw new Error('拒绝');
   return openReleasePage().then((ok) => ({ ok }));
 });
+handle(IPC.skipUpdateVersion, (e, version) => {
+  if (!updateDriver.supported || !(wm.isSettingsSender(e.sender) || wm.isNotifySender(e.sender)) ||
+      typeof version !== 'string' || !parseVersion(version)) throw new Error('拒绝');
+  return updater.skipVersion(version);
+});
+handle(IPC.unskipUpdateVersion, (e) => {
+  if (!updateDriver.supported || !wm.isSettingsSender(e.sender)) throw new Error('拒绝');
+  return updater.clearSkippedVersion();
+});
+on(IPC.acceptUpdateNotify, (e) => {
+  if (!updateDriver.supported || !wm.isNotifySender(e.sender) || !updater.getState().availableVersion) return;
+  // 先让设置知道是从卡片来的，再开始更新：已开着的设置不会先念「正在检查更新」（第 24 轮验收）
+  wm.openSettings('general', 'accepted');
+  updater.start();
+});
+on(IPC.dismissUpdateNotify, (e) => {
+  if (updateDriver.supported && wm.isNotifySender(e.sender)) wm.hideUpdateNotify();
+});
+on(IPC.gearRect, (e, rect) => {
+  if (wm.isDockSender(e.sender) && isRect(rect) && rect.x > 0 && rect.y > 0 && rect.width > 0 && rect.height > 0) {
+    wm.reportGearRect(rect);
+  }
+});
 on(IPC.previewSettings, (_e, patch) => wm.previewSettings(cleanPatch(patch)));
 on(IPC.reportContentSize, (e, size) => {
   const s = size as { width: unknown; height: unknown; key?: unknown };
@@ -493,7 +558,10 @@ on(IPC.reportContentSize, (e, size) => {
 });
 on(IPC.dockDrag, (e, phase, x, y) =>
   wm.isDockSender(e.sender) && oneOf(phase, ['start', 'move', 'end'] as const) && isNum(x) && isNum(y) && wm.dockDrag(phase, x, y));
-on(IPC.openSettings, (_e, tab) => wm.openSettings(tab === 'pricing' ? 'pricing' : undefined));
+on(IPC.openSettings, (e, tab) => {
+  if (wm.isDockSender(e.sender) && updater.getState().availableVersion) wm.openSettings('general', 'scroll');
+  else wm.openSettings(tab === 'pricing' ? 'pricing' : undefined);
+});
 on(IPC.openDashboard, () => wm.openDashboard());
 on(IPC.dashboardAction, (_e, action) => (action === 'minimize' || action === 'close') && wm.dashboardAction(action));
 on(IPC.dashboardResize, (_e, edge, phase, x, y) =>
@@ -542,10 +610,10 @@ app.whenReady().then(async () => {
     callback({ cancel: !isRendererRequestAllowed(details.url, devRendererUrl) });
   });
   wm.create();
+  watchPower();
   const openForFailure = await updater.onStartup(process.env);
   if (quitting) return;
   if (openForFailure) wm.openSettings();
-  watchPower();
   startCore();
   tray = new Tray(trayIcon());
   tray.setToolTip('TokenDock');
@@ -553,6 +621,15 @@ app.whenReady().then(async () => {
   if (process.platform !== 'darwin') tray.on('click', () => wm.openSettings());
   // 避免 macOS 首次启动或开机自启时触发的 activate 把设置窗口弹出来；启动完成后用户再次打开应用再响应
   setTimeout(() => { readyForActivate = true; }, 1_000);
+  scheduler?.setActive(!systemSuspended && !screenLocked);
+  scheduler?.start({
+    record: readCheckRecord(dataDir),
+    enabled: store.get().autoCheckUpdates,
+    packaged: app.isPackaged,
+    loopback: hasLoopbackUpdateUrls,
+    verifying: process.env['TOKENDOCK_UPDATE_VERIFY_TOKEN'] !== undefined,
+    openedForFailure: openForFailure,
+  });
 });
 
 // 托盘程序：关掉设置窗口不退出
@@ -560,6 +637,7 @@ app.on('window-all-closed', () => {});
 
 app.on('before-quit', () => {
   quitting = true;
+  scheduler?.dispose();
   updater.dispose();
   wm.dispose();
   toCore({ type: 'shutdown' });

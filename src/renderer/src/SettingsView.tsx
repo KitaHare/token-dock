@@ -3,7 +3,7 @@
 // 第 13 轮：「常规」页最下面加「检查更新」（UpdateRow.tsx，R-035 至 R-038）。
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, CircleAlert, X } from 'lucide-react';
-import { DEEPSEEK_INTERVALS, type ClaudeCodeKind, type ClaudePluginState, type DeepSeekInterval, type GlassStatus, type ProviderId, type Settings, type SettingsTab } from '@shared/contracts';
+import { DEEPSEEK_INTERVALS, type ClaudeCodeKind, type ClaudePluginState, type DeepSeekInterval, type GlassStatus, type ProviderId, type Settings, type SettingsTab, type UpdateReveal } from '@shared/contracts';
 import { GLASS_MAX, GLASS_MIN, GLASS_STEP } from '@shared/glass';
 import { Logo } from './components';
 import { PricingPage } from './PricingPage';
@@ -98,12 +98,18 @@ function saveStoredFloatLayer(layer: 'topmost' | 'autohide'): void {
   }
 }
 
+function parseReveal(v: string | null): UpdateReveal | null {
+  return v === 'scroll' || v === 'focus' || v === 'accepted' ? v : null;
+}
+
 export function SettingsView({ settings: initial, glass }: { settings: Settings; glass: GlassStatus }) {
   const [settings, setSettings] = useState(initial);
   const [glassValue, setGlassValue] = useState(initial.glassTransparency);
   // 从仪表盘的「去设置里填单价」打开时，地址里带 tab=pricing，直接到模型价格页（不靠消息：界面挂上之前发的消息会丢）
   const [tab, setTab] = useState<SettingsTab>(() => (new URLSearchParams(location.search).get('tab') === 'pricing' ? 'pricing' : 'general'));
   const [live, setLive] = useState('');
+  // 打开设置时「更新」一节怎么处理（第 24 轮）：新开的窗口从地址参数拿，已开着的收消息；交给 UpdateRow，处理完清掉
+  const [reveal, setReveal] = useState<UpdateReveal | null>(() => parseReveal(new URLSearchParams(location.search).get('reveal')));
   const focusAfter = useRef<string | null>(null);
   const floatingLayer = useRef<'topmost' | 'autohide'>(settings.layer === 'appbar' ? readStoredFloatLayer() : settings.layer);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -177,7 +183,8 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
     };
     window.addEventListener('keydown', onKey);
     const offTab = api.onSettingsTab((t) => setTab(t));
-    return () => { window.removeEventListener('keydown', onKey); offTab(); };
+    const offReveal = api.onUpdateReveal((r) => { setTab('general'); setReveal(r); });
+    return () => { window.removeEventListener('keydown', onKey); offTab(); offReveal(); };
   }, []);
 
   function onTabKey(e: React.KeyboardEvent) {
@@ -388,7 +395,14 @@ export function SettingsView({ settings: initial, glass }: { settings: Settings;
             </button>
           </div>
         </section>
-        <UpdateRow onLive={setLive} />
+        <UpdateRow
+          onLive={setLive}
+          settings={settings}
+          onUpdate={(patch) => void update(patch)}
+          platform={api.platform}
+          reveal={reveal}
+          onRevealHandled={() => setReveal(null)}
+        />
         </>}
       </div>
       <footer>

@@ -29,7 +29,7 @@ function snapshot(codex: 'prolite' | 'plus') {
 }
 
 function dockButton(kind: 'prolite' | 'plus'): string {
-  const html = renderToStaticMarkup(createElement(Dock, { snapshot: snapshot(kind), settings: DEFAULT_SETTINGS, hoverId: null }));
+  const html = renderToStaticMarkup(createElement(Dock, { snapshot: snapshot(kind), settings: DEFAULT_SETTINGS, hoverId: null, updateAvailable: null }));
   const start = html.indexOf('data-p="codex"');
   expect(start).toBeGreaterThan(-1);
   return html.slice(start, html.indexOf('</button>', start));

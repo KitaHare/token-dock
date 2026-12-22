@@ -1,10 +1,10 @@
-// 五种窗口：小条、悬停卡、细线（自动隐藏收起时）、设置、仪表盘（第二期）。摆放、磨砂、圆角、悬停卡、自动隐藏都在这里。
+// 小条、悬停卡、新版本提醒、细线（自动隐藏收起时）、设置、仪表盘。摆放、磨砂、圆角、自动隐藏都在这里。
 // 第 01 轮 PLAN.md 2.2；第 02 轮 plan/02-frosted-glass/PLAN.md 2.2；第 04 轮 plan/04-dashboard/PLAN.md 2.2；设计稿 design/draft-5、draft-8。
 import { release } from 'node:os';
 import { BrowserWindow, Menu, nativeTheme, powerMonitor, screen, systemPreferences, type MenuItemConstructorOptions, type WebContents } from 'electron';
-import type { AnchorRect, DashboardAction, DockEdge, DockOrientation, DockSnapshot, EdgeWindowMode, GlassStatus, HoverId, HoverState, ResizeEdge, Settings, SettingsTab, ViewName } from '../shared/contracts';
-import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, DOCK_HEIGHT, DOCK_WIDTH, HOVER_HIDE_DELAY, SETTINGS_WIDTH, dockLayoutKey } from '../shared/layout';
-import { cardRect, clampDockRect, edgeHasSystemInset, edgeWindowRect, effectiveDockWorkArea, floatingDockRect, inHotZone, inSafeZone, resizeDash, snapDockToEdge, snapPreviewRect, toPx, toPxAtOrigin, type Rect } from './geometry';
+import type { AnchorRect, DashboardAction, DockEdge, DockOrientation, DockSnapshot, EdgeWindowMode, GlassStatus, HoverId, HoverState, ResizeEdge, Settings, SettingsTab, UpdateReveal, ViewName } from '../shared/contracts';
+import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, CARD_WIDTH, DOCK_HEIGHT, DOCK_WIDTH, HOVER_HIDE_DELAY, SETTINGS_WIDTH, dockLayoutKey } from '../shared/layout';
+import { cardRect, clampDockRect, edgeHasSystemInset, edgeWindowRect, effectiveDockWorkArea, floatingDockRect, inHotZone, inSafeZone, notifyCardRect, resizeDash, snapDockToEdge, snapPreviewRect, toPx, toPxAtOrigin, type Rect } from './geometry';
 import { queryMacChromeVisibility, type MacChromeVisibility } from './darwin/processes';
 import { afterApply, decideGlass, describeGlass, windowsBuildOf } from './glass-policy';
 import type { SettingsStore } from './settings-store';
@@ -23,6 +23,7 @@ const WM_SETTINGCHANGE = 0x001a;
 const WM_DWMCOMPOSITIONCHANGED = 0x031e;
 const WM_POWERBROADCAST = 0x0218;
 const GLASS_DEBOUNCE_MS = 150;
+const NOTIFY_GEAR_WAIT_MS = 1_000;
 export const POWER_RECHECK_MS = 5_000;
 export const POWER_RECHECK_IDLE_SECONDS = 5;
 export const AUTOHIDE_POLL_MS = 50;
@@ -83,6 +84,14 @@ export class WindowManager {
   private card: BrowserWindow | null = null;
   private cardIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private cardSnapshotDirty = false;
+  private updateAvailable: string | null = null;
+  private notifyVersion: string | null = null;
+  private notify: BrowserWindow | null = null;
+  private notifyHeight: number | null = null;
+  private notifyShownRect: Rect | null = null;
+  private gear: AnchorRect | null = null;
+  private notifyGearTimer: ReturnType<typeof setTimeout> | null = null;
+  private appbarFullscreen = false;
   private edge: BrowserWindow | null = null;
   private settingsWin: BrowserWindow | null = null;
   private settingsReady = false;
@@ -145,7 +154,7 @@ export class WindowManager {
   private menuOpen = false;
   private previewTransparency: number | null = null;
   private glassTimer: ReturnType<typeof setTimeout> | null = null;
-  private ready = { dock: false, card: false };
+  private ready = { dock: false, card: false, notify: false };
   private disposed = false;
 
   constructor(private readonly deps: WindowManagerDeps) {}
@@ -187,7 +196,9 @@ export class WindowManager {
         if (code === ABN_FULLSCREENAPP) {
           // 有程序全屏（看视频、演示）时停靠栏让到下面，退出全屏再回到最上面
           const fullscreen = readWord(lParam) !== 0;
+          this.appbarFullscreen = fullscreen;
           this.dock.setAlwaysOnTop(!fullscreen);
+          this.positionNotify();
         }
       });
     } else if (IS_MAC) {
@@ -375,7 +386,7 @@ export class WindowManager {
   private makeGlassWindow(view: ViewName, focusable: boolean, query?: Record<string, string>): BrowserWindow {
     const macGlass = IS_MAC && view !== 'edge';
     const win = new BrowserWindow({
-      width: view === 'dock' ? DOCK_WIDTH : 10,
+      width: view === 'dock' ? DOCK_WIDTH : view === 'notify' ? CARD_WIDTH : 10,
       height: 10,
       show: false,
       frame: false,
@@ -389,7 +400,7 @@ export class WindowManager {
       maximizable: false,
       fullscreenable: false,
       skipTaskbar: true,
-      hasShadow: IS_MAC && view === 'card',
+      hasShadow: IS_MAC && (view === 'card' || view === 'notify'),
       thickFrame: false,
       alwaysOnTop: true,
       focusable,
@@ -422,7 +433,11 @@ export class WindowManager {
 
   /** 只认自己的窗口发来的消息。 */
   isOwnSender(wc: WebContents): boolean {
-    return [this.dock, this.card, this.edge, this.settingsWin, this.dashWin].some((win) => isWindowSender(win, wc));
+    return [this.dock, this.card, this.notify, this.edge, this.settingsWin, this.dashWin].some((win) => isWindowSender(win, wc));
+  }
+
+  isNotifySender(wc: WebContents): boolean {
+    return isWindowSender(this.notify, wc);
   }
 
   isSettingsSender(wc: WebContents): boolean {
@@ -454,8 +469,9 @@ export class WindowManager {
     return this.snapshot;
   }
 
-  /** 只给小条和悬停卡会话明细，其余窗口只需要会话个数。 */
+  /** 提醒卡不收用量快照。只给小条和悬停卡会话明细，其余窗口只需要会话个数。 */
   getInitialSnapshot(sender: WebContents): DockSnapshot | null {
+    if (this.isNotifySender(sender)) return null;
     const snapshot = this.snapshot;
     if (!snapshot || isWindowSender(this.dock, sender) || isWindowSender(this.card, sender)) return snapshot;
     return {
@@ -469,7 +485,7 @@ export class WindowManager {
     if (typeof patch.glassTransparency !== 'number') return;
     // 经过和写盘时同样的整理（夹到 40–100、取整到 5）
     this.previewTransparency = clampTransparency(patch.glassTransparency);
-    this.broadcast(IPC.settingsChanged, this.effectiveSettings(), ['dock', 'card']);
+    this.broadcast(IPC.settingsChanged, this.effectiveSettings(), ['dock', 'card', 'notify']);
   }
 
   updateSettings(patch: Partial<Settings>): Settings {
@@ -489,13 +505,14 @@ export class WindowManager {
       }
     }
     const next = this.deps.store.update(patch);
+    if (dockLayoutKey(prev.orientation, prev.layer) !== dockLayoutKey(next.orientation, next.layer)) this.resetGearForLayout();
     if ('glassTransparency' in patch) this.previewTransparency = null;
     const modeChanged = prev.layer !== next.layer || prev.orientation !== next.orientation;
     const placeChanged = modeChanged || prev.dockEdge !== next.dockEdge || 'dockPosition' in patch || prev.dockDisplayId !== next.dockDisplayId;
     if (placeChanged) {
       this.dockDragging = null;
       this.stopAutohide();
-      this.hideHover();
+      this.hideHover(false);
       this.flushDockSnapshot();
       this.layout();
     }
@@ -504,6 +521,7 @@ export class WindowManager {
       this.refreshGlass('应急项变化');
     }
     this.deps.onSettingsChanged(next, prev);
+    if (!next.autoCheckUpdates || !next.notifyOnUpdate) this.hideUpdateNotify();
     this.broadcast(IPC.settingsChanged, this.effectiveSettings());
     this.deps.onMenuChanged();
     return next;
@@ -821,6 +839,7 @@ export class WindowManager {
       this.dockDragging = { x, y, rect };
       this.leaveSince = null;
       this.hideHover();
+      this.pauseNotify();
       return;
     }
 
@@ -919,6 +938,7 @@ export class WindowManager {
         };
       this.setWindowBounds(this.dock, cur, display);
       if (t < 1) this.dockAnimTimer = setTimeout(step, DOCK_SNAP_ANIM_FRAME_MS);
+      else this.positionNotify();
     };
     this.dockAnimTimer = setTimeout(step, DOCK_SNAP_ANIM_FRAME_MS);
   }
@@ -932,6 +952,9 @@ export class WindowManager {
     } else if (this.card && !this.card.isDestroyed() && wc === this.card.webContents) {
       this.cardReport = size;
       this.positionCard();
+    } else if (this.isNotifySender(wc) && size.key === 'notify') {
+      this.notifyHeight = size.height;
+      this.positionNotify();
     } else if (this.settingsWin && !this.settingsWin.isDestroyed() && wc === this.settingsWin.webContents) {
       this.sizeSettings(size.height);
     }
@@ -984,11 +1007,13 @@ export class WindowManager {
           this.lastLayoutSkip = null;
           this.showDock();
           this.positionCard();
+          this.positionNotify();
           return;
         }
       }
     } else if (this.appbar?.registered) {
       this.appbar.remove();
+      this.appbarFullscreen = false;
       this.dock.setAlwaysOnTop(true);
     }
 
@@ -1011,6 +1036,7 @@ export class WindowManager {
     const key = dockLayoutKey(s.orientation, s.layer);
     const report = this.dockReport;
     if (!report || report.key !== key) {
+      this.pauseNotify();
       if (!this.collapsed && this.dockRect) this.showDock();
       return this.logLayoutSkip(`等尺寸报告 当前=${key} 已有=${this.reportKeyForLog()}`);
     }
@@ -1035,6 +1061,7 @@ export class WindowManager {
       const edge = this.ensureEdge();
       this.startAutohide();
       if (this.collapsed) {
+        this.pauseNotify();
         this.hideHover();
         this.dock.hide();
         const line = edgeWindowRect(s.orientation, d.bounds, area, s.dockEdge, this.dockRect);
@@ -1049,6 +1076,7 @@ export class WindowManager {
     }
     this.showDock();
     this.positionCard();
+    this.positionNotify();
     this.syncMacChromeWatch();
   }
 
@@ -1100,6 +1128,7 @@ export class WindowManager {
   }
 
   private setHover(h: NonNullable<HoverState>, rect: AnchorRect): void {
+    this.pauseNotify();
     const changedId = this.hover?.id !== h.id;
     this.hover = h;
     this.anchor = rect;
@@ -1114,7 +1143,7 @@ export class WindowManager {
     this.positionCard();
   }
 
-  private hideHover(): void {
+  private hideHover(restoreNotify = true): void {
     this.clearHideTimer();
     if (this.hover === null && !this.card?.isVisible()) return;
     this.hover = null;
@@ -1125,6 +1154,7 @@ export class WindowManager {
       this.scheduleCardDestroy();
     }
     this.broadcast(IPC.hover, null, ['dock', 'card']);
+    if (restoreNotify) this.positionNotify();
   }
 
   private scheduleHide(): void {
@@ -1157,6 +1187,101 @@ export class WindowManager {
       this.refreshGlass('重新显示');
     }
     this.card.moveTop();
+  }
+
+  // ---------- 新版本提醒 ----------
+
+  setUpdateAvailable(version: string | null): void {
+    if (this.updateAvailable === version) return;
+    this.updateAvailable = version;
+    this.broadcast(IPC.updateAvailable, version, ['dock', 'notify']);
+    if (version === null) this.hideUpdateNotify();
+    this.deps.onMenuChanged();
+  }
+
+  private resetGearForLayout(): void {
+    this.gear = null;
+    if (!this.notifyVersion) return;
+    // 顶部停靠占满屏宽，立即按小条右端摆会闪到屏幕最右边。只让已有的提醒等新齿轮位置。
+    this.pauseNotify();
+    this.clearNotifyGearTimer();
+    this.notifyGearTimer = setTimeout(() => {
+      this.notifyGearTimer = null;
+      this.positionNotify();
+    }, NOTIFY_GEAR_WAIT_MS);
+  }
+
+  private clearNotifyGearTimer(): void {
+    if (this.notifyGearTimer) clearTimeout(this.notifyGearTimer);
+    this.notifyGearTimer = null;
+  }
+
+  reportGearRect(rect: AnchorRect): void {
+    this.clearNotifyGearTimer();
+    this.gear = rect;
+    this.positionNotify();
+  }
+
+  /** 每次静默检查至多调用一次。挂起只保留这次要提醒的版本，恢复标记不会调用这里。 */
+  showUpdateNotify(version: string): void {
+    const s = this.effectiveSettings();
+    if (this.disposed || !s.autoCheckUpdates || !s.notifyOnUpdate ||
+        version !== this.updateAvailable || version === this.notifyVersion) return;
+    this.notifyVersion = version;
+    this.positionNotify();
+  }
+
+  hideUpdateNotify(): void {
+    this.clearNotifyGearTimer();
+    const win = this.notify;
+    this.notify = null;
+    this.notifyVersion = null;
+    this.notifyHeight = null;
+    this.notifyShownRect = null;
+    this.ready.notify = false;
+    if (win && !win.isDestroyed()) win.destroy();
+  }
+
+  private pauseNotify(): void {
+    this.notifyShownRect = null;
+    if (this.notify && !this.notify.isDestroyed() && this.notify.isVisible()) this.notify.hide();
+  }
+
+  private positionNotify(): void {
+    if (!this.notifyVersion || this.disposed || this.notifyGearTimer) return;
+    const s = this.effectiveSettings();
+    if (!s.autoCheckUpdates || !s.notifyOnUpdate || !this.dockRect || this.collapsed || this.dockDragging || this.dockAnimTimer || this.hover ||
+        (s.layer === 'appbar' && this.appbarFullscreen) || !this.dock.isVisible() ||
+        (s.layer !== 'appbar' && this.dockReport?.key !== dockLayoutKey(s.orientation, s.layer))) {
+      this.pauseNotify();
+      return;
+    }
+    if (!this.notify) {
+      const win = this.makeGlassWindow('notify', false);
+      this.notify = win;
+      if (IS_MAC) this.configureMacOverlay(win, 'modal-panel');
+      win.once('ready-to-show', () => {
+        if (this.notify !== win || win.isDestroyed()) return;
+        this.ready.notify = true;
+        this.refreshGlass('创建窗口');
+        this.positionNotify();
+      });
+      win.on('closed', () => {
+        if (this.notify === win) this.hideUpdateNotify();
+      });
+    }
+    const win = this.notify;
+    if (!this.ready.notify || this.notifyHeight === null || win.isDestroyed()) return;
+    const display = this.display();
+    const rect = notifyCardRect(s.orientation, this.dockRect, this.gear, this.notifyHeight,
+      this.dockWorkArea(display), s.layer === 'appbar' ? undefined : s.dockEdge);
+    this.setWindowBounds(win, rect, display);
+    this.notifyShownRect = rect;
+    if (!win.isVisible()) {
+      win.showInactive();
+      this.refreshGlass('重新显示');
+      win.moveTop();
+    }
   }
 
   // ---------- 自动隐藏 ----------
@@ -1303,7 +1428,7 @@ export class WindowManager {
       this.startAutohide();
       return;
     }
-    const card = this.card && !this.card.isDestroyed() && this.card.isVisible() ? this.cardShownRect : null;
+    const card = this.card && !this.card.isDestroyed() && this.card.isVisible() ? this.cardShownRect : this.notifyShownRect;
     if (this.isBusy() || inSafeZone(s.orientation, p, this.dockRect, d.bounds, card, s.dockEdge)) {
       this.leaveSince = null;
       this.startAutohide();
@@ -1354,7 +1479,7 @@ export class WindowManager {
     this.glassTimer = setTimeout(() => this.refreshGlass(reason), GLASS_DEBOUNCE_MS);
   }
 
-  /** 判断能不能用磨砂，并对小条和悬停卡重设一次；状态变了就告诉界面、记日志。 */
+  /** 判断能不能用磨砂，并对已创建的磨砂窗口重设一次。状态变了就告诉界面、记日志。 */
   refreshGlass(reason: string): void {
     if (this.disposed) return;
     const s = this.effectiveSettings();
@@ -1371,6 +1496,7 @@ export class WindowManager {
       [this.dock, this.ready.dock, s.layer !== 'appbar'],
     ];
     if (this.card && !this.card.isDestroyed()) wins.push([this.card, this.ready.card, true]);
+    if (this.notify && !this.notify.isDestroyed()) wins.push([this.notify, this.ready.notify, true]);
     if (this.dashWin && !this.dashWin.isDestroyed()) wins.push([this.dashWin, this.dashReady, true]);
     if (this.settingsWin && !this.settingsWin.isDestroyed()) wins.push([this.settingsWin, this.settingsReady, true]);
     if (IS_WIN) {
@@ -1424,10 +1550,14 @@ export class WindowManager {
     })}`);
   }
 
-  openSettings(tab?: SettingsTab): void {
+  openSettings(tab?: SettingsTab, reveal?: UpdateReveal): void {
+    this.hideUpdateNotify();
+    if (reveal) tab = 'general';
     if (IS_WIN || IS_MAC) this.logDockState();
     if (this.settingsWin && !this.settingsWin.isDestroyed()) {
       if (tab) this.settingsWin.webContents.send(IPC.settingsTab, tab);
+      if (reveal) this.settingsWin.webContents.send(IPC.updateReveal, reveal);
+      if (this.settingsWin.isMinimized()) this.settingsWin.restore();
       this.settingsWin.show();
       this.settingsWin.focus();
       return;
@@ -1452,7 +1582,7 @@ export class WindowManager {
     this.settingsShown = false;
     this.guard(w.webContents);
     // 从仪表盘的「去设置里填单价」打开时，地址里带上 tab，界面一挂上就是模型价格页
-    this.deps.load(w, 'settings', tab ? { tab } : undefined);
+    this.deps.load(w, 'settings', reveal ? { tab: 'general', reveal } : tab ? { tab } : undefined);
     w.once('ready-to-show', () => {
       this.settingsReady = true;
       this.refreshGlass('打开设置');
@@ -1467,7 +1597,7 @@ export class WindowManager {
       this.deps.store.flush();
       if (this.previewTransparency !== null) {
         this.previewTransparency = null;
-        this.broadcast(IPC.settingsChanged, this.effectiveSettings(), ['dock', 'card']);
+        this.broadcast(IPC.settingsChanged, this.effectiveSettings(), ['dock', 'card', 'notify']);
       }
     });
     // 自动隐藏时打开设置：小条展开并保持，拖滑块能看到效果（Gemini 审稿第 5 条）
@@ -1478,15 +1608,17 @@ export class WindowManager {
     const w = this.settingsWin;
     if (!w || w.isDestroyed()) return;
     const h = Math.ceil(height);
-    const wa = this.display().workArea;
+    const current = this.settingsShown ? w.getBounds() : null;
+    const wa = (current ? screen.getDisplayMatching(current) : this.display()).workArea;
     const bounds = { width: SETTINGS_WIDTH, height: Math.min(h, wa.height - 16) };
-    if (!this.settingsShown) {
+    if (!current) {
       w.setBounds({ ...bounds, x: Math.round(wa.x + (wa.width - bounds.width) / 2), y: Math.round(wa.y + (wa.height - bounds.height) / 2) });
       this.showSettings();
     } else {
       // 磨砂（透明）窗口在 Windows 上最小最大尺寸被锁在当前大小，setSize 缩不回去、底下露出第二道框；setBounds 不受限（第 21 轮验收，待办第 24 条）
-      const { x, y } = w.getBounds();
-      w.setBounds({ x, y, ...bounds });
+      // 窗口已显示后长高（「更新」一节异步挂上、从模型价格页切回）：底边不许出工作区，往上挪（第 24 轮验收）
+      const { x, y } = current;
+      w.setBounds({ x, y: Math.max(wa.y + 8, Math.min(y, wa.y + wa.height - 8 - bounds.height)), ...bounds });
     }
   }
 
@@ -1653,6 +1785,10 @@ export class WindowManager {
       click: () => this.updateSettings({ orientation: value, dockEdge: value, dockPosition: null }),
     });
     return [
+      ...(this.updateAvailable ? [
+        { label: `发现新版本 ${this.updateAvailable}…`, click: () => this.openSettings('general', 'focus') },
+        { type: 'separator' as const },
+      ] : []),
       { label: '打开仪表盘', click: () => this.openDashboard() },
       { label: '立即刷新', click: () => void this.deps.refreshNow() },
       { label: '设置…', click: () => this.openSettings() },
@@ -1700,6 +1836,7 @@ export class WindowManager {
     const targets: Array<[ViewName, BrowserWindow | null]> = [
       ['dock', this.dock],
       ['card', this.card],
+      ['notify', this.notify],
       ['edge', this.edge],
       ['settings', this.settingsWin],
       ['dashboard', this.dashWin],
@@ -1728,6 +1865,7 @@ export class WindowManager {
     this.pendingSnapFrom = null;
     this.stopAutohide();
     this.destroyCard();
+    this.hideUpdateNotify();
     this.appbar?.remove();
     this.deps.store.flush();
   }

@@ -26,8 +26,10 @@ const APP_FILES = /^(?:.*\.(?:dll|pak|bin|dat)|LICENSE.*|TokenDock.*|version|vk_
 const APP_DIRS = /^(?:locales|resources)$/i;
 const FILTERED_ENV = new Set([
   'ELECTRON_RUN_AS_NODE', 'ELECTRON_NO_ASAR', 'NODE_OPTIONS', 'NODE_V8_COVERAGE',
-  'TOKENDOCK_UPDATE_VERIFY_TOKEN', 'TOKENDOCK_UPDATE_TEST_AUTOSTART',
 ]);
+// 正式包不向替换脚本传递更新变量。测试包保留本机地址等，只去掉旧的就绪令牌和自动启动指令。
+const FILTERED_UPDATE_ENV = __ENABLE_UPDATE_TEST_SERVER__
+  ? /^TOKENDOCK_UPDATE_(?:VERIFY_TOKEN|TEST_AUTOSTART)$/i : /^TOKENDOCK_UPDATE_/i;
 const APPLY_LAUNCHER_COMMAND = Buffer.from(`
 $ErrorActionPreference = 'Stop'
 $ps = $env:TOKENDOCK_APPLY_POWERSHELL
@@ -192,7 +194,7 @@ export function createWin32UpdateDriver(opts: Win32UpdateOptions = {}): Platform
         await files.writeFile(script, `\uFEFF${APPLY_PS1}`, 'utf8');
         await files.writeFile(config, JSON.stringify(cfg), 'utf8');
         const helperEnv = {
-          ...Object.fromEntries(Object.entries(env).filter(([name]) => !FILTERED_ENV.has(name.toUpperCase()))),
+          ...Object.fromEntries(Object.entries(env).filter(([name]) => !FILTERED_ENV.has(name.toUpperCase()) && !FILTERED_UPDATE_ENV.test(name))),
           TOKENDOCK_APPLY_POWERSHELL: powershell,
           TOKENDOCK_APPLY_SCRIPT: script,
           TOKENDOCK_APPLY_CONFIG: config,

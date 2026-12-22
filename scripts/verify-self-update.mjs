@@ -41,6 +41,7 @@ const systemRoot = process.env['SystemRoot'];
 const systemEnvNames = new Set(['SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'PATH', 'PATHEXT', 'TEMP', 'TMP']);
 const systemEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => systemEnvNames.has(key.toUpperCase())));
 const settings = JSON.stringify({
+  autoCheckUpdates: false,
   orientation: 'top', glassTransparency: 75,
   shown: { claude: true, codex: false, gemini: false, deepseek: false },
 }, null, 2);

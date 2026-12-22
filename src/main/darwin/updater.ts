@@ -30,8 +30,10 @@ const MAX_BUNDLE_ENTRIES = 20_000;
 const MAX_BUNDLE_DEPTH = 64;
 const FILTERED_ENV = new Set([
   'ELECTRON_RUN_AS_NODE', 'ELECTRON_NO_ASAR', 'NODE_OPTIONS', 'NODE_V8_COVERAGE',
-  'TOKENDOCK_UPDATE_VERIFY_TOKEN', 'TOKENDOCK_UPDATE_TEST_AUTOSTART',
 ]);
+// 正式包不向替换脚本传递更新变量。测试包保留本机地址等，只去掉旧的就绪令牌和自动启动指令。
+const FILTERED_UPDATE_ENV = __ENABLE_UPDATE_TEST_SERVER__
+  ? /^TOKENDOCK_UPDATE_(?:VERIFY_TOKEN|TEST_AUTOSTART)$/i : /^TOKENDOCK_UPDATE_/i;
 const MINUTE = 60_000;
 
 function normalizeCompareDir(path: string): string {
@@ -319,7 +321,7 @@ export function createDarwinUpdateDriver(opts: DarwinUpdateOptions = {}): Platfo
         await files.writeFile(config, JSON.stringify(cfg), { encoding: 'utf8', mode: 0o600 });
 
         const helperEnv: NodeJS.ProcessEnv = Object.fromEntries(
-          Object.entries(env).filter(([name]) => !FILTERED_ENV.has(name.toUpperCase())),
+          Object.entries(env).filter(([name]) => !FILTERED_ENV.has(name.toUpperCase()) && !FILTERED_UPDATE_ENV.test(name)),
         );
         // Node 会自动把覆盖率目录加回显式传入的 env，除非 env 自己有这个属性。
         Object.defineProperty(helperEnv, 'NODE_V8_COVERAGE', { value: undefined });

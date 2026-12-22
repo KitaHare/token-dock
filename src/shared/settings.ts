@@ -1,4 +1,5 @@
 // 设置的校验：读进来的 settings.json 可能是旧版本、手改坏的，一律整理成合法的 Settings。主进程和测试共用。
+import { parseVersion } from '../core/update/release';
 import {
   DEEPSEEK_INTERVALS, DEFAULT_DASHBOARD_PREFS, DEFAULT_SETTINGS, PROVIDER_IDS,
   type DashboardPrefs, type DeepSeekInterval, type ProviderId, type Settings, type ShareRange, type TrendRange,
@@ -47,6 +48,9 @@ export function sanitizeSettings(raw: unknown): Settings {
     shown,
     deepseekIntervalMinutes,
     autostart: typeof r.autostart === 'boolean' ? r.autostart : d.autostart,
+    autoCheckUpdates: typeof r.autoCheckUpdates === 'boolean' ? r.autoCheckUpdates : d.autoCheckUpdates,
+    notifyOnUpdate: typeof r.notifyOnUpdate === 'boolean' ? r.notifyOnUpdate : d.notifyOnUpdate,
+    skippedUpdateVersion: typeof r.skippedUpdateVersion === 'string' ? parseVersion(r.skippedUpdateVersion)?.join('.') ?? null : null,
     glassTransparency: clampTransparency(r.glassTransparency),
     glassMode: r.glassMode === 'fallback' ? 'fallback' : 'auto',
     dashboardBounds: sanitizeBounds(r.dashboardBounds),

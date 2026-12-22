@@ -5,6 +5,11 @@ const base = process.argv[2].split(BS).join('/');
 const { createRequire } = await import('node:module');
 const req = createRequire(`${base}/out/main/index.js`);
 try {
+  // 以普通文件读取整个 asar，也覆盖预加载、界面和分块脚本。
+  if (process.env.TOKENDOCK_UPDATE_TEST_BUILD !== '1') {
+    const fs = req(process.versions.electron ? 'original-fs' : 'node:fs');
+    if (fs.readFileSync(base).includes('TOKENDOCK_UPDATE_TEST_')) throw new Error('正式包里有检查更新的测试开关');
+  }
   if (process.platform === 'win32') {
     // 主进程第一次调 Windows 接口时用 require 加载 koffi（src/main/win32/ffi.ts），走的是它的 CommonJS 入口
     const resolved = req.resolve('koffi');

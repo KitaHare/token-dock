@@ -166,6 +166,12 @@ export interface Settings {
   dashboardBounds: { x: number; y: number; width: number; height: number } | null;
   /** 仪表盘记忆的页签、口径与时间范围筛选；关闭重开及重启后保留。 */
   dashboardPrefs: DashboardPrefs;
+  /** 自动检查更新（第 24 轮 R-043）：启动后约 30 秒、程序开着每 24 小时查一次 GitHub 上的最新版本号，只查不下。默认开，升级上来的也开。 */
+  autoCheckUpdates: boolean;
+  /** 发现新版本时在悬浮栏旁弹提醒卡片（R-045）。默认开，升级上来的也开；autoCheckUpdates 关着时界面变灰、值保留。 */
+  notifyOnUpdate: boolean;
+  /** 用户点「跳过此版本」跳过的版本（R-046）：严格三段版本号、不带 v。只由主进程写（不进 EDITABLE，界面改不了）；本机版本 ≥ 它、或查到比它更高的新版本时清成 null。 */
+  skippedUpdateVersion: string | null;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -182,6 +188,9 @@ export const DEFAULT_SETTINGS: Settings = {
   glassMode: 'auto',
   dashboardBounds: null,
   dashboardPrefs: DEFAULT_DASHBOARD_PREFS,
+  autoCheckUpdates: true,
+  notifyOnUpdate: true,
+  skippedUpdateVersion: null,
 };
 
 export type GlassFallbackReason = 'transparency-off' | 'high-contrast' | 'unsupported' | 'api-failed' | 'forced';
@@ -197,7 +206,8 @@ export type HoverState = { id: HoverId; pinned: boolean } | null;
 /** 小条上某一家按钮的位置（相对小条窗口左上角，逻辑像素）。 */
 export interface AnchorRect { x: number; y: number; width: number; height: number }
 
-export type ViewName = 'dock' | 'card' | 'settings' | 'edge' | 'dashboard';
+/** notify = 新版本提醒卡片（第 24 轮 R-045）：无焦点的磨砂小窗，点完就销毁。 */
+export type ViewName = 'dock' | 'card' | 'settings' | 'edge' | 'dashboard' | 'notify';
 export type EdgeWindowMode = 'line' | 'preview';
 
 export interface InitialState {
@@ -205,6 +215,10 @@ export interface InitialState {
   settings: Settings;
   glass: GlassStatus;
   hover: HoverState;
+  /** 要显示标记的版本（第 24 轮 R-044，齿轮圆点和提醒卡片用；规则见 UpdateState.availableVersion）；没有为 null。 */
+  updateAvailable: string | null;
+  /** 本机版本（app.getVersion()，不带 v），提醒卡片的说明用。 */
+  appVersion: string;
 }
 
 // ---------------- 第二期：仪表盘（R-008）和价格（R-010、R-011） ----------------
@@ -386,8 +400,11 @@ export type ClaudePluginInstallResult =
 
 /** 预加载脚本暴露给界面的 window.tokendock。 */
 // ---------- 检查更新（第 13 轮 13-self-update，plan/13-self-update/PLAN.md 2.3） ----------
-/** 检查更新走到哪一步。只有用户在设置里点了「检查更新」才会离开 idle（C-014、N-016）。 */
-export type UpdatePhase = 'idle' | 'checking' | 'up-to-date' | 'downloading' | 'verifying' | 'extracting' | 'applying' | 'cancelled' | 'error';
+/**
+ * 检查更新走到哪一步。用户点「检查更新」「立即更新」「重试」才进 checking 往后走（C-014、N-016）；
+ * 第 24 轮起自动检查（静默，不进 checking）查到没跳过的新版本时，idle / up-to-date / cancelled / error 改成 available。
+ */
+export type UpdatePhase = 'idle' | 'checking' | 'available' | 'up-to-date' | 'downloading' | 'verifying' | 'extracting' | 'applying' | 'cancelled' | 'error';
 export type UpdateErrorCode =
   | 'unsupported' | 'dev-mode' | 'network' | 'stalled' | 'rate-limited' | 'http-error' | 'bad-release' | 'no-asset'
   | 'redirect-blocked' | 'checksum-mismatch' | 'not-writable' | 'unsafe-dir' | 'disk-full' | 'extract-failed' | 'bad-package'
@@ -418,7 +435,25 @@ export interface UpdateState {
   lastResult: { from: string; to: string; ok: boolean; code: UpdateErrorCode | null } | null;
   /** 这次设置窗口是不是因为更新失败自动打开的（界面据此滚到这一行、把焦点放上去、念出原因）。 */
   openedForFailure: boolean;
+  /**
+   * 要显示标记的版本（第 24 轮 R-044）：自动检查开着、记下的新版本比本机新、不等于跳过的版本、
+   * 一键更新不在进行中（checking 到 applying）时是那个版本号，否则 null。
+   * 和 InitialState.updateAvailable、onUpdateAvailable 广播的是同一个值。phase 为 available 时 targetVersion 等于它；
+   * 设置在 cancelled、error 布局里据此多给一个「跳过 x.y.z」。
+   */
+  availableVersion: string | null;
+  /** 跳过的版本（同 Settings.skippedUpdateVersion）；设置据此显示「已跳过 x.y.z」和「恢复提醒」。 */
+  skippedVersion: string | null;
 }
+
+/**
+ * 打开设置时「更新」一节怎么处理（第 24 轮 design/24-update-notify/decisions-1.md 第 3、4、6.3 条），一次性：
+ * scroll = 点带圆点的齿轮：滚进来，不移焦点；
+ * focus = 菜单项「发现新版本 x.y.z…」：滚进来，焦点放这一节第一个能点的按钮；
+ * accepted = 提醒卡片「立即更新」：已经开始一键更新，滚进来，焦点放「取消」，念「开始下载 x.y.z，完成后将自动重启」。
+ * 都会切到「常规」页。新开的设置窗口从地址参数 reveal=<值> 拿，已开着的收 onUpdateReveal。
+ */
+export type UpdateReveal = 'scroll' | 'focus' | 'accepted';
 
 export interface TokenDockApi {
   view: ViewName;
@@ -472,6 +507,21 @@ export interface TokenDockApi {
   openReleasePage(): Promise<{ ok: boolean }>;
   /** 检查更新的状态变了（阶段切换、下载进度节流推送）。 */
   onUpdateState(cb: (s: UpdateState) => void): () => void;
+  // ---------- 新版本提醒（第 24 轮 plan/24-update-notify/PLAN.md 2.3） ----------
+  /** 悬浮栏、提醒卡片：要显示标记的版本变了（null = 不显示）。 */
+  onUpdateAvailable(cb: (version: string | null) => void): () => void;
+  /** 只给设置窗口用：已开着的设置窗口收到「更新」一节的处理方式（见 UpdateReveal）。 */
+  onUpdateReveal(cb: (reveal: UpdateReveal) => void): () => void;
+  /** 只给悬浮栏用：报告齿轮按钮的位置（相对悬浮栏窗口左上角，逻辑像素）；提醒卡片对着它摆。挂上时和布局变了时报。 */
+  reportGearRect(rect: AnchorRect): void;
+  /** 设置、提醒卡片：跳过这个版本。version 必须等于当前 availableVersion，否则原样返回当前状态。Mac Intel 等不支持的平台拒收。 */
+  skipUpdateVersion(version: string): Promise<UpdateState>;
+  /** 只给设置窗口用：恢复提醒（清掉跳过的版本；不联网、不弹卡片）。不支持的平台拒收。 */
+  unskipUpdateVersion(): Promise<UpdateState>;
+  /** 只给提醒卡片用：「立即更新」。主进程关卡片、开始一键更新、打开设置（reveal = accepted）。 */
+  acceptUpdateNotify(): void;
+  /** 只给提醒卡片用：「稍后」和 ×。只关卡片，标记保留。 */
+  dismissUpdateNotify(): void;
   hoverEnter(id: HoverId, rect: AnchorRect): void;
   hoverLeave(): void;
   togglePin(id: HoverId, rect: AnchorRect): void;
@@ -522,4 +572,11 @@ export const IPC = {
   cancelUpdate: 'update:cancel',
   openReleasePage: 'update:openReleasePage',
   updateState: 'update:state',
+  updateAvailable: 'update:available',
+  updateReveal: 'update:reveal',
+  gearRect: 'dock:gearRect',
+  skipUpdateVersion: 'update:skipVersion',
+  unskipUpdateVersion: 'update:unskipVersion',
+  acceptUpdateNotify: 'update:acceptNotify',
+  dismissUpdateNotify: 'update:dismissNotify',
 } as const;

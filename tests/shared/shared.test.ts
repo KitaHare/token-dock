@@ -68,6 +68,16 @@ describe('时间说法', () => {
 });
 
 describe('设置校验', () => {
+  it('旧设置及非法值默认自动检查并提醒，跳过只接受三段版本号', () => {
+    const defaults = { autoCheckUpdates: true, notifyOnUpdate: true, skippedUpdateVersion: null };
+    expect(sanitizeSettings({ orientation: 'top' })).toMatchObject(defaults);
+    for (const skippedUpdateVersion of [false, ['1.2.3'], '1.0', '01.2.3', '1.2.3-beta', '1.2.3+dev']) {
+      expect(sanitizeSettings({ autoCheckUpdates: 0, notifyOnUpdate: 'false', skippedUpdateVersion })).toMatchObject(defaults);
+    }
+    expect(sanitizeSettings({ autoCheckUpdates: false, notifyOnUpdate: false, skippedUpdateVersion: 'v1.2.3' }))
+      .toMatchObject({ autoCheckUpdates: false, notifyOnUpdate: false, skippedUpdateVersion: '1.2.3' });
+  });
+
   it('坏文件、空文件用默认设置', () => {
     expect(sanitizeSettings(null)).toEqual(DEFAULT_SETTINGS);
     expect(sanitizeSettings('x')).toEqual(DEFAULT_SETTINGS);

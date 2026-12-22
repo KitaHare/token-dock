@@ -1,6 +1,6 @@
 // 窗口摆放的几何计算（逻辑像素）。纯函数，单元测试覆盖；主进程拿结果去摆窗口。
 import type { AnchorRect, DockEdge, DockOrientation, ResizeEdge } from '../shared/contracts';
-import { DOCK_HEIGHT, DOCK_WIDTH, EDGE_LINE_LENGTH, EDGE_LINE_THICKNESS, GAP, SNAP_THRESHOLD } from '../shared/layout';
+import { CARD_WIDTH, DOCK_HEIGHT, DOCK_WIDTH, EDGE_LINE_LENGTH, EDGE_LINE_THICKNESS, GAP, SNAP_THRESHOLD } from '../shared/layout';
 
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface Point { x: number; y: number }
@@ -233,6 +233,30 @@ export function cardRect(o: DockOrientation, dock: Rect, anchor: AnchorRect, siz
   const y = clamp(vertical ? anchorY - height / 2 : (side === 'top' ? top : bottom - height), minY, maxY - height);
   if (edge === undefined) return { x: Math.round(x), y: Math.round(y), width, height };
   return { x, y, width, height };
+}
+
+/** 提醒卡对齐齿轮一端。edge 为 undefined 表示系统停靠栏，null 表示自由悬浮。 */
+export function notifyCardRect(
+  o: DockOrientation, dock: Rect, gear: AnchorRect | null, height: number, area: Rect, edge?: DockEdge | null,
+): Rect {
+  const side = edge === null ? freeDockSide(o, dock, area) : edge ?? o;
+  const vertical = isVerticalEdge(side);
+  const right = area.x + area.width - GAP;
+  const bottom = area.y + area.height - GAP;
+  const width = CARD_WIDTH;
+  height = Math.min(height, Math.max(0, area.height - 2 * GAP));
+  const gearEnd = gear ? gear.x + gear.width + 12 : dock.width;
+  const x = vertical
+    ? (side === 'left' ? dock.x + dock.width + GAP : dock.x - GAP - width)
+    : dock.x + gearEnd - width;
+  const y = vertical
+    ? (edge === undefined ? bottom : dock.y + dock.height) - height
+    : (side === 'top' ? dock.y + dock.height + GAP : dock.y - GAP - height);
+  return {
+    x: clamp(x, area.x + GAP, right - width),
+    y: clamp(y, area.y + GAP, bottom - height),
+    width, height,
+  };
 }
 
 /** 细线贴住屏幕物理边，沿边对齐小条中心或工作区中心。自由悬浮时细线为空。 */

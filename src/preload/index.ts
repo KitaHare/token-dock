@@ -3,7 +3,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import { IPC, type TokenDockApi, type ViewName } from '../shared/contracts';
 
-const VIEWS: ViewName[] = ['dock', 'card', 'settings', 'edge', 'dashboard'];
+const VIEWS: ViewName[] = ['dock', 'card', 'settings', 'edge', 'dashboard', 'notify'];
 const raw = new URLSearchParams(location.search).get('view');
 const view: ViewName = VIEWS.includes(raw as ViewName) ? (raw as ViewName) : 'dock';
 
@@ -48,6 +48,13 @@ const api: TokenDockApi = {
   cancelUpdate: () => ipcRenderer.invoke(IPC.cancelUpdate),
   openReleasePage: () => ipcRenderer.invoke(IPC.openReleasePage),
   onUpdateState: (cb) => subscribe(IPC.updateState, cb),
+  onUpdateAvailable: (cb) => subscribe(IPC.updateAvailable, cb),
+  onUpdateReveal: (cb) => subscribe(IPC.updateReveal, cb),
+  reportGearRect: (rect) => ipcRenderer.send(IPC.gearRect, rect),
+  skipUpdateVersion: (version) => ipcRenderer.invoke(IPC.skipUpdateVersion, version),
+  unskipUpdateVersion: () => ipcRenderer.invoke(IPC.unskipUpdateVersion),
+  acceptUpdateNotify: () => ipcRenderer.send(IPC.acceptUpdateNotify),
+  dismissUpdateNotify: () => ipcRenderer.send(IPC.dismissUpdateNotify),
   hoverEnter: (id, rect) => ipcRenderer.send(IPC.hoverEnter, id, rect),
   hoverLeave: () => ipcRenderer.send(IPC.hoverLeave),
   togglePin: (id, rect) => ipcRenderer.send(IPC.togglePin, id, rect),

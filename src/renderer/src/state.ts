@@ -1,4 +1,4 @@
-// 界面共用的状态：小条数据、设置、玻璃状态、悬停卡显示哪一家。都从主进程推过来。
+// 界面共用的状态：小条数据、设置、玻璃状态、悬停卡显示哪一家、要标出的新版本（第 24 轮）。都从主进程推过来。
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DockSnapshot, GlassStatus, HoverState, Settings } from '@shared/contracts';
 import { DEFAULT_SETTINGS } from '@shared/contracts';
@@ -11,11 +11,16 @@ export interface AppState {
   settings: Settings;
   glass: GlassStatus;
   hover: HoverState;
+  /** 要显示标记的版本（齿轮圆点、提醒卡片）；null = 不显示 */
+  updateAvailable: string | null;
+  appVersion: string;
   ready: boolean;
 }
 
 export function useAppState(): AppState {
-  const [state, setState] = useState<AppState>({ snapshot: null, settings: DEFAULT_SETTINGS, glass: { mode: 'frosted' }, hover: null, ready: false });
+  const [state, setState] = useState<AppState>({
+    snapshot: null, settings: DEFAULT_SETTINGS, glass: { mode: 'frosted' }, hover: null, updateAvailable: null, appVersion: '', ready: false,
+  });
   useEffect(() => {
     let alive = true;
     void api.getInitial().then((init) => {
@@ -26,6 +31,7 @@ export function useAppState(): AppState {
       api.onSettingsChanged((settings) => setState((s) => ({ ...s, settings }))),
       api.onGlassStatus((glass) => setState((s) => ({ ...s, glass }))),
       api.onHover((hover) => setState((s) => ({ ...s, hover }))),
+      api.onUpdateAvailable((updateAvailable) => setState((s) => ({ ...s, updateAvailable }))),
     ];
     return () => {
       alive = false;

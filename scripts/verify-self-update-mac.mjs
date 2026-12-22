@@ -39,6 +39,7 @@ const errors = {
   rollback: 'launch-failed',
 };
 const settings = JSON.stringify({
+  autoCheckUpdates: false,
   orientation: 'top', glassTransparency: 75,
   shown: { claude: true, codex: false, gemini: false, deepseek: false },
 }, null, 2);
