@@ -36,7 +36,8 @@ export function effectiveDockWorkArea(bounds: Rect, workArea: Rect, chrome: Syst
   return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
 }
 
-const inside = (p: Point, r: Rect) => p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height;
+/** 含左上、不含右下：相邻两块屏共用的那条边只算右（下）边那块屏的。 */
+export const inside = (p: Point, r: Rect) => p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height;
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max));
 const isVerticalEdge = (edge: DockEdge) => edge === 'left' || edge === 'right';
 

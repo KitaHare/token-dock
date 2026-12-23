@@ -20,7 +20,7 @@ export function setWindowRectPx(hwnd: number, r: PxRect): boolean {
     // 立即核对并补调一次 SetWindowPos 可在首帧前恢复精确像素尺寸。
     const actual = getWindowRectPx(hwnd);
     if (actual && (actual.x !== x || actual.y !== y || actual.width !== width || actual.height !== height)) {
-      win32().SetWindowPos(hwnd, 0, x, y, width, height, flags);
+      return Boolean(win32().SetWindowPos(hwnd, 0, x, y, width, height, flags));
     }
     return true;
   } catch {

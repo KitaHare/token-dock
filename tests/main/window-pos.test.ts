@@ -42,6 +42,17 @@ describe('win32 setWindowRectPx 跨 DPI 补正', () => {
     expect(SetWindowPos).toHaveBeenNthCalledWith(2, 42, 0, 4018, -491, 132, 750, 0x214);
   });
 
+  it('补调的 SetWindowPos 失败时返回 false', async () => {
+    const { setWindowRectPx } = await import('../../src/main/win32/window-pos');
+    SetWindowPos.mockReturnValueOnce(true).mockReturnValueOnce(false);
+    GetWindowRect.mockImplementation((_hwnd: number, rc: Record<string, number>) => {
+      Object.assign(rc, { left: 0, top: 0, right: 158, bottom: 900 });
+      return true;
+    });
+    expect(setWindowRectPx(42, { x: 0, y: 0, width: 132, height: 750 })).toBe(false);
+    expect(SetWindowPos).toHaveBeenCalledTimes(2);
+  });
+
   it('首次 SetWindowPos 失败时直接返回 false 不补调', async () => {
     const { setWindowRectPx } = await import('../../src/main/win32/window-pos');
     SetWindowPos.mockReturnValue(false);

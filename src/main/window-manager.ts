@@ -4,7 +4,7 @@ import { release } from 'node:os';
 import { BrowserWindow, Menu, nativeTheme, powerMonitor, screen, systemPreferences, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import type { AnchorRect, DashboardAction, DockEdge, DockOrientation, DockSnapshot, EdgeWindowMode, GlassStatus, HoverId, HoverState, ResizeEdge, Settings, SettingsTab, UpdateReveal, ViewName } from '../shared/contracts';
 import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, CARD_WIDTH, DOCK_HEIGHT, DOCK_WIDTH, HOVER_HIDE_DELAY, SETTINGS_WIDTH, dockLayoutKey } from '../shared/layout';
-import { cardRect, clampDockRect, edgeHasSystemInset, edgeWindowRect, effectiveDockWorkArea, floatingDockRect, inHotZone, inSafeZone, notifyCardRect, resizeDash, snapDockToEdge, snapPreviewRect, toPx, toPxAtOrigin, type Rect } from './geometry';
+import { cardRect, clampDockRect, edgeHasSystemInset, edgeWindowRect, effectiveDockWorkArea, floatingDockRect, inHotZone, inSafeZone, inside, notifyCardRect, resizeDash, snapDockToEdge, snapPreviewRect, toPx, toPxAtOrigin, type Rect } from './geometry';
 import { queryMacChromeVisibility, type MacChromeVisibility } from './darwin/processes';
 import { afterApply, decideGlass, describeGlass, windowsBuildOf } from './glass-policy';
 import type { SettingsStore } from './settings-store';
@@ -34,6 +34,8 @@ export const CARD_IDLE_DESTROY_MS = 3 * 60_000;
 /** 仪表盘：默认 1080×720，最小 920×620，没有最大化（用户 1B）。 */
 const DASH_DEFAULT = { width: 1080, height: 720 };
 const DASH_MIN = { width: 920, height: 620 };
+/** 设置窗口报告内容高度之前先用的高度。 */
+const SETTINGS_HEIGHT = 560;
 /** macOS 收起且鼠标远离热区边缘静止超过 2 秒时的退避轮询间隔，减少主进程 CPU 唤醒；一动即回 150 ms。 */
 export const AUTOHIDE_IDLE_POLL_MS = 450;
 export const AUTOHIDE_NEAR_EDGE_PX = 160;
@@ -115,6 +117,7 @@ export class WindowManager {
   private lastLayoutSkip: string | null = null;
   private cardReport: Size | null = null;
   private dockRect: Rect | null = null;
+  /** 起拖时的指针位置，以及小条左上角和没被工作区裁短的尺寸。 */
   private dockDragging: { x: number; y: number; rect: Rect } | null = null;
   private dockAnimTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSnapFrom: Rect | null = null;
@@ -162,6 +165,7 @@ export class WindowManager {
   // ---------- 创建 ----------
 
   create(): void {
+    this.fillDisplayId();
     this.dock = this.makeGlassWindow('dock', true);
 
     this.dock.once('ready-to-show', () => {
@@ -495,14 +499,9 @@ export class WindowManager {
         !('dockEdge' in patch) && !('dockPosition' in patch)) {
       patch = { ...patch, dockEdge: orientation, dockPosition: null };
     }
-    // 兼容旧配置文件：在副屏上点「居中对齐 / 切边」把 dockPosition 清空时，保留当前副屏不弹回主屏。
-    if ('dockPosition' in patch && patch.dockPosition === null && !('dockDisplayId' in patch) &&
-        prev.dockDisplayId === null && prev.dockPosition !== null) {
-      const cur = this.displayForDockPosition(prev.dockPosition);
-      const primaryId = screen.getPrimaryDisplay().id;
-      if (cur && typeof cur.id === 'number' && cur.id !== primaryId) {
-        patch = { ...patch, dockDisplayId: cur.id };
-      }
+    // 点「居中对齐 / 切边」会清空 dockPosition：记下小条此刻实际所在的屏，旧配置没有 ID 或 ID 已失效时也留在原屏。
+    if ('dockPosition' in patch && patch.dockPosition === null && !('dockDisplayId' in patch)) {
+      patch = { ...patch, dockDisplayId: this.centeredDisplayId(this.display()) };
     }
     const next = this.deps.store.update(patch);
     if (dockLayoutKey(prev.orientation, prev.layer) !== dockLayoutKey(next.orientation, next.layer)) this.resetGearForLayout();
@@ -551,14 +550,12 @@ export class WindowManager {
   // ---------- 摆放 ----------
 
   private displayForPoint(point: { x: number; y: number }): Electron.Display {
-    const p = { x: Math.round(point.x), y: Math.round(point.y) };
     if (typeof screen.getAllDisplays === 'function') {
-      const hit = screen.getAllDisplays().find((d) =>
-        p.x >= d.bounds.x && p.x < d.bounds.x + d.bounds.width &&
-        p.y >= d.bounds.y && p.y < d.bounds.y + d.bounds.height,
-      );
+      const hit = screen.getAllDisplays().find((d) => inside(point, d.bounds));
       if (hit) return hit;
     }
+    // 向下取整：四舍五入会把屏幕边上的 959.5 算到隔壁那块屏
+    const p = { x: Math.floor(point.x), y: Math.floor(point.y) };
     if (typeof screen.getDisplayNearestPoint === 'function') {
       return screen.getDisplayNearestPoint(p);
     }
@@ -568,6 +565,19 @@ export class WindowManager {
   private displayById(id: number): Electron.Display | null {
     if (typeof screen.getAllDisplays !== 'function') return null;
     return screen.getAllDisplays().find((d) => d.id === id) ?? null;
+  }
+
+  /** 旧配置只记了坐标：启动时按坐标补上显示器 ID，以后改分辨率就不会跳屏。坐标不在任何屏上（副屏没接）时先不补。 */
+  private fillDisplayId(): void {
+    const { dockPosition, dockDisplayId } = this.deps.store.get();
+    if (dockPosition === null || dockDisplayId !== null) return;
+    const d = this.displayForDockPosition(dockPosition);
+    if (typeof d?.id === 'number') this.deps.store.update({ dockDisplayId: d.id });
+  }
+
+  /** 居中时写进 dockDisplayId 的值：主屏记 null，换了主屏时跟着走。 */
+  private centeredDisplayId(d: Electron.Display): number | null {
+    return typeof d.id === 'number' && d.id !== screen.getPrimaryDisplay().id ? d.id : null;
   }
 
   private displayForDockPosition(pos: { x: number; y: number }): Electron.Display | null {
@@ -586,10 +596,7 @@ export class WindowManager {
     };
     if (typeof screen.getAllDisplays === 'function') {
       const displays = screen.getAllDisplays();
-      const hit = displays.find((d) =>
-        p.x >= d.bounds.x && p.x < d.bounds.x + d.bounds.width &&
-        p.y >= d.bounds.y && p.y < d.bounds.y + d.bounds.height,
-      );
+      const hit = displays.find((d) => inside(p, d.bounds));
       if (hit) return hit;
       let best: Electron.Display | null = null;
       let bestArea = 0;
@@ -611,10 +618,11 @@ export class WindowManager {
 
   private display(): Electron.Display {
     const { dockPosition, dockDisplayId } = this.deps.store.get();
-    const byPos = dockPosition ? this.displayForDockPosition(dockPosition) : null;
-    const byId = !byPos && dockDisplayId !== null ? this.displayById(dockDisplayId) : null;
-    // 副屏断开后旧坐标与旧显示器 ID 均不可用，自动回落到主屏。
-    const d = byPos ?? byId ?? screen.getPrimaryDisplay();
+    // 先认显示器 ID：改分辨率、缩放或排列后，旧坐标可能落到别的屏上。
+    const byId = dockDisplayId !== null ? this.displayById(dockDisplayId) : null;
+    // 没有 ID 或那块屏已断开时按坐标找，坐标也不在任何屏上就回落到主屏。
+    const byPos = !byId && dockPosition ? this.displayForDockPosition(dockPosition) : null;
+    const d = byId ?? byPos ?? screen.getPrimaryDisplay();
     this.cachedDisplay = d;
     return d;
   }
@@ -836,7 +844,10 @@ export class WindowManager {
     if (phase === 'start') {
       this.cancelDockAnim();
       this.pendingSnapFrom = null;
-      this.dockDragging = { x, y, rect };
+      // 矮屏上 rect 已经裁短；拖动时用内容的自然尺寸，到了高屏预览和吸附才和松手后一致
+      const { orientation, layer } = this.effectiveSettings();
+      const natural = this.dockReport?.key === dockLayoutKey(orientation, layer) ? this.dockReport : rect;
+      this.dockDragging = { x, y, rect: { x: rect.x, y: rect.y, width: natural.width, height: natural.height } };
       this.leaveSince = null;
       this.hideHover();
       this.pauseNotify();
@@ -863,8 +874,8 @@ export class WindowManager {
     this.dockDragging = null;
     this.clearSnapPreview(true);
     this.cachedDisplay = targetDisplay;
-    const primaryId = screen.getPrimaryDisplay().id;
-    const dockDisplayId = typeof targetDisplay.id === 'number' && targetDisplay.id !== primaryId ? targetDisplay.id : null;
+    // 拖到哪块屏就记哪块，主屏也记：只靠坐标的话，主屏变窄后坐标可能落到副屏上
+    const dockDisplayId = typeof targetDisplay.id === 'number' ? targetDisplay.id : null;
     const currentOrient = this.deps.store.get().orientation;
     const snap = snapDockToEdge(next, workArea, undefined, currentOrient);
     if (snap.edge === null) {
@@ -945,9 +956,12 @@ export class WindowManager {
 
   reportContentSize(wc: WebContents, size: Size): void {
     if (this.dock && wc === this.dock.webContents) {
-      this.dockReport = size;
       if (size.key === 'right/float' && size.height > size.width) this.dockSizes.right = { width: size.width, height: size.height };
       else if (size.key === 'top/float' && size.width > size.height) this.dockSizes.top = { width: size.width, height: size.height };
+      // 起拖时会报来另一种朝向的尺寸，只给吸附预览用，不当成小条现在的尺寸
+      const { orientation, layer } = this.effectiveSettings();
+      if (this.dockDragging && size.key !== dockLayoutKey(orientation, layer)) return;
+      this.dockReport = size;
       this.layout();
     } else if (this.card && !this.card.isDestroyed() && wc === this.card.webContents) {
       this.cardReport = size;
@@ -1564,7 +1578,7 @@ export class WindowManager {
     }
     const w = new BrowserWindow({
       width: SETTINGS_WIDTH,
-      height: 560,
+      height: SETTINGS_HEIGHT,
       show: false,
       frame: false,
       transparent: true,
@@ -1589,8 +1603,10 @@ export class WindowManager {
     });
     w.on('restore', () => this.scheduleGlass('设置还原'));
     w.on('show', () => this.scheduleGlass('设置出现'));
-    // 界面报告高度后再显示；万一没报告，半秒后照样显示
-    setTimeout(() => this.showSettings(), 500);
+    // 界面报告高度后再显示；万一没报告，半秒后按默认高度照样居中显示
+    setTimeout(() => {
+      if (this.settingsWin === w && !this.settingsShown) this.sizeSettings(SETTINGS_HEIGHT);
+    }, 500);
     w.on('closed', () => {
       this.settingsWin = null;
       this.settingsReady = false;
@@ -1654,6 +1670,7 @@ export class WindowManager {
       x: Math.round(wa.x + (wa.width - DASH_DEFAULT.width) / 2),
       y: Math.round(wa.y + (wa.height - DASH_DEFAULT.height) / 2),
     });
+    const min = this.dashMin(screen.getDisplayMatching(bounds).workArea);
     const w = new BrowserWindow({
       ...bounds,
       show: false,
@@ -1667,12 +1684,14 @@ export class WindowManager {
       fullscreenable: false,
       minimizable: true,
       hasShadow: IS_MAC,
-      minWidth: DASH_MIN.width,
-      minHeight: DASH_MIN.height,
+      minWidth: min.width,
+      minHeight: min.height,
       ...(IS_MAC ? { vibrancy: 'under-window' as const, visualEffectState: 'active' as const, roundedCorners: true } : { icon: trayIcon() }),
       title: 'TokenDock 仪表盘',
       webPreferences: this.webPreferences(),
     });
+    // 混合缩放时在副屏上新建的窗口会大几个像素，再设一次就准了
+    w.setBounds(bounds);
     this.dashWin = w;
     this.dashReady = false;
     this.guard(w.webContents);
@@ -1692,7 +1711,7 @@ export class WindowManager {
     w.on('close', () => {
       if (this.dashSaveTimer) clearTimeout(this.dashSaveTimer);
       this.dashSaveTimer = null;
-      this.deps.store.update({ dashboardBounds: w.getNormalBounds() });
+      this.deps.store.update({ dashboardBounds: this.dashBoundsToSave(w) });
     });
     w.on('closed', () => {
       this.dashWin = null;
@@ -1721,7 +1740,7 @@ export class WindowManager {
     const min = Math.min(Math.max(DASH_MIN.height, Math.ceil(height)), area.height);
     if (min === this.dashMinHeight) return;
     this.dashMinHeight = min;
-    w.setMinimumSize(DASH_MIN.width, min);
+    w.setMinimumSize(this.dashMin(area).width, min);
     if (w.isMinimized()) return;
     const b = w.getBounds();
     if (b.height < min) w.setBounds(this.clampDash(b));
@@ -1734,7 +1753,11 @@ export class WindowManager {
     if (phase === 'start') {
       // 用窗口所在那块屏的工作区（审查第 1 轮第 12 条：在副屏上拖不能把窗口夹回主屏）
       const bounds = w.getBounds();
-      this.dashResize = { edge, x, y, bounds, area: screen.getDisplayMatching(bounds).workArea };
+      const area = screen.getDisplayMatching(bounds).workArea;
+      this.dashResize = { edge, x, y, bounds, area };
+      // 窗口可能刚从另一块屏拖过来，最小尺寸按现在这块屏重设
+      const min = this.dashMin(area);
+      w.setMinimumSize(min.width, min.height);
       return;
     }
     const r = this.dashResize;
@@ -1744,9 +1767,15 @@ export class WindowManager {
       this.saveDashBounds();
       return;
     }
-    const next = resizeDash(r.bounds, r.edge, Math.round(x - r.x), Math.round(y - r.y), r.area, { width: DASH_MIN.width, height: this.dashMinHeight });
+    const min = this.dashMin(r.area);
+    const next = resizeDash(r.bounds, r.edge, Math.round(x - r.x), Math.round(y - r.y), r.area, min);
     // 拖左右边时概览会要得更高（格子变大），高度跟着补上
-    w.setBounds(next.height < this.dashMinHeight ? this.clampDash(next) : next);
+    w.setBounds(next.height < min.height ? this.clampDash(next) : next);
+  }
+
+  /** 仪表盘在这块屏上的最小尺寸：工作区比它还小时以工作区为准。 */
+  private dashMin(area: Rect): { width: number; height: number } {
+    return { width: Math.min(DASH_MIN.width, area.width), height: Math.min(this.dashMinHeight, area.height) };
   }
 
   /** 夹到窗口所在那块屏的工作区里：不比最小尺寸小、不比工作区大，整个窗口都在工作区里。 */
@@ -1764,8 +1793,14 @@ export class WindowManager {
     this.dashSaveTimer = setTimeout(() => {
       const w = this.dashWin;
       if (!w || w.isDestroyed() || w.isMinimized()) return;
-      this.deps.store.update({ dashboardBounds: w.getNormalBounds() });
+      this.deps.store.update({ dashboardBounds: this.dashBoundsToSave(w) });
     }, 300);
+  }
+
+  /** 窄屏上窗口可以小于最小尺寸，但设置只认不小于最小尺寸的记录：补足再存，下次打开时按那块屏夹回去。 */
+  private dashBoundsToSave(w: BrowserWindow): Rect {
+    const { x, y, width, height } = w.getNormalBounds();
+    return { x, y, width: Math.max(width, DASH_MIN.width), height: Math.max(height, DASH_MIN.height) };
   }
 
   /** 价格表或手填单价变了：仪表盘、设置重查。 */

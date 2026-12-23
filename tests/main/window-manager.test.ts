@@ -85,6 +85,7 @@ class FakeWindow extends EventEmitter {
   readonly setVisibleOnAllWorkspaces = vi.fn();
   readonly setVibrancy = vi.fn();
   readonly moveTop = vi.fn();
+  readonly setMinimumSize = vi.fn();
 
   constructor(options: Record<string, unknown> = {}) {
     super();
@@ -169,11 +170,11 @@ vi.mock('../../src/main/win32/registry', () => ({ isTransparencyEnabled: vi.fn((
 vi.mock('../../src/main/win32/window-pos', () => ({ setWindowRectPx: vi.fn() }));
 vi.mock('../../src/main/tray-icon', () => ({ trayIcon: vi.fn() }));
 
-async function createAutohideManager(orientation: Settings['orientation'] = 'right') {
+async function createAutohideManager(orientation: Settings['orientation'] = 'right', initial: Partial<Settings> = {}) {
   const {
     WindowManager, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS, DOCK_SNAP_ANIM_MS, POWER_RECHECK_MS, POWER_RECHECK_IDLE_SECONDS,
   } = await import('../../src/main/window-manager');
-  let settings: Settings = { ...DEFAULT_SETTINGS, orientation, dockEdge: orientation, layer: 'autohide' };
+  let settings: Settings = { ...DEFAULT_SETTINGS, orientation, dockEdge: orientation, layer: 'autohide', ...initial };
   const store = {
     get: () => settings,
     update: (patch: Partial<Settings>) => { settings = { ...settings, ...patch }; return settings; },
@@ -1583,13 +1584,14 @@ describe('WindowManager 多屏跨屏拖动与混合 DPI', () => {
     screenEmitter.emit('display-added');
     expectWindowBoundsOn(dock, { x: 2332, y: -420, width: 500, height: 56 }, secondary);
 
-    // 拖回主屏后 dockDisplayId 重置为 null，再点「居中对齐」回到主屏居中
+    // 拖回主屏后记主屏的 ID，再点「居中对齐」清成 null，跟随主屏居中
     wm.dockDrag('start', 2582, -392);
     wm.dockDrag('move', 500, 10);
     wm.dockDrag('end', 500, 10);
     vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS);
-    expect(wm.effectiveSettings().dockDisplayId).toBeNull();
+    expect(wm.effectiveSettings().dockDisplayId).toBe(primary.id);
     wm.updateSettings({ dockPosition: null });
+    expect(wm.effectiveSettings().dockDisplayId).toBeNull();
     expectWindowBoundsOn(dock, { x: 774, y: 8, width: 500, height: 56 }, primary);
 
     // 兼容旧配置：仅有副屏 dockPosition、无 dockDisplayId 时点「居中对齐」仍留在副屏居中
@@ -1599,6 +1601,173 @@ describe('WindowManager 多屏跨屏拖动与混合 DPI', () => {
     expect(wm.effectiveSettings().dockDisplayId).toBe(secondary.id);
     expectWindowBoundsOn(dock, { x: 3020, y: 176, width: 88, height: 500 }, secondary);
 
+    wm.dispose();
+  });
+
+  it('主屏分辨率变大、旧坐标落到主屏时，小条仍在记下的副屏，居中后也不跳', async () => {
+    const full = (id: number, x: number, width: number, height = 1080): FakeDisplay => {
+      const bounds = { x, y: 0, width, height };
+      return { id, bounds, workArea: bounds, scaleFactor: 1, pxOrigin: { x, y: 0 } };
+    };
+    const main = full(1, 0, 1920);
+    const side = full(2, 1920, 1920);
+    activeDisplays = [main, side];
+    getPrimaryDisplay.mockReturnValue(main);
+    const { wm, dock } = await createAutohideManager();
+    wm.updateSettings({ dockEdge: 'left', dockPosition: { x: 1928, y: 200 }, dockDisplayId: 2 });
+    expectWindowBoundsOn(dock, { x: 1928, y: 200, width: 88, height: 500 }, side);
+
+    const wideMain = full(1, 0, 2560, 1440);
+    const movedSide = full(2, 2560, 1920);
+    activeDisplays = [wideMain, movedSide];
+    getPrimaryDisplay.mockReturnValue(wideMain);
+    screenEmitter.emit('display-metrics-changed');
+    expectWindowBoundsOn(dock, { x: 2568, y: 200, width: 88, height: 500 }, movedSide);
+    wm.updateSettings({ dockPosition: null });
+    expect(wm.effectiveSettings().dockDisplayId).toBe(2);
+    expectWindowBoundsOn(dock, { x: 2568, y: 290, width: 88, height: 500 }, movedSide);
+    wm.dispose();
+  });
+
+  it('副屏换成另一块新屏后按坐标显示在新屏，点居中时改记新屏，不跳回主屏', async () => {
+    activeDisplays = [primary, secondary];
+    getPrimaryDisplay.mockReturnValue(primary);
+    const { wm, dock } = await createAutohideManager();
+    wm.updateSettings({ dockPosition: { x: 3020, y: -350 }, dockDisplayId: 102 });
+    const replaced = { ...secondary, id: 103 };
+    activeDisplays = [primary, replaced];
+    screenEmitter.emit('display-added');
+    expectWindowBoundsOn(dock, { x: 3020, y: -350, width: 88, height: 500 }, replaced);
+    wm.updateSettings({ dockPosition: null });
+    expect(wm.effectiveSettings().dockDisplayId).toBe(103);
+    expectWindowBoundsOn(dock, { x: 3020, y: 176, width: 88, height: 500 }, replaced);
+    wm.dispose();
+  });
+
+  it('从矮屏拖到高屏时按没裁短的尺寸摆放、预览和吸附，松手前后一致', async () => {
+    const lowBounds = { x: 0, y: 0, width: 1600, height: 500 };
+    const low: FakeDisplay = { id: 1, bounds: lowBounds, workArea: lowBounds, scaleFactor: 1, pxOrigin: { x: 0, y: 0 } };
+    const tallBounds = { x: 1600, y: 0, width: 1600, height: 1040 };
+    const tall: FakeDisplay = { id: 2, bounds: tallBounds, workArea: tallBounds, scaleFactor: 1, pxOrigin: { x: 1600, y: 0 } };
+    activeDisplays = [low, tall];
+    getPrimaryDisplay.mockReturnValue(low);
+    const { wm, dock, views, DOCK_SNAP_ANIM_MS } = await createAutohideManager();
+    wm.reportContentSize(dock.webContents as never, { width: 88, height: 620, key: 'right/float' });
+    expectWindowBoundsOn(dock, { x: 1504, y: 0, width: 88, height: 500 }, low);
+
+    wm.dockDrag('start', 1548, 10);
+    wm.dockDrag('move', 2400, 505); // 小条顶部 495：按裁短的 500 高算离底边还有 45，按 620 高已经贴底
+    const moving = { x: 2356, y: 420, width: 88, height: 620 };
+    expectWindowBoundsOn(dock, moving, tall);
+    expect(views.get('edge')?.isVisible()).toBe(true);
+
+    // 拉到副屏右边吸附：预览、松手后的位置和大小一致
+    wm.dockDrag('move', 3170, 200);
+    expectWindowBoundsOn(views.get('edge')!, { x: 3104, y: 190, width: 88, height: 620 }, tall);
+    wm.dockDrag('end', 3170, 200);
+    vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS);
+    expect(wm.effectiveSettings()).toMatchObject({ dockEdge: 'right', dockPosition: { x: 3104, y: 190 }, dockDisplayId: 2 });
+    expectWindowBoundsOn(dock, { x: 3104, y: 190, width: 88, height: 620 }, tall);
+    wm.dispose();
+  });
+
+  it.each([
+    { from: '拖到主屏后', initial: {} },
+    { from: '旧配置只有坐标，启动时补上 ID', initial: { dockPosition: { x: 1952, y: 200 } } },
+  ])('主屏变窄、旧坐标落到副屏时，小条仍在主屏（$from）', async ({ initial }) => {
+    activeDisplays = [primary, secondary];
+    getPrimaryDisplay.mockReturnValue(primary);
+    const { wm, dock, DOCK_SNAP_ANIM_MS } = await createAutohideManager('right', initial);
+    if (!('dockPosition' in initial)) {
+      wm.dockDrag('start', 1996, 552);
+      wm.dockDrag('end', 1996, 450);
+      vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS);
+    }
+    expect(wm.effectiveSettings()).toMatchObject({ dockPosition: { x: 1952, y: 200 }, dockDisplayId: primary.id });
+    const small = { ...primary, bounds: { x: 0, y: 0, width: 1600, height: 900 }, workArea: { x: 0, y: 0, width: 1600, height: 860 } };
+    const moved = { ...secondary, bounds: { ...secondary.bounds, x: 1600 }, workArea: { ...secondary.workArea, x: 1600 } };
+    activeDisplays = [small, moved];
+    getPrimaryDisplay.mockReturnValue(small);
+    screenEmitter.emit('display-metrics-changed');
+    expectWindowBoundsOn(dock, { x: 1504, y: 200, width: 88, height: 500 }, small);
+    wm.dispose();
+  });
+
+  it('旧配置的坐标在没接上的副屏时不补 ID，接回后仍回到副屏', async () => {
+    activeDisplays = [primary];
+    getPrimaryDisplay.mockReturnValue(primary);
+    const { wm, dock } = await createAutohideManager('right', { dockPosition: { x: 3020, y: -350 } });
+    expect(wm.effectiveSettings().dockDisplayId).toBeNull();
+    activeDisplays = [primary, secondary];
+    screenEmitter.emit('display-added');
+    expectWindowBoundsOn(dock, { x: 3020, y: -350, width: 88, height: 500 }, secondary);
+    wm.dispose();
+  });
+
+  it('起拖时报来的横条尺寸只给预览用：首次拖到上边，预览和松手后一样长', async () => {
+    activeDisplays = [primary, secondary];
+    getPrimaryDisplay.mockReturnValue(primary);
+    const { wm, dock, views } = await createAutohideManager();
+    const top = { width: 783, height: 56, key: 'top/float' };
+    wm.dockDrag('start', 1996, 552);
+    wm.reportContentSize(dock.webContents as never, top);
+    wm.dockDrag('move', 1000, 255);
+    expectWindowBoundsOn(dock, { x: 956, y: 5, width: 88, height: 500 }, primary);
+    const shown = { x: 609, y: 8, width: 783, height: 56 };
+    expectWindowBoundsOn(views.get('edge')!, shown, primary);
+    wm.dockDrag('end', 1000, 255);
+    wm.reportContentSize(dock.webContents as never, top);
+    expectWindowBoundsOn(dock, shown, primary);
+    wm.dispose();
+  });
+
+  it('指针的小数坐标还在左屏时不提前换屏', async () => {
+    activeDisplays = [primary, secondary];
+    getPrimaryDisplay.mockReturnValue(primary);
+    const { wm, dock } = await createAutohideManager();
+    wm.dockDrag('start', 1996, 552);
+    wm.dockDrag('move', 2047.5, 552);
+    expectWindowBoundsOn(dock, { x: 1960, y: 302, width: 88, height: 500 }, primary);
+    wm.dockDrag('move', 2048, 552);
+    expectWindowBoundsOn(dock, { x: 2048, y: 302, width: 88, height: 500 }, secondary);
+    wm.dispose();
+  });
+
+  it('设置窗口半秒没报告高度时，也在小条所在的副屏居中显示', async () => {
+    activeDisplays = [primary, secondary];
+    getPrimaryDisplay.mockReturnValue(primary);
+    const { wm, views } = await createAutohideManager();
+    wm.updateSettings({ dockDisplayId: 102 });
+    wm.openSettings();
+    const win = views.get('settings')!;
+    vi.advanceTimersByTime(500);
+    expect(win.isVisible()).toBe(true);
+    const { x, y, width, height } = win.getBounds();
+    expect(height).toBe(560);
+    expect(x + width / 2).toBe(2048 + 1068 / 2);
+    expect(y + height / 2).toBe(-428 + 1708 / 2);
+    wm.dispose();
+  });
+
+  it('窄副屏上仪表盘最小宽度不超过工作区，存下的尺寸仍能通过设置校验', async () => {
+    const bounds = { x: 2048, y: 0, width: 720, height: 1280 };
+    const narrow: FakeDisplay = { id: 5, bounds, workArea: bounds, scaleFactor: 1.5 };
+    activeDisplays = [primary, narrow];
+    getPrimaryDisplay.mockReturnValue(primary);
+    const { wm, views } = await createAutohideManager();
+    wm.updateSettings({ dockDisplayId: 5 });
+    wm.openDashboard();
+    const win = views.get('dashboard')!;
+    expect(win.options).toMatchObject({ x: 2048, width: 720, minWidth: 720 });
+    win.setBounds({ x: 2048, y: 100, width: 720, height: 800 });
+    wm.dashboardMinHeight(700);
+    expect(win.setMinimumSize).toHaveBeenLastCalledWith(720, 700);
+    wm.dashboardResize('e', 'start', 2768, 300);
+    wm.dashboardResize('e', 'move', 2700, 300);
+    expect(win.getBounds()).toEqual({ x: 2048, y: 100, width: 720, height: 800 });
+    wm.dashboardResize('e', 'end', 2700, 300);
+    vi.advanceTimersByTime(300);
+    expect(wm.effectiveSettings().dashboardBounds).toEqual({ x: 2048, y: 100, width: 920, height: 800 });
     wm.dispose();
   });
 });

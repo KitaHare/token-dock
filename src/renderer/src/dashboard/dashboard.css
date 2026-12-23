@@ -70,6 +70,8 @@
 .hgrid i.today { outline: 1px solid #fff; outline-offset: 1px; }
 .hgrid i:hover { outline: 2px solid #fff; outline-offset: 0; }
 .hmonths { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: var(--gap); margin-top: 6px; font-size: var(--fs-s); color: var(--text-3); white-space: nowrap; }
+/* 窄屏上四列放不下「2026年1月」，会压到 2 月：不写年份 */
+@container (max-width: 760px) { .hmonths .yr { display: none; } }
 /* 「少 … 多」图例和标题、切换放在同一行，省出一行（Gemini 审稿第 9 条） */
 .hlegend { display: flex; align-items: center; gap: 4px; font-size: var(--fs-s); color: var(--text-3); }
 .hlegend i { width: 12px; }

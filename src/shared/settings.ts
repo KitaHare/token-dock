@@ -119,8 +119,9 @@ function sanitizeDockPosition(value: unknown): Settings['dockPosition'] {
   return isDockCoordinate(x) && isDockCoordinate(y) ? { x, y } : null;
 }
 
+/** Electron 用 -1 表示无效的显示器；其余整数都认，虚拟显示器的 ID 也合法。 */
 function sanitizeDisplayId(value: unknown): Settings['dockDisplayId'] {
-  return typeof value === 'number' && Number.isSafeInteger(value) ? value : null;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value !== -1 ? value : null;
 }
 
 /** 仪表盘的位置和大小：四个有限整数、宽高不小于最小尺寸 920×620（用户 1B），否则当没记过。 */

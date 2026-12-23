@@ -151,7 +151,7 @@ export interface Settings {
   dockEdge: DockEdge | null;
   /** 小条左上角的屏幕逻辑坐标，null 时使用默认位置。 */
   dockPosition: { x: number; y: number } | null;
-  /** 小条所在显示器的 ID；主进程自己记，null 表示主屏。 */
+  /** 小条所在显示器的 ID，主进程自己记。null 表示居中跟随主屏；旧配置里有 dockPosition 但没有 ID 时按坐标找屏。 */
   dockDisplayId: number | null;
   layer: DockLayerMode;
   order: ProviderId[];

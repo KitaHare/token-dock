@@ -118,7 +118,7 @@ export function Overview({ data, heat, onHeat, onTip, feeNote }: {
             })}
           </div>
           <div className="hmonths">
-            {labels.map((s, i) => <span key={s.c} style={{ gridColumn: s.c + 1 }}>{i === 0 || s.m === 0 ? `${s.y}年` : ''}{s.m + 1}月</span>)}
+            {labels.map((s, i) => <span key={s.c} style={{ gridColumn: s.c + 1 }}>{(i === 0 || s.m === 0) && <span className="yr">{s.y}年</span>}{s.m + 1}月</span>)}
           </div>
         </div>
       </section>
