@@ -170,11 +170,11 @@ vi.mock('../../src/main/win32/registry', () => ({ isTransparencyEnabled: vi.fn((
 vi.mock('../../src/main/win32/window-pos', () => ({ setWindowRectPx: vi.fn() }));
 vi.mock('../../src/main/tray-icon', () => ({ trayIcon: vi.fn() }));
 
-async function createAutohideManager(orientation: Settings['orientation'] = 'right') {
+async function createAutohideManager(orientation: Settings['orientation'] = 'right', initial: Partial<Settings> = {}) {
   const {
     WindowManager, AUTOHIDE_COLLAPSED_POLL_MS, AUTOHIDE_POLL_MS, CARD_IDLE_DESTROY_MS, DOCK_SNAP_ANIM_MS, POWER_RECHECK_MS, POWER_RECHECK_IDLE_SECONDS,
   } = await import('../../src/main/window-manager');
-  let settings: Settings = { ...DEFAULT_SETTINGS, orientation, dockEdge: orientation, layer: 'autohide' };
+  let settings: Settings = { ...DEFAULT_SETTINGS, orientation, dockEdge: orientation, layer: 'autohide', ...initial };
   const store = {
     get: () => settings,
     update: (patch: Partial<Settings>) => { settings = { ...settings, ...patch }; return settings; },
@@ -1584,13 +1584,14 @@ describe('WindowManager 多屏跨屏拖动与混合 DPI', () => {
     screenEmitter.emit('display-added');
     expectWindowBoundsOn(dock, { x: 2332, y: -420, width: 500, height: 56 }, secondary);
 
-    // 拖回主屏后 dockDisplayId 重置为 null，再点「居中对齐」回到主屏居中
+    // 拖回主屏后记主屏的 ID，再点「居中对齐」清成 null，跟随主屏居中
     wm.dockDrag('start', 2582, -392);
     wm.dockDrag('move', 500, 10);
     wm.dockDrag('end', 500, 10);
     vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS);
-    expect(wm.effectiveSettings().dockDisplayId).toBeNull();
+    expect(wm.effectiveSettings().dockDisplayId).toBe(primary.id);
     wm.updateSettings({ dockPosition: null });
+    expect(wm.effectiveSettings().dockDisplayId).toBeNull();
     expectWindowBoundsOn(dock, { x: 774, y: 8, width: 500, height: 56 }, primary);
 
     // 兼容旧配置：仅有副屏 dockPosition、无 dockDisplayId 时点「居中对齐」仍留在副屏居中
@@ -1667,6 +1668,56 @@ describe('WindowManager 多屏跨屏拖动与混合 DPI', () => {
     vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS);
     expect(wm.effectiveSettings()).toMatchObject({ dockEdge: 'right', dockPosition: { x: 3104, y: 190 }, dockDisplayId: 2 });
     expectWindowBoundsOn(dock, { x: 3104, y: 190, width: 88, height: 620 }, tall);
+    wm.dispose();
+  });
+
+  it.each([
+    { from: '拖到主屏后', initial: {} },
+    { from: '旧配置只有坐标，启动时补上 ID', initial: { dockPosition: { x: 1952, y: 200 } } },
+  ])('主屏变窄、旧坐标落到副屏时，小条仍在主屏（$from）', async ({ initial }) => {
+    activeDisplays = [primary, secondary];
+    getPrimaryDisplay.mockReturnValue(primary);
+    const { wm, dock, DOCK_SNAP_ANIM_MS } = await createAutohideManager('right', initial);
+    if (!('dockPosition' in initial)) {
+      wm.dockDrag('start', 1996, 552);
+      wm.dockDrag('end', 1996, 450);
+      vi.advanceTimersByTime(DOCK_SNAP_ANIM_MS);
+    }
+    expect(wm.effectiveSettings()).toMatchObject({ dockPosition: { x: 1952, y: 200 }, dockDisplayId: primary.id });
+    const small = { ...primary, bounds: { x: 0, y: 0, width: 1600, height: 900 }, workArea: { x: 0, y: 0, width: 1600, height: 860 } };
+    const moved = { ...secondary, bounds: { ...secondary.bounds, x: 1600 }, workArea: { ...secondary.workArea, x: 1600 } };
+    activeDisplays = [small, moved];
+    getPrimaryDisplay.mockReturnValue(small);
+    screenEmitter.emit('display-metrics-changed');
+    expectWindowBoundsOn(dock, { x: 1504, y: 200, width: 88, height: 500 }, small);
+    wm.dispose();
+  });
+
+  it('旧配置的坐标在没接上的副屏时不补 ID，接回后仍回到副屏', async () => {
+    activeDisplays = [primary];
+    getPrimaryDisplay.mockReturnValue(primary);
+    const { wm, dock } = await createAutohideManager('right', { dockPosition: { x: 3020, y: -350 } });
+    expect(wm.effectiveSettings().dockDisplayId).toBeNull();
+    activeDisplays = [primary, secondary];
+    screenEmitter.emit('display-added');
+    expectWindowBoundsOn(dock, { x: 3020, y: -350, width: 88, height: 500 }, secondary);
+    wm.dispose();
+  });
+
+  it('起拖时报来的横条尺寸只给预览用：首次拖到上边，预览和松手后一样长', async () => {
+    activeDisplays = [primary, secondary];
+    getPrimaryDisplay.mockReturnValue(primary);
+    const { wm, dock, views } = await createAutohideManager();
+    const top = { width: 783, height: 56, key: 'top/float' };
+    wm.dockDrag('start', 1996, 552);
+    wm.reportContentSize(dock.webContents as never, top);
+    wm.dockDrag('move', 1000, 255);
+    expectWindowBoundsOn(dock, { x: 956, y: 5, width: 88, height: 500 }, primary);
+    const shown = { x: 609, y: 8, width: 783, height: 56 };
+    expectWindowBoundsOn(views.get('edge')!, shown, primary);
+    wm.dockDrag('end', 1000, 255);
+    wm.reportContentSize(dock.webContents as never, top);
+    expectWindowBoundsOn(dock, shown, primary);
     wm.dispose();
   });
 

@@ -66,6 +66,16 @@ function ProviderButton({ card, active, now, interval }: { card: ProviderCard; a
   );
 }
 
+/** 量小条换成另一种朝向后的尺寸。类名在同一段同步代码里换过去又换回来，屏幕上不会画出中间状态。 */
+function measureTurned(el: HTMLElement, orientation: Settings['orientation']): { width: number; height: number; key: string } {
+  const other = orientation === 'right' ? 'top' : 'right';
+  const { classList } = document.body;
+  classList.replace(`orient-${orientation}`, `orient-${other}`);
+  const { width, height } = el.getBoundingClientRect();
+  classList.replace(`orient-${other}`, `orient-${orientation}`);
+  return { width, height, key: `${other}/float` };
+}
+
 type RefreshState = 'idle' | 'busy' | 'done';
 
 /** 新版本出现时悬浮栏读屏念的话（decisions-1.md 第 6.2 条） */
@@ -254,6 +264,8 @@ export function Dock({ snapshot, settings, hoverId, updateAvailable }: {
         try { dock.setPointerCapture(pointerId); } catch { /* ignore */ }
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         api.dockDrag('start', startX, startY);
+        // 拖到另一方向的边时，预览框要用换向后的真实尺寸
+        if (innerRef.current) api.reportContentSize(measureTurned(innerRef.current, settings.orientation));
         api.dockDrag('move', x, y);
         return;
       }

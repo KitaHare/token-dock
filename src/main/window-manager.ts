@@ -165,6 +165,7 @@ export class WindowManager {
   // ---------- 创建 ----------
 
   create(): void {
+    this.fillDisplayId();
     this.dock = this.makeGlassWindow('dock', true);
 
     this.dock.once('ready-to-show', () => {
@@ -500,7 +501,7 @@ export class WindowManager {
     }
     // 点「居中对齐 / 切边」会清空 dockPosition：记下小条此刻实际所在的屏，旧配置没有 ID 或 ID 已失效时也留在原屏。
     if ('dockPosition' in patch && patch.dockPosition === null && !('dockDisplayId' in patch)) {
-      patch = { ...patch, dockDisplayId: this.savedDisplayId(this.display()) };
+      patch = { ...patch, dockDisplayId: this.centeredDisplayId(this.display()) };
     }
     const next = this.deps.store.update(patch);
     if (dockLayoutKey(prev.orientation, prev.layer) !== dockLayoutKey(next.orientation, next.layer)) this.resetGearForLayout();
@@ -566,8 +567,16 @@ export class WindowManager {
     return screen.getAllDisplays().find((d) => d.id === id) ?? null;
   }
 
-  /** 写进 dockDisplayId 的值：主屏记 null，换了主屏时跟着走。 */
-  private savedDisplayId(d: Electron.Display): number | null {
+  /** 旧配置只记了坐标：启动时按坐标补上显示器 ID，以后改分辨率就不会跳屏。坐标不在任何屏上（副屏没接）时先不补。 */
+  private fillDisplayId(): void {
+    const { dockPosition, dockDisplayId } = this.deps.store.get();
+    if (dockPosition === null || dockDisplayId !== null) return;
+    const d = this.displayForDockPosition(dockPosition);
+    if (typeof d?.id === 'number') this.deps.store.update({ dockDisplayId: d.id });
+  }
+
+  /** 居中时写进 dockDisplayId 的值：主屏记 null，换了主屏时跟着走。 */
+  private centeredDisplayId(d: Electron.Display): number | null {
     return typeof d.id === 'number' && d.id !== screen.getPrimaryDisplay().id ? d.id : null;
   }
 
@@ -865,7 +874,8 @@ export class WindowManager {
     this.dockDragging = null;
     this.clearSnapPreview(true);
     this.cachedDisplay = targetDisplay;
-    const dockDisplayId = this.savedDisplayId(targetDisplay);
+    // 拖到哪块屏就记哪块，主屏也记：只靠坐标的话，主屏变窄后坐标可能落到副屏上
+    const dockDisplayId = typeof targetDisplay.id === 'number' ? targetDisplay.id : null;
     const currentOrient = this.deps.store.get().orientation;
     const snap = snapDockToEdge(next, workArea, undefined, currentOrient);
     if (snap.edge === null) {
@@ -946,9 +956,12 @@ export class WindowManager {
 
   reportContentSize(wc: WebContents, size: Size): void {
     if (this.dock && wc === this.dock.webContents) {
-      this.dockReport = size;
       if (size.key === 'right/float' && size.height > size.width) this.dockSizes.right = { width: size.width, height: size.height };
       else if (size.key === 'top/float' && size.width > size.height) this.dockSizes.top = { width: size.width, height: size.height };
+      // 起拖时会报来另一种朝向的尺寸，只给吸附预览用，不当成小条现在的尺寸
+      const { orientation, layer } = this.effectiveSettings();
+      if (this.dockDragging && size.key !== dockLayoutKey(orientation, layer)) return;
+      this.dockReport = size;
       this.layout();
     } else if (this.card && !this.card.isDestroyed() && wc === this.card.webContents) {
       this.cardReport = size;
@@ -1677,6 +1690,8 @@ export class WindowManager {
       title: 'TokenDock 仪表盘',
       webPreferences: this.webPreferences(),
     });
+    // 混合缩放时在副屏上新建的窗口会大几个像素，再设一次就准了
+    w.setBounds(bounds);
     this.dashWin = w;
     this.dashReady = false;
     this.guard(w.webContents);
