@@ -78,6 +78,14 @@ describe('窗口几何', () => {
     expect(inHotZone('top', { x: 780, y: 0 }, bounds, wa)).toBe(true);
     expect(inHotZone('top', { x: 5, y: 0 }, bounds, wa)).toBe(false);
   });
+  it('相邻两块屏共用的边只算右（下）边那块屏：鼠标刚进主屏不唤醒左侧、上方副屏的细线', () => {
+    const left = { x: -1920, y: 0, width: 1920, height: 1080 };
+    expect(inHotZone('right', { x: -1, y: 540 }, left, left, 'right')).toBe(true);
+    expect(inHotZone('right', { x: 0, y: 540 }, left, left, 'right')).toBe(false);
+    const above = { x: 0, y: -1080, width: 1920, height: 1080 };
+    expect(inHotZone('top', { x: 960, y: -1 }, above, above, 'bottom')).toBe(true);
+    expect(inHotZone('top', { x: 960, y: 0 }, above, above, 'bottom')).toBe(false);
+  });
   it('安全区：小条到屏幕边的空隙、悬停卡、卡和小条之间的空隙', () => {
     const dock = { x: 1464, y: 246, width: 88, height: 500 };
     const card = { x: 1168, y: 281, width: 288, height: 200 };

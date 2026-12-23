@@ -102,8 +102,9 @@ describe('设置校验', () => {
     ]) {
       expect(sanitizeSettings({ dockPosition: value }).dockPosition).toBeNull();
     }
-    expect(sanitizeSettings({ dockDisplayId: 3964666242 }).dockDisplayId).toBe(3964666242);
-    for (const value of [undefined, null, '102', 1.5, Number.NaN, Infinity]) {
+    // -1 是 Electron 的无效显示器；其他负数、0 可能是虚拟显示器，照认
+    for (const id of [3964666242, 0, -2]) expect(sanitizeSettings({ dockDisplayId: id }).dockDisplayId).toBe(id);
+    for (const value of [undefined, null, '102', 1.5, Number.NaN, Infinity, -1]) {
       expect(sanitizeSettings({ dockDisplayId: value }).dockDisplayId).toBeNull();
     }
   });
