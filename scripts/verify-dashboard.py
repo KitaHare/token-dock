@@ -400,11 +400,37 @@ class Prices:
         self._key = {}
 
     @staticmethod
+    def _resolve_raw_entry(raw, key):
+        seen, chain, cur = set(), [], key
+        while len(chain) < 8:
+            if cur == 'sample_spec' or cur in seen:
+                return None
+            e = raw.get(cur)
+            if not isinstance(e, dict):
+                return None
+            seen.add(cur)
+            chain.append(e)
+            target = e.get('alias_of')
+            if not isinstance(target, str) or not target:
+                break
+            cur = target
+        last = chain[-1] if chain else None
+        if last is None or (isinstance(last.get('alias_of'), str) and last.get('alias_of')):
+            return None
+        if len(chain) == 1:
+            return last
+        merged = {}
+        for item in reversed(chain):
+            merged.update(item)
+        return merged
+
+    @staticmethod
     def from_raw(raw):
-        """LiteLLM 原始价格表：按字段名自己归一（阶梯取最小的 input_cost_per_token_above_<N>k_tokens，同档要有输出价）。"""
+        """LiteLLM 原始价格表：按字段名自己归一（支持 alias_of 别名链；阶梯取最小的 input_cost_per_token_above_<N>k_tokens，同档要有输出价）。"""
         out = {}
-        for k, e in raw.items():
-            if k == 'sample_spec' or not isinstance(e, dict) or not isnum(e.get('input_cost_per_token')) or not isnum(e.get('output_cost_per_token')):
+        for k in raw:
+            e = Prices._resolve_raw_entry(raw, k)
+            if e is None or not isnum(e.get('input_cost_per_token')) or not isnum(e.get('output_cost_per_token')):
                 continue
             g = lambda f: e[f] if isnum(e.get(f)) else None
             tiers = sorted(int(m.group(1)) for f, v in e.items() if isnum(v) for m in [re.fullmatch(r'input_cost_per_token_above_(\d+)k_tokens', f)] if m)
@@ -1085,9 +1111,19 @@ def self_test():
         'deepseek/deepseek-r1': {'input_cost_per_token': 2e-6, 'output_cost_per_token': 4e-6,
                                  'input_cost_per_token_above_1k_tokens': 3e-6, 'output_cost_per_token_above_1k_tokens': 6e-6},
         'anthropic/glm-5': {'input_cost_per_token': 1e-6, 'output_cost_per_token': 2e-6},
+        'gemini/gemini-helium': {'input_cost_per_token': 1.5e-6, 'output_cost_per_token': 7.5e-6, 'cache_read_input_token_cost': 7.5e-8},
+        'gemini/gemini-4-helium': {'alias_of': 'gemini/gemini-helium'},
+        'alias-cycle-a': {'alias_of': 'alias-cycle-b'},
+        'alias-cycle-b': {'alias_of': 'alias-cycle-a'},
+        'alias-missing': {'alias_of': 'no-such-model'},
+        'alias-sample': {'alias_of': 'sample_spec'},
         'sample_spec': {'input_cost_per_token': 1, 'output_cost_per_token': 1},
     }
     p = Prices(Prices.from_raw(raw))
+    expect('LiteLLM alias_of 继承目标单价，循环/悬空/sample_spec 别名被跳过',
+           (p.key('gemini', 'gemini-4-helium'), round(p.cost(Ev('antigravity', 'gemini-4-helium', 0, 1000, 0, 0, 1000, 1000)), 12),
+            'alias-cycle-a' in p.cat, 'alias-missing' in p.cat, 'alias-sample' in p.cat),
+           ('gemini/gemini-4-helium', round(1000 * 1.5e-6 + 1000 * 7.5e-8 + 1000 * 7.5e-6, 12), False, False, False))
     expect('Claude Code 和 Zed 的 DeepSeek 都按厂商查阶梯价',
            [p.cost(Ev(tool, 'deepseek-r1', 0, 2000, 0, 0, 0, 0)) for tool in ('claude', 'zed')], [2000 * 3e-6] * 2)
     mixed = [Ev(tool, 'gemini-y', 0, tokens, 0, 0, 0, 0) for tool, tokens in (('claude', 10), ('antigravity', 20), ('codex', 40))]

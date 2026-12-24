@@ -231,6 +231,60 @@ describe('价格表更新', () => {
     });
   });
 
+  it('支持解析 LiteLLM 的 alias_of 别名，并安全跳过循环、悬空和超深引用', async () => {
+    const raw = fullTable();
+    Object.assign(raw, {
+      'gemini/gemini-helium': {
+        input_cost_per_token: 1.5e-6,
+        output_cost_per_token: 7.5e-6,
+        cache_read_input_token_cost: 7.5e-8,
+        max_input_tokens: 1_048_576,
+      },
+      'gemini/gemini-4-helium': { alias_of: 'gemini/gemini-helium' },
+      'gemini/gemini-4-helium-v2': { alias_of: 'gemini/gemini-4-helium', max_input_tokens: 524_288 },
+      'gpt-sol-latest': { alias_of: 'gpt-6.2-sol' },
+      'alias-self': { alias_of: 'alias-self' },
+      'alias-cycle-a': { alias_of: 'alias-cycle-b' },
+      'alias-cycle-b': { alias_of: 'alias-cycle-a' },
+      'alias-missing': { alias_of: 'does-not-exist' },
+      'alias-proto': { alias_of: 'toString' },
+      'alias-sample': { alias_of: 'sample_spec' },
+      'alias-invalid-target': { alias_of: 'invalid-rate-target' },
+      'invalid-rate-target': { ...bareRates, input_cost_per_token: -1 },
+      'deep-0': { alias_of: 'deep-1' },
+      'deep-1': { alias_of: 'deep-2' },
+      'deep-2': { alias_of: 'deep-3' },
+      'deep-3': { alias_of: 'deep-4' },
+      'deep-4': { alias_of: 'deep-5' },
+      'deep-5': { alias_of: 'deep-6' },
+      'deep-6': { alias_of: 'deep-7' },
+      'deep-7': { alias_of: 'deep-8' },
+      'deep-8': bareRates,
+    });
+    harness.request.mockResolvedValue(ok(raw));
+    await expect(service.syncIfDue()).resolves.toEqual({ changed: true });
+
+    const { models } = JSON.parse(await readFile(cacheFile, 'utf8'));
+    expect(models['gemini/gemini-4-helium']).toEqual({
+      input: 1.5e-6, output: 7.5e-6, cacheRead: 7.5e-8, cacheWrite: null, cacheWrite1h: null,
+      maxInputTokens: 1_048_576, longContext: null,
+    });
+    expect(models['gemini/gemini-4-helium-v2']).toEqual({
+      input: 1.5e-6, output: 7.5e-6, cacheRead: 7.5e-8, cacheWrite: null, cacheWrite1h: null,
+      maxInputTokens: 524_288, longContext: null,
+    });
+    // 继承带长上下文阶梯的目标模型
+    expect(models['gpt-sol-latest']).toEqual(models['gpt-6.2-sol']);
+    for (const bad of ['alias-self', 'alias-cycle-a', 'alias-cycle-b', 'alias-missing', 'alias-proto', 'alias-sample', 'alias-invalid-target', 'deep-0']) {
+      expect(models).not.toHaveProperty(bad);
+    }
+    expect(service.state([{ tool: 'antigravity', model: 'gemini-4-helium', tokens: 100 }]).rows[0]).toMatchObject({
+      source: 'litellm',
+      matchedKey: 'gemini/gemini-4-helium',
+      per1M: { input: 1.5, output: 7.5, cacheRead: 0.075 },
+    });
+  });
+
   const failures: [string, () => ReturnType<typeof ok> | Error, string][] = [
     ['网络错误', () => new NetError('network', '不应记录的错误细节'), '网络不通'],
     ['传输层报告 HTTP 错误', () => new NetError('http-error', '不应记录的 HTTP 细节'), 'GitHub 返回了错误'],
