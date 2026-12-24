@@ -30,6 +30,11 @@ const SUFFIXES = [
   /-(?:n|low|medium|high|minimal|thinking|preview|latest)$/,
   /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/,
 ];
+// OpenAI Codex 的 Luna Reserve 兜底通道（GPT-5.6 Reserve）底层为 GPT-5.6 Luna；
+// 仅在价格表无直接条目时兜底查价，保留原模型名统计，若上游后续收录或用户手填覆盖仍优先。
+const PRICE_ALIASES: Readonly<Record<string, string>> = {
+  'gpt-reserve': 'gpt-5.6-luna',
+};
 
 async function replaceCache(cacheFile: string, contents: string): Promise<void> {
   const temporary = `${cacheFile}.${randomUUID()}.tmp`;
@@ -192,16 +197,23 @@ export class PricingService implements PricingLookup {
       return price ? { price, source: this.catalogSource, matchedKey } : null;
     };
 
-    let name = model;
-    let resolved = match(name);
-    for (const suffix of SUFFIXES) {
-      if (resolved) break;
-      const shortened = name.replace(suffix, '');
-      if (shortened === name) continue;
-      name = shortened;
-      resolved = match(name);
-    }
-    return resolved;
+    const lookup = (initial: string): ResolvedPrice | null => {
+      let name = initial;
+      let resolved = match(name);
+      for (const suffix of SUFFIXES) {
+        if (resolved) break;
+        const shortened = name.replace(suffix, '');
+        if (shortened === name) continue;
+        name = shortened;
+        resolved = match(name);
+      }
+      return resolved;
+    };
+
+    const resolved = lookup(model);
+    if (resolved) return resolved;
+    const fallback = Object.hasOwn(PRICE_ALIASES, model) ? PRICE_ALIASES[model] : undefined;
+    return fallback ? lookup(fallback) : null;
   }
 
   private applyOverride(model: string, catalogPrice: ResolvedPrice | null): ResolvedPrice | null {

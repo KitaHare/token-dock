@@ -75,6 +75,7 @@ def model_id(e):
 
 
 SUFFIXES = [r'-tiered-(?:low|medium|high)$', r'-(?:n|low|medium|high|minimal|thinking|preview|latest)$', r'-(?:\d{8}|\d{4}-\d{2}-\d{2})$']
+PRICE_ALIASES = {'gpt-reserve': 'gpt-5.6-luna'}
 MODEL_NAME = re.compile(r'[A-Za-z0-9._:/-]{1,80}')
 LAG_MS = 180_000
 DAYS = {'1d': 1, '7d': 7, '30d': 30, '90d': 90, '1y': 365}
@@ -455,7 +456,7 @@ class Prices:
         return out
 
     def key(self, vendor, model):
-        """价格表里配到的条目名（不看手填）：原名 → 加厂商前缀 → 依次去掉列出的后缀再试。"""
+        """价格表里配到的条目名（不看手填）：原名 → 加厂商前缀 → 依次去掉列出的后缀再试；仍无则查兜底价格别名。"""
         if (vendor, model) not in self._key:
             prefix = PREFIX[vendor]
 
@@ -464,13 +465,19 @@ class Prices:
                     return n
                 return prefix + n if prefix and prefix + n in self.cat else None
 
-            name, found = model, match(model)
-            for suffix in SUFFIXES:
-                if found:
-                    break
-                short = re.sub(suffix, '', name)
-                if short != name:
-                    name, found = short, match(short)
+            def lookup(initial):
+                name, found = initial, match(initial)
+                for suffix in SUFFIXES:
+                    if found:
+                        break
+                    short = re.sub(suffix, '', name)
+                    if short != name:
+                        name, found = short, match(short)
+                return found
+
+            found = lookup(model)
+            if not found and model in PRICE_ALIASES:
+                found = lookup(PRICE_ALIASES[model])
             self._key[(vendor, model)] = found
         return self._key[(vendor, model)]
 
@@ -1113,6 +1120,7 @@ def self_test():
         'anthropic/glm-5': {'input_cost_per_token': 1e-6, 'output_cost_per_token': 2e-6},
         'gemini/gemini-helium': {'input_cost_per_token': 1.5e-6, 'output_cost_per_token': 7.5e-6, 'cache_read_input_token_cost': 7.5e-8},
         'gemini/gemini-4-helium': {'alias_of': 'gemini/gemini-helium'},
+        'gpt-5.6-luna': {'input_cost_per_token': 2e-7, 'output_cost_per_token': 1.2e-6, 'cache_read_input_token_cost': 2e-8},
         'alias-cycle-a': {'alias_of': 'alias-cycle-b'},
         'alias-cycle-b': {'alias_of': 'alias-cycle-a'},
         'alias-missing': {'alias_of': 'no-such-model'},
@@ -1124,6 +1132,9 @@ def self_test():
            (p.key('gemini', 'gemini-4-helium'), round(p.cost(Ev('antigravity', 'gemini-4-helium', 0, 1000, 0, 0, 1000, 1000)), 12),
             'alias-cycle-a' in p.cat, 'alias-missing' in p.cat, 'alias-sample' in p.cat),
            ('gemini/gemini-4-helium', round(1000 * 1.5e-6 + 1000 * 7.5e-8 + 1000 * 7.5e-6, 12), False, False, False))
+    expect('gpt-reserve 兜底匹配到 gpt-5.6-luna 单价',
+           (p.key('codex', 'gpt-reserve'), round(p.cost(Ev('codex', 'gpt-reserve', 0, 1000, 0, 0, 1000, 1000)), 12)),
+           ('gpt-5.6-luna', round(1000 * 2e-7 + 1000 * 2e-8 + 1000 * 1.2e-6, 12)))
     expect('Claude Code 和 Zed 的 DeepSeek 都按厂商查阶梯价',
            [p.cost(Ev(tool, 'deepseek-r1', 0, 2000, 0, 0, 0, 0)) for tool in ('claude', 'zed')], [2000 * 3e-6] * 2)
     mixed = [Ev(tool, 'gemini-y', 0, tokens, 0, 0, 0, 0) for tool, tokens in (('claude', 10), ('antigravity', 20), ('codex', 40))]

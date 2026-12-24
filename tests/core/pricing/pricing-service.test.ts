@@ -352,6 +352,7 @@ describe('模型匹配、费用和设置行', () => {
       'anthropic/lookup-model-2026-11-25': bareRates,
       'anthropic/claude-test-2026-11-25': bareRates,
       'openai/gpt-5.5': bareRates,
+      'gpt-5.6-luna': { input_cost_per_token: 2e-7, output_cost_per_token: 1.2e-6, cache_read_input_token_cost: 2e-8 },
       'deepseek/deepseek-r1': bareRates,
       'deepseek/deepseek-chat': bareRates,
       'codex-read-only': { ...bareRates, cache_read_input_token_cost: 1e-7 },
@@ -369,6 +370,7 @@ describe('模型匹配、费用和设置行', () => {
     ['antigravity', 'gemini-4-neon', 'gemini/gemini-4-neon'],
     ['antigravity', 'gemini-4-hydrogen-tiered-high', null],
     ['codex', 'codex-auto-review', null],
+    ['codex', 'gpt-reserve', 'gpt-5.6-luna'],
     ['codex', 'lookup-model', 'lookup-model'],
     ['codex', 'lookup-model-20261125-low-tiered-high', 'openai/lookup-model-20261125-low'],
     ['claude', 'lookup-model-2026-11-25-preview', 'lookup-model'],
@@ -387,6 +389,33 @@ describe('模型匹配、费用和设置行', () => {
     const price = service.resolve(tool, model);
     if (matchedKey === null) expect(price).toBeNull();
     else expect(price).toMatchObject({ matchedKey, source: 'litellm' });
+  });
+
+  it('gpt-reserve 在价格表直接收录后优先使用自身条目，手填覆盖也优先于兜底别名', async () => {
+    const initial = service.state([{ tool: 'codex', model: 'gpt-reserve', tokens: 100 }]).rows[0]!;
+    expect(initial).toMatchObject({ source: 'litellm', matchedKey: 'gpt-5.6-luna' });
+    expect(initial.per1M?.input).toBeCloseTo(0.2);
+    expect(initial.per1M?.output).toBeCloseTo(1.2);
+    expect(initial.per1M?.cacheRead).toBeCloseTo(0.02);
+
+    service.setOverride('gpt-reserve', { input: 1e-7, output: 5e-7, cacheRead: 1e-8, cacheWrite: null, cacheWrite1h: null });
+    const overridden = service.state([{ tool: 'codex', model: 'gpt-reserve', tokens: 100 }]).rows[0]!;
+    expect(overridden).toMatchObject({ source: 'override', hasCatalogPrice: true });
+    expect(overridden.per1M?.input).toBeCloseTo(0.1);
+    expect(overridden.per1M?.output).toBeCloseTo(0.5);
+    expect(overridden.per1M?.cacheRead).toBeCloseTo(0.01);
+    service.setOverride('gpt-reserve', null);
+
+    harness.request.mockResolvedValue(ok({
+      ...fullTable(),
+      'gpt-5.6-luna': { input_cost_per_token: 2e-7, output_cost_per_token: 1.2e-6, cache_read_input_token_cost: 2e-8 },
+      'gpt-reserve': { input_cost_per_token: 1e-7, output_cost_per_token: 5e-7, cache_read_input_token_cost: 1e-8 },
+    }));
+    await expect(service.syncIfDue(true)).resolves.toEqual({ changed: true });
+    expect(service.resolve('codex', 'gpt-reserve')).toMatchObject({
+      matchedKey: 'gpt-reserve',
+      source: 'litellm',
+    });
   });
 
   it('计算 Claude 的两种缓存写入和 Codex 的缓存读取', () => {
