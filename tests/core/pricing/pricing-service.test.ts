@@ -231,6 +231,60 @@ describe('价格表更新', () => {
     });
   });
 
+  it('支持解析 LiteLLM 的 alias_of 别名，并安全跳过循环、悬空和超深引用', async () => {
+    const raw = fullTable();
+    Object.assign(raw, {
+      'gemini/gemini-helium': {
+        input_cost_per_token: 1.5e-6,
+        output_cost_per_token: 7.5e-6,
+        cache_read_input_token_cost: 7.5e-8,
+        max_input_tokens: 1_048_576,
+      },
+      'gemini/gemini-4-helium': { alias_of: 'gemini/gemini-helium' },
+      'gemini/gemini-4-helium-v2': { alias_of: 'gemini/gemini-4-helium', max_input_tokens: 524_288 },
+      'gpt-sol-latest': { alias_of: 'gpt-6.2-sol' },
+      'alias-self': { alias_of: 'alias-self' },
+      'alias-cycle-a': { alias_of: 'alias-cycle-b' },
+      'alias-cycle-b': { alias_of: 'alias-cycle-a' },
+      'alias-missing': { alias_of: 'does-not-exist' },
+      'alias-proto': { alias_of: 'toString' },
+      'alias-sample': { alias_of: 'sample_spec' },
+      'alias-invalid-target': { alias_of: 'invalid-rate-target' },
+      'invalid-rate-target': { ...bareRates, input_cost_per_token: -1 },
+      'deep-0': { alias_of: 'deep-1' },
+      'deep-1': { alias_of: 'deep-2' },
+      'deep-2': { alias_of: 'deep-3' },
+      'deep-3': { alias_of: 'deep-4' },
+      'deep-4': { alias_of: 'deep-5' },
+      'deep-5': { alias_of: 'deep-6' },
+      'deep-6': { alias_of: 'deep-7' },
+      'deep-7': { alias_of: 'deep-8' },
+      'deep-8': bareRates,
+    });
+    harness.request.mockResolvedValue(ok(raw));
+    await expect(service.syncIfDue()).resolves.toEqual({ changed: true });
+
+    const { models } = JSON.parse(await readFile(cacheFile, 'utf8'));
+    expect(models['gemini/gemini-4-helium']).toEqual({
+      input: 1.5e-6, output: 7.5e-6, cacheRead: 7.5e-8, cacheWrite: null, cacheWrite1h: null,
+      maxInputTokens: 1_048_576, longContext: null,
+    });
+    expect(models['gemini/gemini-4-helium-v2']).toEqual({
+      input: 1.5e-6, output: 7.5e-6, cacheRead: 7.5e-8, cacheWrite: null, cacheWrite1h: null,
+      maxInputTokens: 524_288, longContext: null,
+    });
+    // 继承带长上下文阶梯的目标模型
+    expect(models['gpt-sol-latest']).toEqual(models['gpt-6.2-sol']);
+    for (const bad of ['alias-self', 'alias-cycle-a', 'alias-cycle-b', 'alias-missing', 'alias-proto', 'alias-sample', 'alias-invalid-target', 'deep-0']) {
+      expect(models).not.toHaveProperty(bad);
+    }
+    expect(service.state([{ tool: 'antigravity', model: 'gemini-4-helium', tokens: 100 }]).rows[0]).toMatchObject({
+      source: 'litellm',
+      matchedKey: 'gemini/gemini-4-helium',
+      per1M: { input: 1.5, output: 7.5, cacheRead: 0.075 },
+    });
+  });
+
   const failures: [string, () => ReturnType<typeof ok> | Error, string][] = [
     ['网络错误', () => new NetError('network', '不应记录的错误细节'), '网络不通'],
     ['传输层报告 HTTP 错误', () => new NetError('http-error', '不应记录的 HTTP 细节'), 'GitHub 返回了错误'],
@@ -298,6 +352,7 @@ describe('模型匹配、费用和设置行', () => {
       'anthropic/lookup-model-2026-11-25': bareRates,
       'anthropic/claude-test-2026-11-25': bareRates,
       'openai/gpt-5.5': bareRates,
+      'gpt-5.6-luna': { input_cost_per_token: 2e-7, output_cost_per_token: 1.2e-6, cache_read_input_token_cost: 2e-8 },
       'deepseek/deepseek-r1': bareRates,
       'deepseek/deepseek-chat': bareRates,
       'codex-read-only': { ...bareRates, cache_read_input_token_cost: 1e-7 },
@@ -315,6 +370,7 @@ describe('模型匹配、费用和设置行', () => {
     ['antigravity', 'gemini-4-neon', 'gemini/gemini-4-neon'],
     ['antigravity', 'gemini-4-hydrogen-tiered-high', null],
     ['codex', 'codex-auto-review', null],
+    ['codex', 'gpt-reserve', 'gpt-5.6-luna'],
     ['codex', 'lookup-model', 'lookup-model'],
     ['codex', 'lookup-model-20261125-low-tiered-high', 'openai/lookup-model-20261125-low'],
     ['claude', 'lookup-model-2026-11-25-preview', 'lookup-model'],
@@ -333,6 +389,33 @@ describe('模型匹配、费用和设置行', () => {
     const price = service.resolve(tool, model);
     if (matchedKey === null) expect(price).toBeNull();
     else expect(price).toMatchObject({ matchedKey, source: 'litellm' });
+  });
+
+  it('gpt-reserve 在价格表直接收录后优先使用自身条目，手填覆盖也优先于兜底别名', async () => {
+    const initial = service.state([{ tool: 'codex', model: 'gpt-reserve', tokens: 100 }]).rows[0]!;
+    expect(initial).toMatchObject({ source: 'litellm', matchedKey: 'gpt-5.6-luna' });
+    expect(initial.per1M?.input).toBeCloseTo(0.2);
+    expect(initial.per1M?.output).toBeCloseTo(1.2);
+    expect(initial.per1M?.cacheRead).toBeCloseTo(0.02);
+
+    service.setOverride('gpt-reserve', { input: 1e-7, output: 5e-7, cacheRead: 1e-8, cacheWrite: null, cacheWrite1h: null });
+    const overridden = service.state([{ tool: 'codex', model: 'gpt-reserve', tokens: 100 }]).rows[0]!;
+    expect(overridden).toMatchObject({ source: 'override', hasCatalogPrice: true });
+    expect(overridden.per1M?.input).toBeCloseTo(0.1);
+    expect(overridden.per1M?.output).toBeCloseTo(0.5);
+    expect(overridden.per1M?.cacheRead).toBeCloseTo(0.01);
+    service.setOverride('gpt-reserve', null);
+
+    harness.request.mockResolvedValue(ok({
+      ...fullTable(),
+      'gpt-5.6-luna': { input_cost_per_token: 2e-7, output_cost_per_token: 1.2e-6, cache_read_input_token_cost: 2e-8 },
+      'gpt-reserve': { input_cost_per_token: 1e-7, output_cost_per_token: 5e-7, cache_read_input_token_cost: 1e-8 },
+    }));
+    await expect(service.syncIfDue(true)).resolves.toEqual({ changed: true });
+    expect(service.resolve('codex', 'gpt-reserve')).toMatchObject({
+      matchedKey: 'gpt-reserve',
+      source: 'litellm',
+    });
   });
 
   it('计算 Claude 的两种缓存写入和 Codex 的缓存读取', () => {

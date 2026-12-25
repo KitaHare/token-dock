@@ -52,11 +52,37 @@ function trimLongContext(price: Record<string, unknown>): StoredPrice['longConte
   };
 }
 
+const MAX_ALIAS_DEPTH = 8;
+
+/** 解析 LiteLLM 的 alias_of 别名链（如 gemini/gemini-4-helium -> gemini/gemini-helium），防止循环与超深引用。 */
+function resolveRawEntry(raw: Record<string, unknown>, model: string): Record<string, unknown> | null {
+  const seen = new Set<string>();
+  const chain: Record<string, unknown>[] = [];
+  let current = model;
+  while (chain.length < MAX_ALIAS_DEPTH) {
+    if (current === 'sample_spec' || seen.has(current) || !Object.hasOwn(raw, current)) return null;
+    const entry = raw[current];
+    if (!isRecord(entry)) return null;
+    seen.add(current);
+    chain.push(entry);
+    const target = entry.alias_of;
+    if (typeof target !== 'string' || target.length === 0) break;
+    current = target;
+  }
+  const last = chain[chain.length - 1];
+  if (!last || (typeof last.alias_of === 'string' && last.alias_of.length > 0)) return null;
+  if (chain.length === 1) return last;
+  const merged: Record<string, unknown> = {};
+  for (let i = chain.length - 1; i >= 0; i--) Object.assign(merged, chain[i]);
+  return merged;
+}
+
 function trimPrices(raw: unknown): PriceEntries {
   if (!isRecord(raw)) return [];
   const entries: PriceEntries = [];
-  for (const [model, price] of Object.entries(raw)) {
-    if (model === 'sample_spec' || !isRecord(price)) continue;
+  for (const model of Object.keys(raw)) {
+    const price = resolveRawEntry(raw, model);
+    if (price === null) continue;
     const input = numberOrNull(price.input_cost_per_token);
     const output = numberOrNull(price.output_cost_per_token);
     if (input === null || output === null) continue;
