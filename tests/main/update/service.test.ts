@@ -28,6 +28,9 @@ vi.mock('../../../src/main/update/raw-fs', async (importOriginal) => {
   return { rawFs: { ...rawFs, rm: vi.fn(rawFs.rm) }, rawRmSync: vi.fn(rawRmSync) };
 });
 
+// vi.waitFor 默认只等 1 秒；GitHub 的 Windows 机器建、删临时文件偶尔更慢（PR #62、#63 各失败过一次）。等到了就立刻返回，不会变慢。
+const waitFor = <T>(callback: () => T | Promise<T>) => vi.waitFor(callback, { timeout: 10_000 });
+
 const miB = 1024 * 1024;
 const now = Date.UTC(2026, 11, 6);
 const digest = 'a'.repeat(64);
@@ -97,7 +100,7 @@ async function setup(root: string, appVersion = currentVersion, supported = true
     now: () => clock,
   };
   const service = new UpdateService(deps);
-  const atPhase = (phase: UpdateState['phase']) => vi.waitFor(() => {
+  const atPhase = (phase: UpdateState['phase']) => waitFor(() => {
     const state = service.getState();
     expect(state.phase).toBe(phase);
     return state;
@@ -205,7 +208,7 @@ it.each([release.zip.size, miB])('验证、解压并交接替换脚本，zip %d 
   deps.quitForUpdate.mockImplementation(async () => { sequence.push('quit'); });
 
   service.start();
-  await vi.waitFor(() => expect(deps.quitForUpdate).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(deps.quitForUpdate).toHaveBeenCalledTimes(1));
   expect(sequence).toEqual(['preflight', release.sha256.name, WINDOWS_ASSET, 'hash', 'extract', 'preflight', 'launch', 'quit']);
   const states = deps.send.mock.calls.map(([state]) => state);
   expect([...new Set(states.map(({ phase }) => phase))]).toEqual(['checking', 'downloading', 'verifying', 'extracting', 'applying']);
@@ -478,7 +481,7 @@ it('普通退出中止下载并同步清理已有工作目录', async () => {
   service.start();
   await atPhase('downloading');
   const zip = deps.downloadFile.mock.calls[1]![0];
-  await vi.waitFor(async () => expect(await readFile(zip.dest + '.part', 'utf8')).toBe('partial'));
+  await waitFor(async () => expect(await readFile(zip.dest + '.part', 'utf8')).toBe('partial'));
   expect(dirname(zip.dest)).not.toBe(deps.appDir);
   service.dispose();
   expect(zip.signal?.aborted).toBe(true);
@@ -555,7 +558,7 @@ it('带令牌启动不清理备份，只在合法令牌下写一次就绪文件�
     expect(await readFile(marker, 'utf8')).toBe('synthetic consumed marker');
 
     await writeFile(resultFile, JSON.stringify(okResult), 'utf8');
-    await vi.waitFor(() => expect(service.getState()).toMatchObject({ phase: 'idle', lastResult: { ok: true, to: targetVersion } }));
+    await waitFor(() => expect(service.getState()).toMatchObject({ phase: 'idle', lastResult: { ok: true, to: targetVersion } }));
     await expect(readFile(resultFile)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(deps.fetchLatestRelease).not.toHaveBeenCalled();
     expect(deps.downloadFile).not.toHaveBeenCalled();
