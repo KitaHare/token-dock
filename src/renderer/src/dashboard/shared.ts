@@ -1,15 +1,17 @@
 // 仪表盘共用的小东西：颜色、日期、悬停气泡的数据结构（设计稿 design/draft-8/dashboard.js）。
-import type { BreakdownItem } from '@shared/contracts';
+import type { BreakdownItem, HarnessId, TrendGroupBy } from '@shared/contracts';
 import { countRangeDays, formatLocalDate, parseLocalDate } from '@shared/date-range';
 import { formatTokens } from '@shared/format';
 import { isUnknownModel } from '@shared/models';
 
 // 各家名字和品牌色放在 palette.ts（按模型的配色也在那里，R-042）
-export { TOOL_COLORS, TOOL_NAMES } from './palette';
-import { TOOL_NAMES } from './palette';
+export { HARNESS_COLORS, HARNESS_NAMES, TOOL_COLORS, TOOL_NAMES, channelColor, channelLabel } from './palette';
+import { HARNESS_NAMES, TOOL_NAMES } from './palette';
 
-export function seriesLabel(item: BreakdownItem, groupBy: 'tool' | 'model'): string {
-  return groupBy === 'tool' ? TOOL_NAMES[item.tool] : modelLabel(item.id);
+export function seriesLabel(item: BreakdownItem, groupBy: TrendGroupBy): string {
+  if (groupBy === 'tool') return TOOL_NAMES[item.tool];
+  if (groupBy === 'harness') return Object.hasOwn(HARNESS_NAMES, item.id) ? HARNESS_NAMES[item.id as HarnessId] : item.id;
+  return modelLabel(item.id);
 }
 
 /** 模型名；日志里没写模型名的占位名（unknown、gemini-model-0）合成一行，写「未知模型」。 */

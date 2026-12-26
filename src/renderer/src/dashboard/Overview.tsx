@@ -1,8 +1,9 @@
-// 仪表盘 · 概览（R-008）：8 项数字、最近 53 周的热力图（token / 费用）、按模型和按工具的占比。
-import type { BreakdownItem, OverviewData, OverviewHeatMetric } from '@shared/contracts';
+// 仪表盘 · 概览（R-008）：8 项数字、最近 53 周的热力图（token / 费用）、按模型与多维（厂商 / 客户端 / 通道）占比。
+import { useState } from 'react';
+import type { BreakdownItem, HarnessId, OverviewData, OverviewHeatMetric } from '@shared/contracts';
 import { formatTokens, formatUsd, formatUsdShort } from '@shared/format';
 import { Seg } from './Seg';
-import { TOOL_NAMES, costTitle, heatmapScale, localDay, md, modelLabel, weekday, type ShowTip } from './shared';
+import { HARNESS_NAMES, TOOL_NAMES, channelColor, channelLabel, costTitle, heatmapScale, localDay, md, modelLabel, weekday, type ShowTip } from './shared';
 import { itemColor } from './palette';
 
 function Stat({ value, label, note }: { value: React.ReactNode; label: string; note?: string }) {
@@ -27,14 +28,20 @@ function costOf(items: BreakdownItem[]): { usd: number | null; unpriced: string[
   return { usd: any ? usd : used ? null : 0, unpriced: [...new Set(unpriced)], unknownTokens };
 }
 
-function Share({ title, items, label, colors }: { title: string; items: BreakdownItem[]; label: (it: BreakdownItem) => string; colors: Record<string, string> }) {
+function Share({ title, right, items, label, colors }: {
+  title: string;
+  right?: React.ReactNode;
+  items: BreakdownItem[];
+  label: (it: BreakdownItem) => string;
+  colors: Record<string, string>;
+}) {
   const top = items.slice(0, 5);
   const rest = items.slice(5);
   const max = top[0]?.tokens || 1;
   const restCost = costOf(rest);
   return (
     <section className="dsec">
-      <div className="dsec-h"><h3>{title}</h3></div>
+      <div className="dsec-h"><h3>{title}</h3>{right && <><span className="grow" />{right}</>}</div>
       {top.map((it) => (
         <div className="srow" key={it.id}>
           <span className="sname" title={label(it)}>{label(it)}</span>
@@ -64,6 +71,7 @@ export function Overview({ data, heat, onHeat, onTip, feeNote }: {
   onTip: ShowTip;
   feeNote: (unpriced: string[], unknownTokens: number) => React.ReactNode;
 }) {
+  const [rightDim, setRightDim] = useState<'tool' | 'harness' | 'channel'>('tool');
   const mins = data.activeMinutes;
   // 热力图：GitHub 风格（Tukey 去极值后按数值等分 4 档），0 是最暗的底
   const level = heatmapScale(data.heatmap.map((c) => (heat === 'tokens' ? c.tokens : c.costUsd ?? 0)));
@@ -79,9 +87,21 @@ export function Overview({ data, heat, onHeat, onTip, feeNote }: {
   }
   const labels = starts.filter((s, i) => !(i === 0 && starts[1] && starts[1].c - s.c < 3));
   const today = data.heatmap[data.heatmap.length - 1]?.date;
-  // 按模型用级别表的固定颜色（R-042，三个页签一致）；按工具用各家品牌色
+  // 按模型用级别表的固定颜色（R-042，三个页签一致）；右侧可切换按厂商 / 按客户端 / 按通道
   const modelColorMap = Object.fromEntries(data.byModel.map((m) => [m.id, itemColor(m, 'model', data.modelTiers)]));
   const toolColorMap = Object.fromEntries(data.byTool.map((t) => [t.id, itemColor(t, 'tool', data.modelTiers)]));
+  const harnessColorMap = Object.fromEntries((data.byHarness ?? []).map((h) => [h.id, itemColor(h, 'harness', data.modelTiers)]));
+  const channelColorMap = Object.fromEntries((data.byChannel ?? []).map((c) => [c.id, channelColor(c.id)]));
+  const rightItems = rightDim === 'tool' ? data.byTool : rightDim === 'harness' ? (data.byHarness ?? []) : (data.byChannel ?? []);
+  const rightColors = rightDim === 'tool' ? toolColorMap : rightDim === 'harness' ? harnessColorMap : channelColorMap;
+  const rightTitle = rightDim === 'tool' ? '按厂商' : rightDim === 'harness' ? '按客户端' : '按通道';
+  const rightLabel = (it: BreakdownItem) => (
+    rightDim === 'tool'
+      ? TOOL_NAMES[it.tool]
+      : rightDim === 'harness'
+        ? (Object.hasOwn(HARNESS_NAMES, it.id) ? HARNESS_NAMES[it.id as HarnessId] : it.id)
+        : channelLabel(it.id)
+  );
   const summary = `最近 53 周里有 ${data.activeDays} 天有用量${data.peakDay ? `，最多的一天是 ${md(data.peakDay.date)}，${formatTokens(data.peakDay.tokens)} token` : ''}`;
 
   return (
@@ -124,7 +144,13 @@ export function Overview({ data, heat, onHeat, onTip, feeNote }: {
       </section>
       <div className="dshare">
         <Share title="按模型" items={data.byModel} label={(it) => modelLabel(it.id)} colors={modelColorMap} />
-        <Share title="按工具" items={data.byTool} label={(it) => TOOL_NAMES[it.tool]} colors={toolColorMap} />
+        <Share
+          title={rightTitle}
+          right={<Seg label="分布维度" value={rightDim} options={[['tool', '按厂商'], ['harness', '按客户端'], ['channel', '按通道']]} onChange={setRightDim} />}
+          items={rightItems}
+          label={rightLabel}
+          colors={rightColors}
+        />
       </div>
       {feeNote(data.totalCost.unpricedModels, data.totalCost.unknownTokens)}
     </>

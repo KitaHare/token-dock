@@ -20,15 +20,16 @@ const CARD_SESSIONS = 5;
 /** 小条「会话」悬停卡的合并列表上限。 */
 export const RUNNING_LIST_LIMIT = 8;
 /** 会话来自哪个工具，就算在哪一家的头上。 */
-const SESSION_PROVIDER: Record<Tool, ProviderId | null> = { claude: 'claude', codex: 'codex', antigravity: 'gemini', zed: null };
+const SESSION_PROVIDER: Record<Tool, ProviderId | null> = { claude: 'claude', codex: 'codex', antigravity: 'gemini', zed: null, dsh: null };
 
-/** 小条「会话」悬停卡：各家运行中的会话合起来，输出快的在前，一样快的最近活动的在前。 */
+/** 小条「会话」悬停卡：各客户端运行中的会话合起来，输出快的在前，一样快的最近活动的在前。 */
 function runningSessions(input: SnapshotInput): DockSnapshot['running'] {
   if (!input.metrics) return null;
   const list: RunningSession[] = [];
   for (const [tool, sess] of Object.entries(input.sessions ?? {}) as [Tool, { list: ActiveSession[] } | undefined][]) {
+    if (!sess) continue;
     const provider = SESSION_PROVIDER[tool];
-    if (provider && sess) for (const session of sess.list) list.push({ ...session, provider });
+    for (const session of sess.list) list.push({ ...session, harness: tool, provider });
   }
   list.sort((a, b) => b.tokensPerSecond - a.tokensPerSecond || b.lastActiveAt.localeCompare(a.lastActiveAt));
   return { total: input.metrics.activeSessions.total, list: list.slice(0, RUNNING_LIST_LIMIT) };

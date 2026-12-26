@@ -2,7 +2,7 @@
 // 第二期：今日 / 本月下面加费用（比 token 小、灰色，DESIGN.md 第 2 节）、reset（R-021）、运行中的会话（R-012）。
 import { useLayoutEffect } from 'react';
 import { CircleAlert, X } from 'lucide-react';
-import type { ActiveSession, DockSnapshot, HoverState, ProviderCard, ResetCredits, Settings } from '@shared/contracts';
+import type { ActiveSession, DockSnapshot, HarnessId, HoverState, ProviderCard, ResetCredits, Settings } from '@shared/contracts';
 import { formatMoney, formatPercent, formatRemaining, formatTokens, formatUsd } from '@shared/format';
 import { barColor, Logo } from './components';
 import { api, useNow, useReportSize } from './state';
@@ -122,7 +122,23 @@ function Body({ card, settings, now }: { card: ProviderCard; settings: Settings;
   );
 }
 
-/** 小条「会话」的悬停卡：各家运行中的会话合在一起，每个会话右边是最近 1 分钟的输出速率，头上是合计。 */
+const HARNESS_LABEL: Record<HarnessId, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+  dsh: 'DSH',
+  zed: 'Zed',
+};
+
+const HARNESS_BADGE: Record<HarnessId, string> = {
+  claude: 'CC',
+  codex: 'CX',
+  antigravity: 'AG',
+  dsh: 'DSH',
+  zed: 'ZED',
+};
+
+/** 小条「会话」的悬停卡：各客户端运行中的会话合在一起，每个会话右边是最近 1 分钟的输出速率，头上是合计。 */
 function RunningCard({ snapshot, pinned, now }: { snapshot: DockSnapshot | null; pinned: boolean; now: number }) {
   const running = snapshot?.running ?? null;
   const tps = snapshot?.tokensPerSecond ?? null;
@@ -146,10 +162,13 @@ function RunningCard({ snapshot, pinned, now }: { snapshot: DockSnapshot | null;
         <div className="sess running">
           {running.list.map((s) => {
             const meta = sessionMeta(s, now);
+            const clientName = HARNESS_LABEL[s.harness] ?? s.harness;
             return (
-              <div className="srow2" key={`${s.provider}:${s.sessionId}`}>
+              <div className="srow2" key={`${s.harness}:${s.sessionId}`}>
                 <div className="r1">
-                  <Logo id={s.provider} />
+                  {s.provider
+                    ? <span className="hmark" title={clientName}><Logo id={s.provider} /></span>
+                    : <span className={`hbadge h-${s.harness}`} title={clientName} aria-label={clientName}>{HARNESS_BADGE[s.harness] ?? s.harness.toUpperCase()}</span>}
                   <span className={`t${s.title ? '' : ' untitled'}`} title={s.title ?? undefined}>{sessionTitle(s)}</span>
                   <span className={`tok num${s.tokensPerSecond ? '' : ' idle'}`}>{s.tokensPerSecond} tok/s</span>
                 </div>

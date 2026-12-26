@@ -98,7 +98,8 @@ function Chart({ data, query, series, useFullTotals, colors, onTip }: {
   const cx = (i: number) => padL + slot * (i + 0.5);
   const bw = Math.max(2, Math.min(28, slot * 0.62));
   const labelEvery = Math.max(1, Math.ceil(items.length / (w < 820 ? 7 : 9)));
-  const aria = `${rangeTitle(query)}${query.groupBy === 'tool' ? '按工具' : '按模型'}${weekly ? '每周' : '每天'}用量的${isLine ? '折线图' : '堆叠柱状图'}`;
+  const groupName = query.groupBy === 'tool' ? '按厂商' : query.groupBy === 'harness' ? '按客户端' : '按模型';
+  const aria = `${rangeTitle(query)}${groupName}${weekly ? '每周' : '每天'}用量的${isLine ? '折线图' : '堆叠柱状图'}`;
   const hovered = isLine && hoverIdx !== null ? items[hoverIdx] : undefined;
 
   /** 鼠标停在哪一桶：数据刷新、重新定价后用新数字和新颜色重出提示条（审查第 2 轮第 3 条） */
@@ -323,7 +324,7 @@ export function Trends({ active, data, tiers, query, onQuery, onTip, feeNote, fa
   return (
     <>
       <div className="tbar">
-        <Seg label="分组" value={query.groupBy} options={[['tool', '按工具'], ['model', '按模型']]} onChange={(groupBy) => changeQuery({ ...query, groupBy })} />
+        <Seg label="分组" value={query.groupBy} options={[['tool', '按厂商'], ['harness', '按客户端'], ['model', '按模型']]} onChange={(groupBy) => changeQuery({ ...query, groupBy })} />
         <Seg label="图表类型" value={query.chart} options={[['bars', '柱状'], ['line', '折线']]} onChange={(chart) => changeQuery({ ...query, chart })} />
         <span className="grow" />
         <Seg label="时间范围" value={query.range} options={[['7d', '7 天'], ['30d', '30 天'], ['90d', '90 天'], ['1y', '1 年'], ['all', '全部'], ['custom', '自定义']]} onChange={selectRange} />

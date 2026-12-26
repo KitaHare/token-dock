@@ -371,7 +371,7 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
       </div>
     );
   } else if (empty) {
-    body = <div className="dempty"><b>暂无用量记录</b><span>使用 Claude Code、Codex 或 Antigravity 后将在此展示统计数据。</span></div>;
+    body = <div className="dempty"><b>暂无用量记录</b><span>使用 Claude Code、Codex、Antigravity 或 DSH 后将在此展示统计数据。</span></div>;
   } else {
     const banner = !gemini.included && (
       <div className="dnote"><CircleAlert className="icon" aria-hidden="true" /><span><b>暂未计入 Gemini 的 token</b>　{gemini.reason ?? 'Antigravity 记录格式尚未核实，暂不计入统计。'}Gemini 额度仍正常显示于悬浮栏。</span></div>
@@ -416,7 +416,7 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
             className="dreset-btn"
             data-act="reset-prefs"
             aria-label="还原默认视图"
-            title="还原默认视图（概览、30 天、按工具）"
+            title="还原默认视图（概览、30 天、按厂商）"
             disabled={atDefault}
             onClick={resetPrefs}
           >

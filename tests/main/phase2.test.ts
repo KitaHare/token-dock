@@ -24,15 +24,15 @@ const states: ProviderState[] = [
 ];
 const metrics: DockMetrics = {
   todayTokens: 189_800_000,
-  todayByTool: { claude: 41_200_000, codex: 144_500_000, antigravity: 4_100_000, zed: 0 },
-  monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 96_300_000, zed: 0 },
-  activeSessions: { total: 2, byTool: { claude: 1, codex: 1, antigravity: 0, zed: 0 } },
+  todayByTool: { claude: 41_200_000, codex: 144_500_000, antigravity: 4_100_000, zed: 0, dsh: 0 },
+  monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 96_300_000, zed: 0, dsh: 0 },
+  activeSessions: { total: 2, byTool: { claude: 1, codex: 1, antigravity: 0, zed: 0, dsh: 0 } },
   tokensPerSecond: 98,
   todayCost: { usd: 86.2, unpricedModels: ['codex-auto-review'], unknownTokens: 0 },
-  todayCostByTool: { claude: 18.4, codex: 67.38, antigravity: 0.42, zed: 0 },
-  monthCostByTool: { claude: 612.3, codex: 401.95, antigravity: 9.87, zed: 0 },
-  todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [] },
-  monthUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [] },
+  todayCostByTool: { claude: 18.4, codex: 67.38, antigravity: 0.42, zed: 0, dsh: 0 },
+  monthCostByTool: { claude: 612.3, codex: 401.95, antigravity: 9.87, zed: 0, dsh: 0 },
+  todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [] },
+  monthUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [] },
 };
 const session = (over: Partial<ActiveSession> = {}): ActiveSession => ({
   sessionId: 's1', title: 'TokenDock 第二期方案', startedAt: new Date(now - H).toISOString(), modelsCount: 2, primaryModel: 'claude-opus-5-5',
@@ -55,6 +55,8 @@ describe('快照（第二期）', () => {
     expect(card(snap, 'gemini')).toMatchObject({ today: { tokens: 4_100_000, costUsd: 0.42 }, month: { tokens: 96_300_000 }, sessions: [], resets: null });
     expect(card(snap, 'codex').resets).toEqual({ count: 2, expiresAt: [new Date(now + 5 * 24 * H).toISOString(), new Date(now + 16 * 24 * H).toISOString()], seenAt: new Date(now).toISOString() });
     expect(card(snap, 'deepseek').resets).toBeNull();
+    // DSH 为多模型工具，不绑到 DeepSeek 余额卡（用量与费用计入小条总计和仪表盘按模型厂商归类）
+    expect(card(snap, 'deepseek').today).toEqual({ tokens: null, costUsd: null, unpricedModels: [] });
     // 读屏说明带上费用、reset、会话
     const text = srText(card(snap, 'codex'), now, 60);
     expect(text).toContain('今日 144.5M token（约 $67.38）');
@@ -65,7 +67,7 @@ describe('快照（第二期）', () => {
     const at = (ms: number) => new Date(now - ms).toISOString();
     const claude = Array.from({ length: 7 }, (_, i) => session({ sessionId: `c${i}`, lastActiveAt: at(1_000 * (i + 1)), tokensPerSecond: i === 3 ? 40 : 0 }));
     const snap = buildSnapshot({
-      now, settings: DEFAULT_SETTINGS, states, metrics: { ...metrics, activeSessions: { total: 9, byTool: { claude: 7, codex: 1, antigravity: 1, zed: 0 } } },
+      now, settings: DEFAULT_SETTINGS, states, metrics: { ...metrics, activeSessions: { total: 9, byTool: { claude: 7, codex: 1, antigravity: 1, zed: 0, dsh: 0 } } },
       backfillPercent: null, geminiIncluded: true, geminiSessionsIncluded: true,
       sessions: {
         claude: { total: 7, list: claude },

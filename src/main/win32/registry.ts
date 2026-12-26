@@ -1,6 +1,6 @@
 // 读注册表（只读）：系统透明效果开关、环境变量里的 DEEPSEEK_API_KEY。
 // Key 只在内存里用一下，不缓存、不写日志、不落盘（C-002）。
-import { isEnvKeyInjected, pickDeepSeekKey, type RegistryRead } from '../deepseek-key';
+import { isEnvKeyInjected, pickDeepSeekKey, readDshDeepSeekKey, type RegistryRead } from '../deepseek-key';
 import { win32 } from './ffi';
 
 // HKEY 是句柄，(LONG)0x80000001 在 64 位上符号扩展成负数
@@ -47,11 +47,11 @@ export function isTransparencyEnabled(): boolean {
 }
 
 /**
- * 每次现读 DEEPSEEK_API_KEY：用户环境变量 → 系统环境变量 → 本进程环境变量。
- * 用户新建环境变量后不用重启 TokenDock，点刷新就能生效（设计稿 draft-5 的提示）。
+ * 每次现读 DEEPSEEK_API_KEY：用户环境变量 → 系统环境变量 → 本进程环境变量 → DSH 官配凭据（~/.dsh/.credentials.yaml）。
+ * 用户新建环境变量或在 DSH 配置官 Key 后不用重启 TokenDock，点刷新就能生效。
  */
 export function readDeepSeekKey(): string | null {
-  return pickDeepSeekKey(readRegistryKey, process.env['DEEPSEEK_API_KEY']);
+  return pickDeepSeekKey(readRegistryKey, process.env['DEEPSEEK_API_KEY']) ?? readDshDeepSeekKey();
 }
 
 /** 主进程启动时调一次：进程环境里的 Key 是不是另外注入的（只返回是 / 否，不保存 Key 本身）。 */

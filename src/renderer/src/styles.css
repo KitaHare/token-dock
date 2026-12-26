@@ -279,7 +279,17 @@ select option { background: var(--surface); }
 .card .srow2 .r2 .ctx { flex: none; }
 .card .sess.running { margin-top: 10px; }
 .card .sess.running .r1 { justify-content: flex-start; align-items: center; gap: 6px; }
+.card .sess.running .r1 .hmark { display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .card .sess.running .r1 .logo { width: 14px; height: 14px; }
+.card .sess.running .r1 .hbadge {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  height: 15px; padding: 0 4px; border-radius: 3px; font-size: 9px; font-weight: 700; letter-spacing: 0.02em;
+  background: rgba(77, 107, 254, 0.28); color: #dce4ff; box-shadow: inset 0 0 0 1px rgba(130, 155, 255, 0.45);
+  text-shadow: none;
+}
+.card .sess.running .r1 .hbadge.h-zed {
+  background: rgba(56, 189, 248, 0.24); color: #d6f2ff; box-shadow: inset 0 0 0 1px rgba(103, 210, 255, 0.45);
+}
 .card .sess.running .r1 .t { flex: 1; min-width: 0; }
 .card .sess.running .r2 { padding-left: 20px; }
 .card .srow2 .tok.idle { color: var(--text-3); }
@@ -311,8 +321,12 @@ select option { background: var(--surface); }
 .mlist li { padding: 8px 0; }
 .mlist li + li { border-top: 1px solid rgba(255, 255, 255, 0.06); }
 .mlist .mempty { color: var(--text-2); font-size: var(--fs-s); line-height: 1.6; padding: 12px 0; }
-.mlist .r1 { display: flex; align-items: center; gap: 8px; font-size: var(--fs-m); }
+.mlist .r1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--fs-m); }
 .mlist .r1 .tool, .mlist .r1 .src { font-size: var(--fs-s); color: var(--text-3); }
+.mlist .r1 .chtag {
+  font-size: 11px; line-height: 1.4; padding: 1px 6px; border-radius: 3px;
+  color: #fde68a; background: rgba(245, 158, 11, 0.16); box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.32);
+}
 .mlist .r1 .used { margin-left: auto; font-size: var(--fs-s); color: var(--text-2); }
 .mlist .r2 { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-size: var(--fs-s); color: var(--text-2); }
 .mlist .r2 .pl { flex: 1; min-width: 0; }

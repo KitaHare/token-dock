@@ -75,7 +75,11 @@ def model_id(e):
 
 
 SUFFIXES = [r'-tiered-(?:low|medium|high)$', r'-(?:n|low|medium|high|minimal|thinking|preview|latest)$', r'-(?:\d{8}|\d{4}-\d{2}-\d{2})$']
-PRICE_ALIASES = {'gpt-reserve': 'gpt-5.6-luna'}
+PRICE_ALIASES = {
+    'gpt-reserve': 'gpt-5.6-luna',
+    'deepseek/deepseek-v4.1-flash': 'deepseek/deepseek-v4-flash',
+    'deepseek-v4.1-flash': 'deepseek/deepseek-v4-flash',
+}
 MODEL_NAME = re.compile(r'[A-Za-z0-9._:/-]{1,80}')
 LAG_MS = 180_000
 DAYS = {'1d': 1, '7d': 7, '30d': 30, '90d': 90, '1y': 365}
@@ -382,6 +386,93 @@ def zed_events(path, cutoff):
             events.append(Ev('zed', model if MODEL_NAME.fullmatch(model) else 'zed-unknown', ts, unc, w5, 0, rd, out))
     finally:
         con.close()
+    return events
+
+
+def dsh_sessions_dir():
+    return os.path.join(os.environ.get('DSH_HOME') or os.path.join(HOME, '.dsh'), 'sessions')
+
+
+def dsh_events(root, cutoff):
+    """DeepSeek Harness（DSH）的会话日志（~/.dsh/sessions/**/session.v*.jsonl[.zstd]）：
+    assistant/message 里的 data.usage 记未缓存输入（inputTokens）、缓存读（cacheReadTokens）、缓存写（cacheWriteTokens）和输出（outputTokens）。
+    """
+    if not os.path.isdir(root):
+        return []
+    zstd = None
+    try:
+        from compression import zstd as _zstd
+        zstd = _zstd
+    except ImportError:
+        pass
+
+    file_re = re.compile(r'^session(?:\.v\d+)?\.jsonl(?:\.zstd?)?$')
+    events, seen = [], set()
+    for dirpath, _, filenames in os.walk(root):
+        for fname in sorted(filenames):
+            if not file_re.fullmatch(fname):
+                continue
+            path = os.path.join(dirpath, fname)
+            try:
+                raw = open(path, 'rb').read()
+                if fname.endswith(('.zstd', '.zst')):
+                    if zstd is None:
+                        continue
+                    text = zstd.decompress(raw).decode('utf-8', 'replace')
+                else:
+                    text = raw.decode('utf-8', 'replace')
+            except Exception:  # noqa: BLE001 解不开的文件跳过
+                continue
+            sid = os.path.basename(dirpath) or fname
+            last_model = None
+            for line in text.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                t = obj.get('type')
+                if t == 'session' and isinstance(obj.get('id'), str) and obj['id'].strip():
+                    sid = obj['id'].strip()
+                    continue
+                data = obj.get('data') if isinstance(obj.get('data'), dict) else None
+                if data is None:
+                    continue
+                if t == 'model/selection' and isinstance(data.get('model'), str) and MODEL_NAME.fullmatch(data['model'].strip()):
+                    last_model = data['model'].strip()
+                    continue
+                if t != 'assistant/message':
+                    continue
+                u = data.get('usage') if isinstance(data.get('usage'), dict) else None
+                ts = obj.get('time')
+                if u is None or not isinstance(ts, (int, float)) or isinstance(ts, bool) or ts >= cutoff:
+                    continue
+                pick = lambda k: u[k] if isinstance(u.get(k), int) and not isinstance(u.get(k), bool) and u[k] > 0 else 0
+                unc = pick('inputTokens') or pick('uncachedInputTokens')
+                rd = pick('cacheReadTokens')
+                w5 = pick('cacheWrite5mTokens') or pick('cacheWriteTokens')
+                w1 = pick('cacheWrite1hTokens')
+                out = pick('outputTokens')
+                if unc + rd + w5 + w1 + out <= 0:
+                    continue
+                msg = data.get('message') if isinstance(data.get('message'), dict) else {}
+                src = msg.get('source') if isinstance(msg.get('source'), dict) else {}
+                raw_model = src.get('model') or data.get('model') or last_model or ''
+                model = raw_model.strip() if isinstance(raw_model, str) and MODEL_NAME.fullmatch(raw_model.strip()) else 'dsh-unknown'
+                last_model = model
+                seq = obj.get('seq')
+                # 分叉的会话带着原会话历史的副本，消息 id 和时间不变：按消息去重
+                mid = msg.get('id')
+                key = f'dsh:{mid}:{int(ts)}' if isinstance(mid, str) and mid \
+                    else f'dsh:{sid}:{seq if isinstance(seq, int) and not isinstance(seq, bool) else int(ts)}'
+                if key in seen:
+                    continue
+                seen.add(key)
+                events.append(Ev('dsh', model, int(ts), unc, w5, w1, rd, out))
     return events
 
 
@@ -917,7 +1008,7 @@ def main():
     claude_root = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(HOME, '.claude')
     codex_root = os.environ.get('CODEX_HOME') or os.path.join(HOME, '.codex')
     events = claude_events(claude_root, hi_cut) + codex_events(codex_root, hi_cut) + antigravity_events([os.path.join(HOME, '.gemini', d, 'conversations') for d in ('antigravity', 'antigravity-acp')], hi_cut) \
-        + zed_events(zed_threads_file(), hi_cut)
+        + zed_events(zed_threads_file(), hi_cut) + dsh_events(dsh_sessions_dir(), hi_cut)
     costs = [prices.cost(e) for e in events]
     lo_sel = [(e, c) for e, c in zip(events, costs) if e.ts < lo_cut]
     lo_ev, lo_cs = [e for e, _ in lo_sel], [c for _, c in lo_sel]
@@ -1107,6 +1198,25 @@ def self_test():
     ])
     expect('Zed：没有对话库', zed_events(os.path.join(tempfile.gettempdir(), 'no-such-zed', 'threads.db'), 10 ** 15), [])
 
+    with tempfile.TemporaryDirectory() as d:
+        sdir = os.path.join(d, '--ws--', 'session-1')
+        os.makedirs(sdir)
+        with open(os.path.join(sdir, 'session.v4.jsonl'), 'w', encoding='utf-8') as f:
+            f.write(json.dumps({'type': 'session', 'id': 'session-1', 'createdAt': 1798283983000}) + '\n')
+            f.write(json.dumps({'type': 'assistant/message', 'seq': 10, 'time': 1798284373241, 'data': {
+                'message': {'id': 'm1', 'source': {'model': 'deepseek/deepseek-v4.1-flash'}},
+                'usage': {'inputTokens': 300, 'cacheReadTokens': 2000, 'outputTokens': 50},
+            }}) + '\n')
+        fork = os.path.join(d, '--ws--', 'session-2')
+        os.makedirs(fork)
+        with open(os.path.join(sdir, 'session.v4.jsonl'), encoding='utf-8') as f:
+            copied = f.read().splitlines()[1]
+        with open(os.path.join(fork, 'session.v4.jsonl'), 'w', encoding='utf-8') as f:
+            f.write(json.dumps({'type': 'session', 'id': 'session-2', 'isSeeded': True}) + '\n' + copied + '\n')
+        devs = dsh_events(d, 10 ** 15)
+    expect('DSH：读出模型和各项 token 并归 DeepSeek，分叉会话的历史副本不重复算', ([(e.ts, e.model, e.unc, e.rd, e.out) for e in devs], tool_id(devs[0])),
+           ([(1798284373241, 'deepseek/deepseek-v4.1-flash', 300, 2000, 50)], 'deepseek'))
+
     expect('Claude Code 里的 DeepSeek 用量归 DeepSeek', tool_id(Ev('claude', 'deepseek-v4-flash', 0, 10, 0, 0, 0, 0)), 'deepseek')
 
     raw = {
@@ -1121,6 +1231,7 @@ def self_test():
         'gemini/gemini-helium': {'input_cost_per_token': 1.5e-6, 'output_cost_per_token': 7.5e-6, 'cache_read_input_token_cost': 7.5e-8},
         'gemini/gemini-4-helium': {'alias_of': 'gemini/gemini-helium'},
         'gpt-5.6-luna': {'input_cost_per_token': 2e-7, 'output_cost_per_token': 1.2e-6, 'cache_read_input_token_cost': 2e-8},
+        'deepseek/deepseek-v4-flash': {'input_cost_per_token': 3e-7, 'output_cost_per_token': 1.2e-6, 'cache_read_input_token_cost': 6e-9},
         'alias-cycle-a': {'alias_of': 'alias-cycle-b'},
         'alias-cycle-b': {'alias_of': 'alias-cycle-a'},
         'alias-missing': {'alias_of': 'no-such-model'},
@@ -1135,13 +1246,16 @@ def self_test():
     expect('gpt-reserve 兜底匹配到 gpt-5.6-luna 单价',
            (p.key('codex', 'gpt-reserve'), round(p.cost(Ev('codex', 'gpt-reserve', 0, 1000, 0, 0, 1000, 1000)), 12)),
            ('gpt-5.6-luna', round(1000 * 2e-7 + 1000 * 2e-8 + 1000 * 1.2e-6, 12)))
+    expect('deepseek-v4.1-flash 兜底匹配到 deepseek/deepseek-v4-flash 单价',
+           (p.key('deepseek', 'deepseek/deepseek-v4.1-flash'), p.key('deepseek', 'deepseek-v4.1-flash')),
+           ('deepseek/deepseek-v4-flash', 'deepseek/deepseek-v4-flash'))
     expect('Claude Code 和 Zed 的 DeepSeek 都按厂商查阶梯价',
            [p.cost(Ev(tool, 'deepseek-r1', 0, 2000, 0, 0, 0, 0)) for tool in ('claude', 'zed')], [2000 * 3e-6] * 2)
     mixed = [Ev(tool, 'gemini-y', 0, tokens, 0, 0, 0, 0) for tool, tokens in (('claude', 10), ('antigravity', 20), ('codex', 40))]
     expect('手算同名模型按厂商分别计价再相加', hand_cost(p, mixed, 'gemini-y')[0], 30 * 1e-6 + 40 * 3e-6)
 
     # 和 main() 的价格页核对共用同一入口。两条 DeepSeek 用量只对应一行，其他厂商不补 anthropic/。
-    model = 'deepseek-v4.1-flash'
+    model = 'deepseek-v4.9-unpriced'
     used = [Ev('claude', model, 0, 20, 0, 0, 0, 0), Ev('zed', model, 0, 30, 0, 0, 0, 0),
             Ev('claude', 'glm-5', 0, 10, 0, 0, 0, 0), Ev('claude', 'gemini-y', 0, 100, 0, 0, 0, 0)]
     missing = {'source': 'missing', 'matchedKey': None, 'per1M': None, 'longContext': None}

@@ -161,6 +161,9 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
                 <div className="r1">
                   <span>{r.model}</span><span className="tool">{TOOL_LABEL[r.tool]}</span>
                   {r.per1M && <span className="src">· {sourceText(r)}</span>}
+                  {r.channels && r.channels.length > 0 && (
+                    <span className="chtag" title={`接入通道：${r.channels.join('、')}`}>通道 {r.channels.join(' / ')}</span>
+                  )}
                   <span className="used num">累计 {formatTokens(r.tokens)}</span>
                 </div>
                 <div className="r2">

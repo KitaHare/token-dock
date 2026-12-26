@@ -39,6 +39,7 @@ it('主进程同一拍先读摘要状态，IDLE 会话只有指纹变化时不�
     antigravityAcpConversations: join(dir, 'acp-conversations'),
     antigravitySummaries: join(dir, 'conversation_summaries.db'),
     zedThreads: join(dir, 'zed-threads.db'),
+    dshSessions: join(dir, 'dsh-sessions'),
     pricingCache: join(dir, 'pricing-cache.json'),
     codexSessionIndex: join(dir, 'session_index.jsonl'),
   };

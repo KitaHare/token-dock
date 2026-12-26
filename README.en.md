@@ -16,7 +16,7 @@ Click the 「打开仪表盘」(Open dashboard) chart button on the floating bar
     <td align="center" valign="top" width="70%"><img src="docs/images/dashboard-overview.png" alt="Dashboard: Overview" width="560"><br><b>Dashboard · Overview</b>: Total usage, estimated cost, daily heatmap, and breakdown by model and tool.</td>
   </tr>
   <tr>
-    <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-bars.png" alt="Dashboard: Trends (Bar)" width="720"><br><b>Dashboard · Trends (Bar)</b>: Daily token usage color-coded by model or tool; click a legend item to toggle visibility, or double-click to isolate it.</td>
+    <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-bars.png" alt="Dashboard: Trends (Bar)" width="720"><br><b>Dashboard · Trends (Bar)</b>: Daily token usage color-coded by vendor, client, or model; click a legend item to toggle visibility, or double-click to isolate it.</td>
   </tr>
   <tr>
     <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-trends.png" alt="Dashboard: Trends (Line)" width="720"><br><b>Dashboard · Trends (Line)</b>: One line per model or tool to compare usage trends; when viewing more than 6 models, only the top 6 by usage are shown by default.</td>
@@ -42,11 +42,11 @@ Click the 「打开仪表盘」(Open dashboard) chart button on the floating bar
   - Number of Codex reset cards;
   - Active sessions: title, model, subagent count, and context usage.
 - **Dashboard**:
-  - 「概览」(Overview): Total tokens, total cost, active days, daily usage heatmap, and breakdown by model and by tool (grouped into Claude, GPT, Gemini, DeepSeek, and Other; usage from Zed, and from Claude Code when it is routed to another provider's models, is grouped by model name, with unrecognized models under Other);
+  - 「概览」(Overview): Total tokens, total cost, active days, daily usage heatmap, breakdown by model, and a switchable breakdown by 「按厂商」(vendor), 「按客户端」(client), or 「按通道」(channel). Vendors are Claude, GPT, Gemini, DeepSeek, and Other; usage from Zed and DSH, and from Claude Code when it is routed to another provider's models, is grouped by model name, with unrecognized models under Other. Only Zed and DSH logs record a channel; everything else is listed as each client's default;
   - 「趋势」(Trends): Bar or line charts, with time ranges from 7 days to All time plus 「自定义」(Custom) date ranges (quick presets for Last 3 days, Yesterday, This week, and This month, or any start/end dates up to 3,660 days; aggregated weekly beyond 90 days), with a period summary line above the chart; in the 「按模型」(By model) bar chart, models from the same provider are stacked together and shaded from dark to light by unit-price tier, with the legend grouped by provider;
-  - 「百分比」(Share): Donut chart and list showing usage share by tool or by model, and by tokens or cost, with time ranges from 1 day (since 00:00 today) to All time plus 「自定义」(Custom) date ranges; per-model colors stay consistent across all three tabs;
+  - 「百分比」(Share): Donut chart and list showing usage share by vendor, client, or model, and by tokens or cost, with time ranges from 1 day (since 00:00 today) to All time plus 「自定义」(Custom) date ranges; per-model colors stay consistent across all three tabs;
   - Remembered view: Automatically remembers your last tab, per-tab grouping, metric, time range, and custom date ranges (except Trends legend filters) across reopening and restarts, with a 「还原默认」(Reset to default) button in the header;
-  - In addition to Claude Code, Codex, and Antigravity, it also tracks usage from the built-in Agent in the [Zed](https://zed.dev) editor.
+  - In addition to Claude Code, Codex, and Antigravity, it also tracks usage from the built-in Agent in the [Zed](https://zed.dev) editor and from DeepSeek Harness (DSH).
 - **Cost**:
   - Converted to USD using LiteLLM's public pricing table, updated once daily;
   - Calculated at API rates, not your actual subscription cost.
@@ -192,7 +192,7 @@ Best for building it yourself or modifying the code. Requires [Git](https://git-
 - **Move the floating bar**: Press and drag anywhere on the floating bar (including on buttons)—short clicks on buttons work normally and releasing a drag will not trigger a click. You can drag it across multiple displays; dragging near any display edge previews the snapped shape and snaps on release, while dropping in the middle of a screen leaves it floating there. If it is off-center along an edge, click 「居中对齐」(Center align) next to 「位置」(Position) in Settings, or from the floating bar right-click menu or tray / menu bar menu, to center it on that edge of its current display; when floating freely, click 「回边居中」(Snap to edge center) to snap back to the center of an edge on its current display, and 「屏幕右侧 / 屏幕顶部」(Right / Top edge) also act on the current display (falling back to the primary display if a secondary display is disconnected). When 「停靠屏幕边缘」(Dock to screen edge) is selected, dragging is disabled and the center button is not shown.
 - **Settings**: On Windows, single-click the tray icon; on macOS, choose 「设置…」(Settings…) from the menu bar icon menu; or right-click the floating bar → 「设置…」(Settings…). Here you can adjust position (including one-click 「居中对齐 / 回边居中」(Center align / Snap to edge center)), 「显示方式」(Display mode) and 「靠边时自动隐藏」(Auto-hide when docked), 「玻璃透明度」(Glass transparency), 「显示工具与排序」(Visible tools and order), model unit prices (on the 「模型价格」(Model prices) tab), and 「开机自动启动」(Launch at startup).
 - **Claude Quota Plugin** (needed if you use Claude Code): Click 「安装」(Install) on the 「Claude 额度插件」(Claude quota plugin) row in Settings, then receive one reply in a new Claude Code session to start seeing Claude's 5-hour and weekly quotas. See [Claude Quota Plugin](#claude-quota-plugin) below for what it does, other installation methods, version requirements, and uninstalling.
-- **DeepSeek balance** (optional): On Windows, search the Start Menu for "Edit environment variables for your account" and add a user variable `DEEPSEEK_API_KEY`; on macOS, save your key to `~/.token-dock/deepseek.key` and run `chmod 600 ~/.token-dock/deepseek.key` (or set the environment variable `DEEPSEEK_API_KEY`). After saving the Windows environment variable or the macOS key file, click the 「立即刷新」(Refresh now) button on the floating bar—no restart of TokenDock required. If you use the environment variable on macOS, restart TokenDock from a terminal where the variable is set for it to take effect. If you do not use DeepSeek, you can hide it in Settings.
+- **DeepSeek balance** (optional): On Windows, search the Start Menu for "Edit environment variables for your account" and add a user variable `DEEPSEEK_API_KEY`; on macOS, save your key to `~/.token-dock/deepseek.key` and run `chmod 600 ~/.token-dock/deepseek.key` (or set the environment variable `DEEPSEEK_API_KEY`). After saving the Windows environment variable or the macOS key file, click the 「立即刷新」(Refresh now) button on the floating bar—no restart of TokenDock required. If you use the environment variable on macOS, restart TokenDock from a terminal where the variable is set for it to take effect. If none of these is set but DSH is installed, the `DEEPSEEK_API_KEY` in DSH's credentials file is used. If you do not use DeepSeek, you can hide it in Settings.
 - **Quit**: Right-click the floating bar or the tray icon (it may be tucked under `^` at the bottom-right of the taskbar) → 「退出 TokenDock」(Quit TokenDock).
 
 ### Claude Quota Plugin
@@ -295,19 +295,21 @@ TokenDock only reads the files below and never modifies them. In the table, `~` 
 | Antigravity conversation DBs `~/.gemini/antigravity/conversations/*.db`, `~/.gemini/antigravity-acp/conversations/*.db` | Only token counts and model names; conversation content is not read |
 | Antigravity summaries DB `~/.gemini/antigravity/conversation_summaries.db` | Only conversation ID, title, status, and parent conversation columns; previews, summaries, and full-text search tables are not read |
 | Zed conversation DB `threads.db`: Windows `%LOCALAPPDATA%\Zed\threads\threads.db`, macOS `~/Library/Application Support/Zed/threads/threads.db`, Linux `$XDG_DATA_HOME/zed/threads/threads.db` (defaults to `~/.local/share/zed/threads/threads.db`) | Each thread's title, plus model name and token counts (extracted after decompressing thread data in memory); conversation content is not stored |
+| DSH (DeepSeek Harness) session logs `~/.dsh/sessions/**/session*.jsonl.zstd` | Model name, channel, time, and token counts for each reply, plus session title and context limit; conversation content is not stored |
+| DSH credentials file `~/.dsh/.credentials.yaml` (optional) | Read only when no DeepSeek key is set; only `DEEPSEEK_API_KEY` under `refs` is used, to check the balance, in memory only—never stored or logged |
 | `~/.claude.json` | Text match on the single plan field (`organizationType`) only |
 | `~/.token-dock/claude-quota/claude-*.json` | Claude's 5-hour and weekly quotas, written by the [Claude Quota Plugin](#claude-quota-plugin). Missing files only affect Claude's quota—not its token, cost, or session stats |
 | `~/.gemini/antigravity/daemon` | Local Antigravity service port and access token, used in memory only—never stored or logged |
 | `~/.token-dock/deepseek.key` (macOS only, optional) | DeepSeek API key (must be a regular file owned by the current user with `0600` permissions), used in memory only—never stored or logged |
 
-- The data directories for Claude Code and Codex can be overridden with the environment variables `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, respectively.
+- The data directories for Claude Code, Codex, and DSH can be overridden with the environment variables `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `DSH_HOME`, respectively.
 - Antigravity's conversation database format is not a public interface, and token field meanings are inferred. Future Antigravity updates may break reading.
 
 ## Network Connections
 
 | Destination | Purpose |
 |---|---|
-| `api.deepseek.com` | Checks DeepSeek balance. Reads the key from `DEEPSEEK_API_KEY` on Windows, or from `DEEPSEEK_API_KEY` / `~/.token-dock/deepseek.key` (with `0600` permissions) on macOS, in memory only; skipped if unset |
+| `api.deepseek.com` | Checks DeepSeek balance. Reads the key from `DEEPSEEK_API_KEY` on Windows, or from `DEEPSEEK_API_KEY` / `~/.token-dock/deepseek.key` (with `0600` permissions) on macOS, falling back to DSH's `~/.dsh/.credentials.yaml`; in memory only; skipped if none is set |
 | `raw.githubusercontent.com` (LiteLLM pricing table) | Downloaded once daily; download-only, sends no local data |
 | `api.github.com`, `github.com`, and GitHub release asset hosts (restricted to this repo `weit0529/token-dock`) | **By default, checks the latest stable version number about 30 seconds after startup and every 24 hours while running** (after you turn off 「自动检查更新」(Check for updates automatically) in Settings, only when you click 「检查更新」(Check for updates)). Downloads the platform package and `.sha256` file only when you click 「立即更新」(Update now) or 「检查更新」(Check for updates); uses the system proxy. Download redirects are restricted to 4 fixed HTTPS asset domains: `release-assets.githubusercontent.com`, `objects.githubusercontent.com`, `objects-origin.githubusercontent.com`, and `github-releases.githubusercontent.com` |
 | `127.0.0.1` (localhost, never leaves your machine) | Queries the local Antigravity service for Gemini's quota and plan name |
@@ -331,7 +333,7 @@ TokenDock only reads the files below and never modifies them. In the table, `~` 
 
 ```powershell
 npm run dev        # Development mode
-npm run check      # Typecheck, tests, build, network scan, privacy scan (requires Python 3; verification scripts for compressed Codex .jsonl.zst logs and Zed thread DB require 3.14+)
+npm run check      # Typecheck, tests, build, network scan, privacy scan (requires Python 3; verification scripts for compressed Codex .jsonl.zst logs, Zed thread DB, and DSH logs require 3.14+)
 npm run package    # Package into release/TokenDock-win32-x64/TokenDock.exe (Windows) or release/TokenDock-darwin-<arch>/TokenDock.app (macOS)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-release-zip.ps1   # Windows: build release zip and checksum file
 bash scripts/make-release-zip-mac.sh                                               # macOS: build release zip and checksum file

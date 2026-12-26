@@ -17,6 +17,8 @@ export interface CorePaths {
   antigravitySummaries: string;
   /** Zed 自带 Agent 的对话库（Windows：%LOCALAPPDATA%\Zed\threads\threads.db）。 */
   zedThreads: string;
+  /** DeepSeek Harness（DSH）的会话日志目录（默认 ~/.dsh/sessions，支持 DSH_HOME 覆盖）。 */
+  dshSessions: string;
   /** 第二期：价格表缓存（~/.token-dock/pricing-cache.json）。 */
   pricingCache: string;
   /** 第二期：Codex 的会话标题（~/.codex/session_index.jsonl）。 */

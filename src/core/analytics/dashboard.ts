@@ -93,7 +93,72 @@ export function summarizeUsage(rows: readonly PricedUsage[]): { tokens: number; 
 }
 
 function seriesId(groupBy: TrendGroupBy, usage: PricedUsage): string {
-  return groupBy === 'tool' ? usageToolId(usage.tool, usage.model) : breakdownModelId(usage.model);
+  if (groupBy === 'tool') return usageToolId(usage.tool, usage.model);
+  if (groupBy === 'harness') return usage.tool;
+  return breakdownModelId(usage.model);
+}
+
+/**
+ * 计算按通道（byChannel）的分布：
+ * - 带外接通道标记（channel 非空）的事件走部分覆盖索引 usageByChannel，零开销；
+ * - 未带通道标记的事件直接复用已查出的 buckets（同一工具内混有两类事件时才补查该工具的 channel IS NULL 行）。
+ */
+function buildChannelBreakdown(
+  store: UsageStore,
+  scope: { from: number; to: number; geminiIncluded: boolean },
+  pricing: PricingLookup | null,
+  buckets: readonly PricedUsage[],
+  harnesses: ReadonlyMap<string, BreakdownTotals>,
+): Map<string, BreakdownTotals> {
+  const channels = new Map<string, BreakdownTotals>();
+  if (buckets.length === 0) return channels;
+
+  const models = store.usageModels(scope);
+  const thresholds = pricing === null ? [] : models.flatMap(({ tool, model }) => {
+    const threshold = pricing.threshold(tool, model);
+    return threshold === null ? [] : [{ tool, model, threshold }];
+  });
+
+  const explicitByTool = new Map<Tool, number>();
+  for (const row of store.usageByChannel(scope, thresholds)) {
+    const tokens = row.uncachedInput + row.cacheWrite5m + row.cacheWrite1h + row.cacheRead + row.output;
+    if (tokens === 0) continue;
+    const priced: PricedUsage = {
+      bucket: 0,
+      tool: row.tool,
+      model: row.model,
+      events: row.events,
+      tokens,
+      usd: pricing?.cost(row.tool, row.model, row, row.longContext === 1) ?? null,
+    };
+    addBreakdown(channels, row.channel, priced);
+    explicitByTool.set(row.tool, (explicitByTool.get(row.tool) ?? 0) + tokens);
+  }
+
+  for (const usage of buckets) {
+    if (usage.tokens === 0 || explicitByTool.has(usage.tool)) continue;
+    addBreakdown(channels, `direct:${usage.tool}`, usage);
+  }
+
+  for (const [tool, explicitTokens] of explicitByTool) {
+    const totalForTool = harnesses.get(tool)?.tokens ?? 0;
+    if (explicitTokens >= totalForTool) continue;
+    for (const row of store.usageNullChannelForTool(scope, tool, thresholds)) {
+      const tokens = row.uncachedInput + row.cacheWrite5m + row.cacheWrite1h + row.cacheRead + row.output;
+      if (tokens === 0) continue;
+      const priced: PricedUsage = {
+        bucket: 0,
+        tool: row.tool,
+        model: row.model,
+        events: row.events,
+        tokens,
+        usd: pricing?.cost(row.tool, row.model, row, row.longContext === 1) ?? null,
+      };
+      addBreakdown(channels, `direct:${tool}`, priced);
+    }
+  }
+
+  return channels;
 }
 
 function addBreakdown(groups: Map<string, BreakdownTotals>, id: string, usage: PricedUsage): void {
@@ -179,9 +244,11 @@ export function getOverview({ store, pricing, now, gemini }: DashboardDeps): Ove
   const models = new Map<string, BreakdownTotals>();
   const modelTools = new Map<string, Map<Tool, number>>();
   const tools = new Map<string, BreakdownTotals>();
+  const harnesses = new Map<string, BreakdownTotals>();
   let messages = 0;
 
-  for (const usage of priceUsageBuckets(store, boundaries, pricing, gemini.included, true)) {
+  const buckets = priceUsageBuckets(store, boundaries, pricing, gemini.included, true);
+  for (const usage of buckets) {
     const date = dates[usage.bucket]!;
     let day = byDate.get(date);
     if (!day) {
@@ -193,12 +260,14 @@ export function getOverview({ store, pricing, now, gemini }: DashboardDeps): Ove
     const id = breakdownModelId(usage.model);
     addBreakdown(models, id, usage);
     addBreakdown(tools, usageToolId(usage.tool, usage.model), usage);
+    addBreakdown(harnesses, usage.tool, usage);
     // 查价要原始工具，和按厂商合并后的图例分别累计。
     const rawTokens = modelTools.get(id) ?? new Map<Tool, number>();
     rawTokens.set(usage.tool, (rawTokens.get(usage.tool) ?? 0) + usage.tokens);
     modelTools.set(id, rawTokens);
     messages += usage.events;
   }
+  const channels = buildChannelBreakdown(store, { from: first.getTime(), to: tomorrow, geminiIncluded: gemini.included }, pricing, buckets, harnesses);
 
   let activeDays = 0;
   let peakDay: OverviewData['peakDay'] = null;
@@ -230,7 +299,10 @@ export function getOverview({ store, pricing, now, gemini }: DashboardDeps): Ove
     totalTokens: totals.tokens, totalCost: costSummary(totals),
     activeDays, currentStreakDays, activeMinutes: Math.floor(activeMs / minute),
     peakDay, topModel: top ? { model: top.id, tool: top.tool, tokens: top.tokens } : null,
-    messages, heatmap, byModel, byTool: breakdownItems(tools, totals.tokens), modelTiers, gemini,
+    messages, heatmap, byModel, byTool: breakdownItems(tools, totals.tokens),
+    byHarness: breakdownItems(harnesses, totals.tokens),
+    byChannel: breakdownItems(channels, totals.tokens),
+    modelTiers, gemini,
   };
 }
 
@@ -249,18 +321,32 @@ export function getShare({ store, pricing, now, gemini }: DashboardDeps, range: 
   const boundaries = [first.getTime(), shiftDay(last, 1).getTime()];
   const totals = emptyTotals();
   const tools = new Map<string, BreakdownTotals>();
+  const harnesses = new Map<string, BreakdownTotals>();
   const models = new Map<string, BreakdownTotals>();
-  for (const usage of priceUsageBuckets(store, boundaries, pricing, gemini.included, range === 'all')) {
+  const buckets = priceUsageBuckets(store, boundaries, pricing, gemini.included, range === 'all');
+  for (const usage of buckets) {
     if (usage.tokens === 0) continue;
     addUsage(totals, usage);
     addBreakdown(tools, usageToolId(usage.tool, usage.model), usage);
+    addBreakdown(harnesses, usage.tool, usage);
     addBreakdown(models, breakdownModelId(usage.model), usage);
   }
+  const channels = buildChannelBreakdown(
+    store,
+    { from: boundaries[0]!, to: boundaries[1]!, geminiIncluded: gemini.included },
+    pricing,
+    buckets,
+    harnesses,
+  );
   return {
     range, generatedAt: new Date(timestamp).toISOString(), from: dateLabel(first),
     ...(range === 'custom' ? { to: dateLabel(last) } : {}),
     totalTokens: totals.tokens, totalCost: costSummary(totals),
-    byTool: shareItems(tools, totals.tokens), byModel: shareItems(models, totals.tokens), gemini,
+    byTool: shareItems(tools, totals.tokens),
+    byHarness: shareItems(harnesses, totals.tokens),
+    byChannel: shareItems(channels, totals.tokens),
+    byModel: shareItems(models, totals.tokens),
+    gemini,
   };
 }
 
@@ -333,7 +419,19 @@ export function getTrends({ store, pricing, now, gemini }: DashboardDeps, query:
   };
 }
 
-/** 设置里「模型价格」列出的模型；没写模型名的占位名没法填单价，不列。 */
-export function usedModels(store: UsageStore): { tool: Tool; model: string; tokens: number }[] {
-  return store.modelTokenTotals().filter(({ model }) => !isUnknownModel(model));
+/** 设置里「模型价格」列出的模型；没写模型名的占位名没法填单价，不列。附带出现过的外接通道列表。 */
+export function usedModels(store: UsageStore): { tool: Tool; model: string; tokens: number; channels?: string[] }[] {
+  const channelMap = new Map<string, string[]>();
+  for (const { tool, model, channel } of store.modelChannels()) {
+    const key = `${tool}\0${model}`;
+    let list = channelMap.get(key);
+    if (!list) channelMap.set(key, (list = []));
+    list.push(channel);
+  }
+  return store.modelTokenTotals()
+    .filter(({ model }) => !isUnknownModel(model))
+    .map((row) => {
+      const channels = channelMap.get(`${row.tool}\0${row.model}`);
+      return channels && channels.length > 0 ? { ...row, channels } : row;
+    });
 }
