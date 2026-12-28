@@ -1142,6 +1142,8 @@ export class WindowManager {
   }
 
   private setHover(h: NonNullable<HoverState>, rect: AnchorRect): void {
+    // 退出时悬停卡先销毁，小条的悬停事件可能还在路上：再建一张卡，等它加载好时小条已经没了，会抛异常
+    if (this.disposed) return;
     this.pauseNotify();
     const changedId = this.hover?.id !== h.id;
     this.hover = h;

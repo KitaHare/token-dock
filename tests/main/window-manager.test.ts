@@ -253,6 +253,23 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('退出时的悬停卡', () => {
+  const anchor = { x: 10, y: 20, width: 32, height: 32 };
+
+  it.each(['悬停', '点击固定'])('退出开始后再收到%s，不再新建悬停卡', async (action) => {
+    const { wm, views } = await createAutohideManager();
+    wm.hoverEnter('claude', anchor);
+    const card = views.get('card')!;
+    wm.dispose();
+    expect(card.destroyed).toBe(true);
+    const count = windows.length;
+    if (action === '悬停') wm.hoverEnter('codex', anchor);
+    else wm.togglePin('codex', anchor);
+    expect(windows).toHaveLength(count);
+    expect(views.get('card')).toBe(card);
+  });
+});
+
 describe('新版本提醒', () => {
   const version = '0.7.1';
   const anchor = { x: 10, y: 20, width: 32, height: 32 };
