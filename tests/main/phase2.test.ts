@@ -1,12 +1,15 @@
 // 第二期：快照里的费用、Gemini token、运行中会话、重置卡；数据核心的查询和价格变化。
-import { describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DockMetrics } from '../../src/core/analytics/dock-metrics';
 import type { ProviderState } from '../../src/core/providers/quota-service';
 import { CoreHost, type Analytics, type HostDeps, type Pricing } from '../../src/main/core-host/host';
+import type { ToCore } from '../../src/main/core-host/protocol';
 import { buildSnapshot } from '../../src/main/core-host/snapshot';
 import { UsageStore } from '../../src/core/storage/usage-store';
-import { DEFAULT_SETTINGS, type ActiveSession, type PricingState, type ProviderCard } from '../../src/shared/contracts';
+import { DEFAULT_SETTINGS, IPC, type ActiveSession, type PricingState, type ProviderCard } from '../../src/shared/contracts';
 import { resizeDash } from '../../src/main/geometry';
+import { RESTART_SLOW_MS } from '../../src/main/restart-backoff';
 import { liveResets, sessionMeta, sessionTitle, srText } from '../../src/renderer/src/text';
 
 const now = Date.parse('2026-11-26T01:00:00Z');
@@ -243,5 +246,133 @@ describe('数据核心的查询和价格（第二期）', () => {
   it('没有统计服务时查询报错（主进程显示「暂时读不到统计数据」）', async () => {
     const { host } = makeHost({ analytics: undefined });
     await expect(host.query({ kind: 'overview' })).rejects.toThrow();
+  });
+});
+
+// 和 renderer-privacy.test.ts 一样，从主进程注册的 IPC 入口发请求，用假进程回消息和退出。
+vi.mock('../../src/main/log', () => ({ initLog: vi.fn(), log: vi.fn() }));
+vi.mock('../../src/main/settings-store', () => ({ SettingsStore: class { get() { return DEFAULT_SETTINGS; } } }));
+vi.mock('../../src/main/tray-icon', () => ({ trayIcon: vi.fn() }));
+vi.mock('../../src/main/win32/registry', () => ({ deepSeekKeyInjectedAtStartup: () => false }));
+vi.mock('../../src/main/win32/ffi', () => ({ isSessionLocked: () => false }));
+vi.mock('../../src/main/win32/updater', () => ({ createWin32UpdateDriver: () => ({ supported: false }) }));
+vi.mock('../../src/main/darwin/updater', () => ({ createDarwinUpdateDriver: () => ({ supported: false }) }));
+vi.mock('../../src/main/update/service', () => ({ UpdateService: class { async onStartup() { return false; } } }));
+vi.mock('../../src/main/window-manager', () => ({
+  WindowManager: class { create() {} menuTemplate() { return []; } isOwnSender() { return true; } },
+}));
+
+describe('主进程等待数据核心重启时的查询和手动操作', () => {
+  const frame = { url: 'http://127.0.0.1:5173/' };
+  const emitter: EventEmitter = process;
+  const originalListeners = new Map<string, Set<Function>>();
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubEnv('ELECTRON_RENDERER_URL', frame.url);
+    vi.stubEnv('TOKENDOCK_DATA_DIR', undefined);
+    vi.stubEnv('TOKENDOCK_TEST_HOOK', undefined);
+    for (const event of ['exit', 'uncaughtException']) originalListeners.set(event, new Set(emitter.listeners(event)));
+  });
+
+  afterEach(() => {
+    for (const [event, original] of originalListeners) {
+      for (const listener of emitter.listeners(event)) {
+        if (!original.has(listener)) emitter.removeListener(event, listener as () => void);
+      }
+    }
+    vi.doUnmock('electron');
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+  });
+
+  async function startMain() {
+    vi.resetModules();
+    vi.clearAllTimers();
+    type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
+    const handlers = new Map<string, Handler>();
+    const fork = vi.fn(() => {
+      const child = Object.assign(new EventEmitter(), {
+        postMessage(msg: ToCore) {
+          if (msg.type === 'query') child.emit('message', { type: 'queryDone', id: msg.id, ok: true, result: {} });
+          if (msg.type === 'refresh') child.emit('message', { type: 'refreshDone', id: msg.id, ok: true });
+        },
+      });
+      setTimeout(() => child.emit('exit', 1), 100);
+      return child;
+    });
+    vi.doMock('electron', () => ({
+      app: {
+        isPackaged: false, requestSingleInstanceLock: () => true, getPath: () => 'synthetic-home',
+        getVersion: () => '0.7.3', whenReady: async () => {}, on: vi.fn(),
+      },
+      utilityProcess: { fork },
+      ipcMain: { handle: (channel: string, fn: Handler) => handlers.set(channel, fn), on: vi.fn() },
+      session: { defaultSession: { webRequest: { onBeforeRequest: vi.fn() } } },
+      powerMonitor: new EventEmitter(),
+      Menu: { buildFromTemplate: vi.fn() },
+      Tray: class { setToolTip() {} setContextMenu() {} on() {} },
+    }));
+    await import('../../src/main/index');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fork).toHaveBeenCalledOnce();
+    const invoke = (channel: string, ...args: unknown[]) =>
+      handlers.get(channel)!({ sender: { mainFrame: frame }, senderFrame: frame }, ...args);
+    return { fork, invoke };
+  }
+
+  it('每次启动 100ms 就退出，66 秒内每 2 秒查价格最多比不查多启动一次', async () => {
+    const idle = await startMain();
+    vi.advanceTimersByTime(66_000);
+    const baseline = idle.fork.mock.calls.length;
+    expect(baseline).toBe(6);
+
+    const { fork, invoke } = await startMain();
+    for (let elapsed = 2_000; elapsed <= 66_000; elapsed += 2_000) {
+      vi.advanceTimersByTime(2_000);
+      await invoke(IPC.getPricing).catch((err: Error) => expect(err.message).toBe('数据核心没在运行'));
+    }
+    expect(fork.mock.calls.length).toBeGreaterThanOrEqual(baseline);
+    expect(fork.mock.calls.length).toBeLessThanOrEqual(baseline + 1);
+  });
+
+  it.each([IPC.getOverview, IPC.getPricing])('%s 正常查询不占用首次唤醒，之后各页共用限额且保留原定重启时间', async (channel) => {
+    const { fork, invoke } = await startMain();
+    await invoke(channel);
+    vi.advanceTimersByTime(100);
+    await invoke(channel);
+    expect(fork).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(100 + 1_000); // 第二次退出后等 4 秒，已过 1 秒。
+    await expect(invoke(IPC.getOverview)).rejects.toThrow('数据核心没在运行');
+    await expect(invoke(IPC.getTrends, { groupBy: 'tool', chart: 'bars', range: '30d' })).rejects.toThrow('数据核心没在运行');
+    await expect(invoke(IPC.getShare, '1d')).rejects.toThrow('数据核心没在运行');
+    await expect(invoke(IPC.getPricing)).rejects.toThrow('数据核心没在运行');
+    vi.advanceTimersByTime(2_999);
+    expect(fork).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1);
+    expect(fork).toHaveBeenCalledTimes(3);
+  });
+
+  it('刷新、同步价格、保存单价仍立即启动，也不改变读查询的 5 分钟间隔', async () => {
+    const { fork, invoke } = await startMain();
+    vi.advanceTimersByTime(31_000); // 连续退出 6 次，已进入慢速退避。
+    const firstWake = Date.now();
+    await invoke(IPC.getPricing);
+    expect(fork).toHaveBeenCalledTimes(7);
+    vi.advanceTimersByTime(100);
+    await expect(invoke(IPC.refreshNow)).resolves.toEqual({ ok: true });
+    expect(fork).toHaveBeenCalledTimes(8);
+    vi.advanceTimersByTime(100);
+    await invoke(IPC.syncPricing);
+    expect(fork).toHaveBeenCalledTimes(9);
+    vi.advanceTimersByTime(100);
+    await invoke(IPC.setPriceOverride, 'codex-auto-review', { input: 2, output: 10 });
+    expect(fork).toHaveBeenCalledTimes(10);
+
+    vi.advanceTimersByTime(firstWake + RESTART_SLOW_MS - Date.now() - 1);
+    await expect(invoke(IPC.getPricing)).rejects.toThrow('数据核心没在运行');
+    vi.advanceTimersByTime(1);
+    await invoke(IPC.getOverview);
+    expect(fork).toHaveBeenCalledTimes(11);
   });
 });

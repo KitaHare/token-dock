@@ -210,13 +210,15 @@ function watchPower(): void {
   if (locked) powerMonitor.emit('lock-screen');
 }
 
-/** 正等着重启时，用户点了刷新或打开了仪表盘：不等了，马上拉起来。 */
-function wakeCore(): void {
-  if (coreRestartTimer) startCore();
+/** 手动操作立即唤醒；仪表盘和价格页的读查询共用一次提前唤醒的机会。 */
+function wakeCore(kind: 'refreshNow' | CoreQuery['kind']): void {
+  if (!coreRestartTimer) return;
+  const manual = kind === 'refreshNow' || kind === 'syncPricing' || kind === 'setOverride' || kind === 'clearPriceChanges';
+  if (manual || coreBackoff.allowQueryWake()) startCore();
 }
 
 function refreshNow(): Promise<{ ok: boolean }> {
-  wakeCore();
+  wakeCore('refreshNow');
   if (!core) return Promise.resolve({ ok: false });
   const id = ++refreshSeq;
   return new Promise((resolve) => {
@@ -230,7 +232,7 @@ function refreshNow(): Promise<{ ok: boolean }> {
 
 /** 仪表盘、价格页的查询：带序号发给数据核心，30 秒没回就算失败（界面显示「暂时读不到统计数据」）。 */
 function queryCore<T extends CoreQueryResult>(query: CoreQuery): Promise<T> {
-  wakeCore();
+  wakeCore(query.kind);
   if (!core) return Promise.reject(new Error('数据核心没在运行'));
   const id = ++querySeq;
   return new Promise<T>((resolve, reject) => {

@@ -2,7 +2,7 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, IPC, type Settings, type ViewName } from '../../src/shared/contracts';
-import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, dockLayoutKey } from '../../src/shared/layout';
+import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, HOVER_HIDE_DELAY, dockLayoutKey } from '../../src/shared/layout';
 import { setWindowRectPx } from '../../src/main/win32/window-pos';
 
 const display = {
@@ -1791,6 +1791,84 @@ describe('WindowManager 多屏跨屏拖动与混合 DPI', () => {
 
 describe('界面进程崩溃后的恢复', () => {
   const crash = (win: FakeWindow) => win.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 2 });
+  const anchor = { x: 4, y: 100, width: 80, height: 70 };
+
+  function readyCard({ wm, views }: Awaited<ReturnType<typeof createAutohideManager>>, key: string) {
+    const win = views.get('card')!;
+    win.emit('ready-to-show');
+    wm.reportContentSize(win.webContents as never, { width: 288, height: 200, key });
+    expect(win.isVisible()).toBe(true);
+    return win;
+  }
+
+  it.each(['崩溃', '意外销毁'])('固定卡%s后通知小条取消固定，能打开别的卡并按时自动隐藏', async (reason) => {
+    const ctx = await createAutohideManager();
+    const { wm, dock } = ctx;
+    wm.togglePin('claude', anchor);
+    const first = readyCard(ctx, 'claude');
+    vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY * 2);
+    expect(dock.isVisible()).toBe(true);
+    expect(dock.webContents.send).toHaveBeenCalledWith(IPC.hover, { id: 'claude', pinned: true });
+
+    if (reason === '崩溃') crash(first);
+    else first.destroy();
+    vi.advanceTimersByTime(0);
+    expect(first.isDestroyed()).toBe(true);
+    expect(dock.webContents.send).toHaveBeenCalledWith(IPC.hover, null);
+    expect(wm.getHover()).toBeNull();
+
+    wm.hoverEnter('codex', anchor);
+    const next = readyCard(ctx, 'codex');
+    expect(next).not.toBe(first);
+    expect(dock.webContents.send).toHaveBeenCalledWith(IPC.hover, { id: 'codex', pinned: false });
+    // 鼠标一直在安全区外，卡片关闭时就应重新开始计时。
+    vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY);
+    expect(dock.isVisible()).toBe(false);
+    expect(next.isVisible()).toBe(false);
+    wm.dispose();
+  });
+
+  it('鼠标在卡内时崩溃，下一张卡仍按悬停延时收起', async () => {
+    const ctx = await createAutohideManager();
+    const { wm, dock } = ctx;
+    wm.hoverEnter('claude', anchor);
+    const first = readyCard(ctx, 'claude');
+    wm.cardPointer(true);
+    crash(first);
+    vi.advanceTimersByTime(0);
+
+    wm.hoverEnter('codex', anchor);
+    const next = readyCard(ctx, 'codex');
+    wm.hoverLeave();
+    vi.advanceTimersByTime(HOVER_HIDE_DELAY - 1);
+    expect(next.isVisible()).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(next.isVisible()).toBe(false);
+    expect(dock.isVisible()).toBe(true);
+    wm.dispose();
+  });
+
+  it('旧卡已销毁但 closed 迟到，不取消新卡的固定或通知小条收起', async () => {
+    const ctx = await createAutohideManager();
+    const { wm, dock } = ctx;
+    wm.hoverEnter('claude', anchor);
+    const first = readyCard(ctx, 'claude');
+    first.destroyed = true;
+    first.visible = false;
+    wm.togglePin('codex', anchor);
+    const next = readyCard(ctx, 'codex');
+    expect(next).not.toBe(first);
+
+    dock.webContents.send.mockClear();
+    first.emit('closed');
+    wm.hoverLeave();
+    vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY * 2);
+    expect(dock.webContents.send).not.toHaveBeenCalledWith(IPC.hover, null);
+    expect(wm.getHover()).toEqual({ id: 'codex', pinned: true });
+    expect(next.isVisible()).toBe(true);
+    expect(dock.isVisible()).toBe(true);
+    wm.dispose();
+  });
 
   it('小条重新加载，连着崩溃时越等越久；退出后不再加载', async () => {
     const { wm, dock, views } = await createAutohideManager();

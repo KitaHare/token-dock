@@ -13,13 +13,13 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃悬浮栏（支持 Windows 1
 <table>
   <tr>
     <td align="center" valign="top" width="30%"><img src="docs/images/dock-hover.png" alt="悬浮栏和 Claude 的悬停卡" width="230"><br><b>悬浮栏和悬停卡</b>：鼠标移到哪一家，就显示它的额度、重置时间、用量和活跃会话。</td>
-    <td align="center" valign="top" width="70%"><img src="docs/images/dashboard-overview.png" alt="仪表盘：概览" width="560"><br><b>仪表盘 · 概览</b>：总用量、折算费用、每天的热力图，以及各模型、各工具的占比。</td>
+    <td align="center" valign="top" width="70%"><img src="docs/images/dashboard-overview.png" alt="仪表盘：概览" width="560"><br><b>仪表盘 · 概览</b>：总用量、折算费用、每天的热力图，以及按模型、按厂商 / 客户端 / 通道的占比。</td>
   </tr>
   <tr>
     <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-bars.png" alt="仪表盘：趋势（柱状）" width="720"><br><b>仪表盘 · 趋势（柱状）</b>：每天用了多少 token，按厂商、客户端或模型分色；图例单击切换显示，双击单独查看。</td>
   </tr>
   <tr>
-    <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-trends.png" alt="仪表盘：趋势（折线）" width="720"><br><b>仪表盘 · 趋势（折线）</b>：每个模型或工具一条线，看各自用量的走势和对比；按模型超过 6 个时，默认只显示用量前 6 个。</td>
+    <td align="center" valign="top" colspan="2"><img src="docs/images/dashboard-trends.png" alt="仪表盘：趋势（折线）" width="720"><br><b>仪表盘 · 趋势（折线）</b>：每个厂商、客户端或模型一条线，看各自用量的走势和对比；按模型超过 6 个时，默认只显示用量前 6 个。</td>
   </tr>
 </table>
 
@@ -46,7 +46,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃悬浮栏（支持 Windows 1
   - 概览：总 token、总费用、活跃天数、每天用量热力图、按模型的占比，以及可切换的「按厂商」「按客户端」「按通道」占比（厂商有 Claude、GPT、Gemini、DeepSeek、智谱 GLM、Kimi、通义千问、MiniMax、腾讯混元、豆包、小米 MiMo、Grok、Meta、Mistral，只看模型名、不看是在哪个客户端里用的，认不出的算「其他」；Codex、Antigravity 和 Grok Build 里认不出的内部名字分别算 GPT、Gemini 和 Grok；通道只有 Zed、DSH 的日志里会写，其余按客户端归为「默认」）；
   - 趋势：柱状图或折线图，时间范围可选 7 天到全部或「自定义」日期区间（含近 3 天、昨天、本周、本月快捷项，最长 3660 天，超 90 天按周汇总），顶部显示所选区间合计；按模型看柱状图时，同一厂商的模型连在一起，同一厂商内按单价级别由深到浅分色，图例按厂商分组；
   - 百分比：圆环图和列表展示用量占比，支持按厂商、按客户端或按模型、按 token 或费用切换，时间范围可选 1 天（今天 0 点至今）到全部或「自定义」日期区间；按模型配色在概览、趋势、百分比三个页签保持一致；
-  - 记住视图：自动记住上次打开的页签、各页的分组、口径、时间范围与自定义日期区间（趋势页的图例筛选除外），关闭重开或重启后仍保留，顶栏可点「还原默认」一键恢复；
+  - 记住视图：自动记住上次打开的页签、各页的分组、口径、时间范围与自定义日期区间（趋势页的图例筛选和概览页右侧的按厂商 / 按客户端 / 按通道切换除外），关闭重开或重启后仍保留，顶栏可点「还原默认」一键恢复；
   - 除了 Claude Code、Codex、Antigravity，也统计 [Zed](https://zed.dev) 编辑器自带 Agent、DeepSeek Harness（DSH）和 Grok Build（命令行版，以及 Cursor 里的桌面版）的用量。Grok Build 自动选的模型不写具体是哪个，记作 `grok-default`，没有单价。
 - **费用**：
   - 按 LiteLLM 的公开价格表折算成美元，价格表每天更新一次；单价只看模型，用各厂商的官方价，不管用量走的是哪个客户端、哪个通道，查不到官方价的可以在设置里手填；
@@ -195,7 +195,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃悬浮栏（支持 Windows 1
 - **挪悬浮栏**：按住悬浮栏任意位置（包括按钮上）移动即可拖动，轻点按钮照常生效、拖动松手不会误触；支持拖到其他显示器，拖到任意一块屏幕边附近会显示吸附后的样子，松手就贴上去，放在屏幕中间就停在那里。贴边偏移时可在设置「位置」旁，或在悬浮栏右键、托盘 / 菜单栏菜单里点「居中对齐」回到当前屏幕该边正中，自由悬浮时点「回边居中」回到当前屏幕边上居中，点「屏幕右侧 / 屏幕顶部」也会在当前所在屏幕生效（副屏断开后自动回到主屏）。选了「停靠屏幕边缘」时不能拖，也不显示居中按钮。
 - **设置**：Windows 单击托盘图标，macOS 从菜单栏图标的菜单里选「设置…」，或者在悬浮栏上点右键 →「设置…」。可以改位置（含一键「居中对齐 / 回边居中」）、显示方式和「靠边时自动隐藏」、透明度、显示工具与排序、模型单价，也可以打开「开机自动启动」。
 - **Claude 额度插件**（用 Claude Code 的话要装）：在设置里「Claude 额度插件」那一行点「安装」，再在新开的 Claude Code 会话里回复一次，就会显示 Claude 的 5 小时和周额度。它做什么、其他装法、版本要求和卸载，见下面的 [Claude 额度插件](#claude-额度插件)。
-- **DeepSeek 余额**（可选）：Windows 在开始菜单搜索「编辑账户的环境变量」，新建用户变量 `DEEPSEEK_API_KEY`；macOS 将 Key 写入 `~/.token-dock/deepseek.key` 并运行 `chmod 600 ~/.token-dock/deepseek.key`（或设置环境变量 `DEEPSEEK_API_KEY`），Windows 的环境变量和 macOS 的密钥文件保存后，点悬浮栏上的刷新按钮就能生效，不用重启 TokenDock；macOS 用环境变量的，要从设了这个变量的终端重新启动 TokenDock 才生效。都没设、但装了 DSH 时，会用 DSH 凭据文件里的 `DEEPSEEK_API_KEY`。不用 DeepSeek 的话，可以在设置里不显示它。
+- **DeepSeek 余额**（可选）：Windows 在开始菜单搜索「编辑账户的环境变量」，新建用户变量 `DEEPSEEK_API_KEY`；macOS 将 Key 写入 `~/.token-dock/deepseek.key` 并运行 `chmod 600 ~/.token-dock/deepseek.key`（或设置环境变量 `DEEPSEEK_API_KEY`），Windows 的环境变量和 macOS 的密钥文件保存后，点悬浮栏上的刷新按钮就能生效，不用重启 TokenDock；macOS 用环境变量的，要从设了这个变量的终端重新启动 TokenDock 才生效。都没设、但装了 DSH 时，会用 DSH 凭据文件里的 `DEEPSEEK_API_KEY`。不用 DeepSeek 的话，可以在设置里隐藏它（隐藏后不会读凭据文件，也不会查余额）。
 - **退出**：在悬浮栏上点右键，或者右键托盘图标（可能收在任务栏右下角的 `^` 里）→「退出 TokenDock」。
 
 ### Claude 额度插件
@@ -297,9 +297,9 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 | Codex 的会话标题 `~/.codex/session_index.jsonl` | 标题 |
 | Antigravity 的对话库 `~/.gemini/antigravity/conversations/*.db`、`~/.gemini/antigravity-acp/conversations/*.db` | 只取 token 数字和模型名，不读对话内容 |
 | Antigravity 的摘要库 `~/.gemini/antigravity/conversation_summaries.db` | 只读对话 id、标题、状态、上级对话这几列；不读预览、摘要和全文搜索表 |
-| Zed 的对话库 `threads.db`：Windows `%LOCALAPPDATA%\Zed\threads\threads.db`，macOS `~/Library/Application Support/Zed/threads/threads.db`，Linux `$XDG_DATA_HOME/zed/threads/threads.db`（没设时 `~/.local/share/zed/threads/threads.db`） | 每个对话的标题，以及模型名和 token 数（在内存里解压对话数据后只取这两样）；对话内容不存 |
+| Zed 的对话库 `threads.db`：Windows `%LOCALAPPDATA%\Zed\threads\threads.db`，macOS `~/Library/Application Support/Zed/threads/threads.db`，Linux `$XDG_DATA_HOME/zed/threads/threads.db`（没设时 `~/.local/share/zed/threads/threads.db`） | 每个对话的标题，以及模型名、通道和 token 数（在内存里解压对话数据后只取这几样）；对话内容不存 |
 | DSH（DeepSeek Harness）的会话日志 `~/.dsh/sessions/**/session*.jsonl.zstd` | 每次回复的模型名、通道、时间和 token 数，会话标题，上下文上限；对话内容不存 |
-| DSH 的凭据文件 `~/.dsh/.credentials.yaml`（可选） | 只在没设 DeepSeek Key 时读，只取 `refs` 下的 `DEEPSEEK_API_KEY` 来查余额，只在内存里用，不存、不写日志 |
+| DSH 的凭据文件 `~/.dsh/.credentials.yaml`（可选） | 只在设置里显示 DeepSeek 且没设 DeepSeek Key 时读，只取 `refs` 下的 `DEEPSEEK_API_KEY` 来查余额，只在内存里用，不存、不写日志 |
 | Grok Build 命令行版的 `~/.grok/agent-host/sessions/*/usage.json` 和 `meta.json` | 每轮对话的模型名、时间和 token 数，会话标题 |
 | Grok Build 桌面版的 `~/.grok/agent-host-daemon/daemon.log` 和 `sessions/*/meta.json` | 每次请求的模型名、时间、token 数和上下文上限，会话标题。这是它的调试日志，Grok 更新以后可能会读不到 |
 | `~/.claude.json` | 只用文本匹配取套餐（`organizationType`）这一个字段 |
@@ -314,7 +314,7 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 
 | 连到哪 | 做什么 |
 |---|---|
-| `api.deepseek.com` | 查 DeepSeek 余额。Key 在 Windows 读环境变量 `DEEPSEEK_API_KEY`，在 macOS 读环境变量 `DEEPSEEK_API_KEY` 或权限为 `0600` 的 `~/.token-dock/deepseek.key`，都没有时读 DSH 的 `~/.dsh/.credentials.yaml`，只在内存里用；都没设就不查 |
+| `api.deepseek.com` | 查 DeepSeek 余额（在设置里隐藏 DeepSeek 时不读 DSH 凭据文件，也不查）。Key 在 Windows 读环境变量 `DEEPSEEK_API_KEY`，在 macOS 读环境变量 `DEEPSEEK_API_KEY` 或权限为 `0600` 的 `~/.token-dock/deepseek.key`，都没有时读 DSH 的 `~/.dsh/.credentials.yaml`，只在内存里用；都没设就不查 |
 | `raw.githubusercontent.com`（LiteLLM 价格表） | 每天下载一次，只下载，不发送任何本机信息 |
 | `api.github.com`、`github.com` 和 GitHub 的附件服务器（只认本仓库 `weit0529/token-dock`） | **默认启动后约 30 秒和程序开着时每 24 小时查一次最新正式版的版本号**（在设置里关掉「自动检查更新」后，只在你点「检查更新」时才查）；只有你点「立即更新」或「检查更新」才下载本平台的安装包和 `.sha256` 校验文件；走系统代理。下载跳转只放行 4 个固定的 HTTPS 附件域名：`release-assets.githubusercontent.com`、`objects.githubusercontent.com`、`objects-origin.githubusercontent.com`、`github-releases.githubusercontent.com` |
 | `127.0.0.1`（本机，不出网） | 问本机的 Antigravity 服务要 Gemini 的额度和套餐名 |
