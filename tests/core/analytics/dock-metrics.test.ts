@@ -43,8 +43,8 @@ it('按传入的日月边界汇总 token 和费用，Gemini 只计用量', () =>
     store.upsertSession(session('antigravity', 'root', now - 1));
 
     const time = { now, todayStart, monthStart };
-    const pricing = fakePricing({ cost: (tool, _model, counts) =>
-      tool === 'codex' ? null : billableTokens(counts) * (tool === 'claude' ? 2 : 3) });
+    const pricing = fakePricing({ cost: (model, counts) =>
+      model === 'codex-fixture' ? null : billableTokens(counts) * (model === 'antigravity-fixture' ? 3 : 2) });
     expect(getDockMetrics(store, time, { pricing, geminiIncluded: true })).toEqual({
       todayTokens: 840,
       todayByTool: { claude: 60, codex: 180, antigravity: 600, zed: 0, dsh: 0 },
@@ -95,11 +95,11 @@ it('按工具列出今日和本月有用量的缺价模型，排序并去重', (
       usageEvent('month-unpriced', monthStart, 'missing-a', 30, codex),
       usageEvent('previous-month', monthStart - 1, 'missing-previous', 40, codex),
       usageEvent('zero-usage', todayStart, 'missing-zero', 0, codex),
-      usageEvent('claude-priced', todayStart, 'missing-z', 10),
+      usageEvent('claude-priced', todayStart, 'priced', 10),
       usageEvent('gemini-unpriced', todayStart, 'missing-gemini', 10, { tool: 'antigravity' }),
     ]);
-    const pricing = fakePricing({ cost: (tool, model, counts) =>
-      tool === 'claude' || model === 'priced' ? billableTokens(counts) : null });
+    const pricing = fakePricing({ cost: (model, counts) =>
+      model === 'priced' ? billableTokens(counts) : null });
 
     expect(getDockMetrics(store, time, { pricing, geminiIncluded: true })).toMatchObject({
       todayUnpricedByTool: { claude: [], codex: ['missing-z'], antigravity: ['missing-gemini'], zed: [], dsh: [] },
@@ -187,7 +187,7 @@ it('本月合计沿用算好的部分，但早于今天的用量、改名和单�
     const todayStart = Date.UTC(2026, 10, 25);
     const time = { now: todayStart + 60_000, todayStart, monthStart };
     let price = 1;
-    const pricing = fakePricing({ cost: (_tool, model, counts) => billableTokens(counts) * (model === 'renamed' ? 100 : price) });
+    const pricing = fakePricing({ cost: (model, counts) => billableTokens(counts) * (model === 'renamed' ? 100 : price) });
     const month = () => {
       const { monthByTool, monthCostByTool, todayTokens } = getDockMetrics(store, time, { pricing, geminiIncluded: true });
       return [monthByTool.claude, monthCostByTool.claude, todayTokens];

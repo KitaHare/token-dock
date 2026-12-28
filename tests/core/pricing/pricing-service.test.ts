@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { NetError, type GuardedHttp } from '../../../src/core/net/guarded-fetch';
 import { LITELLM_URL, PricingService, type PricingServiceDeps } from '../../../src/core/pricing';
-import type { PriceOverride, PriceRates, TokenCounts, Tool } from '../../../src/core/types';
+import type { PriceChange, PriceOverride, PriceRates, PriceTier, TokenCounts, Tool } from '../../../src/core/types';
 import sample from '../../fixtures/litellm-sample.json';
 
 const HOUR = 60 * 60 * 1000;
@@ -23,6 +23,9 @@ const counts: TokenCounts = {
   uncachedInput: 10_000, cacheWrite5m: 1_000, cacheWrite1h: 2_000, cacheRead: 50_000, output: 2_000,
 };
 
+const BASE: PriceTier = { period: 0, longContext: false, offPeak: false };
+const LONG: PriceTier = { ...BASE, longContext: true };
+
 function fullTable(): Record<string, unknown> {
   return { ...padding, ...sample };
 }
@@ -34,6 +37,8 @@ function ok(body: unknown) {
 function setup(cacheFile: string) {
   let now = START;
   const overrides = new Map<string, PriceOverride>();
+  const used: string[] = [];
+  const changes: PriceChange[] = [];
   const request = vi.fn<GuardedHttp['request']>();
   const log = vi.fn<(line: string) => void>();
   const deps: PricingServiceDeps = {
@@ -47,9 +52,13 @@ function setup(cacheFile: string) {
         if (rates === null) overrides.delete(model);
         else overrides.set(model, { model, rates: { ...rates }, updatedAt });
       },
+      usedModelNames: () => used,
+      listPriceChanges: () => [...changes],
+      addPriceChange: (change) => { changes.push(change); },
+      clearPriceChanges: (model) => { changes.splice(0, Infinity, ...changes.filter((change) => change.model !== model)); },
     },
   };
-  return { deps, request, log, service: new PricingService(deps), advance: (ms: number) => { now += ms; } };
+  return { deps, request, log, used, changes, service: new PricingService(deps), advance: (ms: number) => { now += ms; } };
 }
 
 let cacheFile: string;
@@ -96,7 +105,7 @@ describe('启动加载', () => {
       catalogSize: 1,
       rows: [{ source: 'litellm', per1M: { input: 3, output: 4, cacheWrite: 0 } }],
     });
-    expect(service.contextLimit(counted.tool, counted.model)).toBe(900_000);
+    expect(service.contextLimit(counted.model)).toBe(900_000);
     expect(harness.request).not.toHaveBeenCalled();
   });
 
@@ -348,7 +357,11 @@ describe('模型匹配、费用和设置行', () => {
       ...fullTable(),
       'lookup-model': bareRates,
       'openai/lookup-model': bareRates,
-      'openai/lookup-model-20261125-low': bareRates,
+      'openai/gpt-lookup-20261125-low': bareRates,
+      'zai/glm-5.4': bareRates,
+      'minimax/MiniMax-M3': bareRates,
+      'moonshot/kimi-k3': bareRates,
+      'reseller/kimi-k9': bareRates,
       'anthropic/lookup-model-2026-11-25': bareRates,
       'anthropic/claude-test-2026-11-25': bareRates,
       'openai/gpt-5.5': bareRates,
@@ -375,7 +388,7 @@ describe('模型匹配、费用和设置行', () => {
     ['dsh', 'deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4-flash'],
     ['claude', 'deepseek-v4.1-flash', 'deepseek/deepseek-v4-flash'],
     ['codex', 'lookup-model', 'lookup-model'],
-    ['codex', 'lookup-model-20261125-low-tiered-high', 'openai/lookup-model-20261125-low'],
+    ['codex', 'gpt-lookup-20261125-low-tiered-high', 'openai/gpt-lookup-20261125-low'],
     ['claude', 'lookup-model-2026-11-25-preview', 'lookup-model'],
     ['claude', 'claude-test-2026-11-25-preview', 'anthropic/claude-test-2026-11-25'],
     ['claude', 'claude-opus-5-5', 'claude-opus-5-5'],
@@ -388,8 +401,13 @@ describe('模型匹配、费用和设置行', () => {
     ['antigravity', 'gemini-4-neon-tiered-high', 'gemini/gemini-4-neon'],
     ['codex', 'lookup-model-2026-11-25-preview-tiered-low', 'lookup-model'],
     ['codex', 'lookup-model-20261125', 'lookup-model'],
-  ] as const)('%s 的 %s 匹配到 %s', (tool, model, matchedKey) => {
-    const price = service.resolve(tool, model);
+    ['claude', 'glm-5.4', 'zai/glm-5.4'],
+    ['zed', 'z-ai/glm-5.4', 'zai/glm-5.4'],
+    ['dsh', 'minimax/minimax-m3', 'minimax/MiniMax-M3'],
+    ['zed', 'openrouter/moonshotai/Kimi-K3', 'moonshot/kimi-k3'],
+    ['zed', 'reseller/kimi-k9', null],
+  ] as const)('%s 的 %s 匹配到 %s', (_tool, model, matchedKey) => {
+    const price = service.resolve(model);
     if (matchedKey === null) expect(price).toBeNull();
     else expect(price).toMatchObject({ matchedKey, source: 'litellm' });
   });
@@ -415,28 +433,28 @@ describe('模型匹配、费用和设置行', () => {
       'gpt-reserve': { input_cost_per_token: 1e-7, output_cost_per_token: 5e-7, cache_read_input_token_cost: 1e-8 },
     }));
     await expect(service.syncIfDue(true)).resolves.toEqual({ changed: true });
-    expect(service.resolve('codex', 'gpt-reserve')).toMatchObject({
+    expect(service.resolve('gpt-reserve')).toMatchObject({
       matchedKey: 'gpt-reserve',
       source: 'litellm',
     });
   });
 
   it('计算 Claude 的两种缓存写入和 Codex 的缓存读取', () => {
-    expect(service.cost('claude', 'claude-opus-5-5', counts, false)).toBeCloseTo(0.111, 12);
-    expect(service.contextLimit('claude', 'claude-opus-5-5')).toBe(1_000_000);
-    expect(service.cost('claude', 'claude-opus-5-5', counts, true)).toBeCloseTo(0.111, 12);
-    expect(service.cost('codex', 'codex-read-only', { ...counts, cacheWrite5m: 0, cacheWrite1h: 0 }, false))
+    expect(service.cost('claude-opus-5-5', counts, BASE)).toBeCloseTo(0.111, 12);
+    expect(service.contextLimit('claude-opus-5-5')).toBe(1_000_000);
+    expect(service.cost('claude-opus-5-5', counts, LONG)).toBeCloseTo(0.111, 12);
+    expect(service.cost('codex-read-only', { ...counts, cacheWrite5m: 0, cacheWrite1h: 0 }, BASE))
       .toBeCloseTo(0.019, 12);
   });
 
   it('全部 token 使用 GPT 长上下文单价，并在所选档内补缺价', () => {
     const longCounts = { ...counts, uncachedInput: 250_000 };
-    expect(service.threshold('codex', 'gpt-6.2-sol')).toBe(272_000);
-    expect(service.cost('codex', 'gpt-6.2-sol', longCounts, false)).toBeCloseTo(0.5325, 12);
-    expect(service.cost('codex', 'gpt-6.2-sol', longCounts, true)).toBeCloseTo(1.055, 12);
-    expect(service.cost('codex', 'codex-tier-without-cache-rates', longCounts, true)).toBeCloseTo(1.242, 12);
-    expect(service.cost('codex', 'test-model-0', counts, false)).toBeCloseTo(0.067, 12);
-    expect(service.cost('codex', 'codex-auto-review', counts, false)).toBeNull();
+    expect(service.periods('gpt-6.2-sol')).toEqual([{ until: null, threshold: 272_000, offPeak: false }]);
+    expect(service.cost('gpt-6.2-sol', longCounts, BASE)).toBeCloseTo(0.5325, 12);
+    expect(service.cost('gpt-6.2-sol', longCounts, LONG)).toBeCloseTo(1.055, 12);
+    expect(service.cost('codex-tier-without-cache-rates', longCounts, LONG)).toBeCloseTo(1.242, 12);
+    expect(service.cost('test-model-0', counts, BASE)).toBeCloseTo(0.067, 12);
+    expect(service.cost('codex-auto-review', counts, BASE)).toBeNull();
   });
 
   it('手填单价精确覆盖、持久化、删除后恢复价格表', async () => {
@@ -444,18 +462,18 @@ describe('模型匹配、费用和设置行', () => {
     expect(harness.deps.store.listPriceOverrides()).toEqual([
       { model: 'gpt-6.2-sol', rates: minimalPrice, updatedAt: START },
     ]);
-    expect(service.resolve('codex', 'gpt-6.2-sol-low')).toMatchObject({ source: 'litellm' });
-    expect(service.resolve('codex', 'gpt-6.2-sol')).toMatchObject({ source: 'override', matchedKey: null });
-    expect(service.cost('codex', 'gpt-6.2-sol', counts, true)).toBeCloseTo(0.188, 12);
-    expect(service.threshold('codex', 'gpt-6.2-sol')).toBeNull();
-    expect(service.contextLimit('codex', 'gpt-6.2-sol')).toBe(922_000);
+    expect(service.resolve('gpt-6.2-sol-low')).toMatchObject({ source: 'litellm' });
+    expect(service.resolve('gpt-6.2-sol')).toMatchObject({ source: 'override', matchedKey: null });
+    expect(service.cost('gpt-6.2-sol', counts, LONG)).toBeCloseTo(0.188, 12);
+    expect(service.periods('gpt-6.2-sol')).toEqual([{ until: null, threshold: null, offPeak: false }]);
+    expect(service.contextLimit('gpt-6.2-sol')).toBe(922_000);
 
     const restarted = new PricingService(harness.deps);
     await restarted.load();
-    expect(restarted.cost('codex', 'gpt-6.2-sol', counts, false)).toBeCloseTo(0.188, 12);
+    expect(restarted.cost('gpt-6.2-sol', counts, BASE)).toBeCloseTo(0.188, 12);
     restarted.setOverride('gpt-6.2-sol', null);
     expect(harness.deps.store.listPriceOverrides()).toEqual([]);
-    expect(restarted.resolve('codex', 'gpt-6.2-sol')).toMatchObject({ source: 'litellm' });
+    expect(restarted.resolve('gpt-6.2-sol')).toMatchObject({ source: 'litellm' });
   });
 
   it('Claude Code 和 Zed 的同厂商同名模型合并用量，手填后仍只有一行并重新排序', () => {
@@ -479,15 +497,14 @@ describe('模型匹配、费用和设置行', () => {
     ]);
   });
 
-  it('Claude Code 和 Codex 的 GPT 合并查价，其他厂商的同名模型单列', () => {
+  it('同一个模型不管从哪个客户端来都合成一行、同一个单价', () => {
     const model = 'gpt-5.5';
     expect(service.state([
       { tool: 'claude', model, tokens: 10 },
       { tool: 'codex', model, tokens: 20 },
       { tool: 'antigravity', model, tokens: 5 },
     ]).rows).toMatchObject([
-      { tool: 'gemini', model, tokens: 5, source: 'missing' },
-      { tool: 'codex', model, tokens: 30, matchedKey: 'openai/gpt-5.5' },
+      { tool: 'codex', model, tokens: 35, matchedKey: 'openai/gpt-5.5' },
     ]);
   });
 
@@ -513,5 +530,93 @@ describe('模型匹配、费用和设置行', () => {
       },
       { model: 'manual-only', source: 'override', hasCatalogPrice: false },
     ]);
+  });
+});
+
+describe('DeepSeek 分时段计价', () => {
+  beforeEach(async () => {
+    harness.request.mockResolvedValue(ok({ ...fullTable(), 'deepseek/deepseek-v4-flash': bareRates, 'deepseek/deepseek-r1': bareRates }));
+    await service.syncIfDue();
+  });
+
+  it('低谷减半，只看模型：官方名、别名、带提供方的写法都一样', () => {
+    for (const model of ['deepseek-v4-flash', 'deepseek/deepseek-v4.1-flash', 'openrouter/deepseek/deepseek-v4.1-flash-1214']) {
+      expect(service.periods(model)).toEqual([{ until: null, threshold: null, offPeak: true }]);
+      const peak = service.cost(model, counts, BASE)!;
+      expect(peak).toBeGreaterThan(0);
+      expect(service.cost(model, counts, { ...BASE, offPeak: true })).toBeCloseTo(peak / 2, 12);
+    }
+    expect(service.state([{ tool: 'dsh', model: 'deepseek/deepseek-v4.1-flash', tokens: 1 }]).rows[0]).toMatchObject({ offPeak: true });
+  });
+
+  it('旧模型、其他厂商和手填的单价不分时段', () => {
+    for (const model of ['deepseek-r1', 'gpt-6.2-sol', 'no-price']) {
+      expect(service.periods(model)[0]!.offPeak).toBe(false);
+    }
+    service.setOverride('deepseek-v4-flash', minimalPrice);
+    expect(service.periods('deepseek-v4-flash')).toEqual([{ until: null, threshold: null, offPeak: false }]);
+    expect(service.cost('deepseek-v4-flash', counts, { ...BASE, offPeak: true })).toBe(service.cost('deepseek-v4-flash', counts, BASE));
+  });
+});
+
+describe('调价以后旧用量仍按旧价', () => {
+  const rates = (input: number, rest: object = {}) => ({ input_cost_per_token: input, output_cost_per_token: 2e-6, ...rest });
+  const tokens: TokenCounts = { uncachedInput: 1_000_000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 0 };
+  const sync = async (models: Record<string, unknown>) => {
+    harness.request.mockResolvedValue(ok({ ...fullTable(), ...models }));
+    await expect(service.syncIfDue(true)).resolves.toEqual({ changed: true });
+  };
+
+  it('同步到新价时记下旧价，到当天 0 点为止；重启后还在，可以改成全部按现价', async () => {
+    harness.used.push('gpt-moved', 'gpt-same');
+    await sync({ 'gpt-moved': rates(1e-6), 'gpt-same': rates(1e-6), 'gpt-unused': rates(1e-6) });
+    expect(harness.changes).toEqual([]); // 内置表换成在线表不算调价
+
+    harness.advance(DAY);
+    await sync({ 'gpt-moved': rates(3e-6), 'gpt-same': rates(1e-6), 'gpt-unused': rates(5e-6) });
+    const until = new Date(START + DAY).setHours(0, 0, 0, 0);
+    expect(harness.changes).toMatchObject([{ model: 'gpt-moved', until }]);
+    expect(harness.log).toHaveBeenCalledWith(expect.stringContaining('gpt-moved'));
+
+    const restarted = new PricingService(harness.deps);
+    await restarted.load();
+    for (const current of [service, restarted]) {
+      expect(current.periods('gpt-moved')).toEqual([
+        { until, threshold: null, offPeak: false }, { until: null, threshold: null, offPeak: false },
+      ]);
+      expect(current.cost('gpt-moved', tokens, BASE)).toBeCloseTo(1, 9);
+      expect(current.cost('gpt-moved', tokens, { ...BASE, period: 1 })).toBeCloseTo(3, 9);
+      expect(current.state([{ tool: 'codex', model: 'gpt-moved', tokens: 1 }]).rows[0]).toMatchObject({
+        per1M: { input: expect.closeTo(3, 9) },
+        priceChange: { until: new Date(until).toISOString(), per1M: { input: expect.closeTo(1, 9) } },
+      });
+    }
+
+    // 手填的单价管全部用量
+    service.setOverride('gpt-moved', minimalPrice);
+    expect(service.periods('gpt-moved')).toHaveLength(1);
+    expect(service.cost('gpt-moved', tokens, BASE)).toBeCloseTo(3, 9);
+    expect(service.state([{ tool: 'codex', model: 'gpt-moved', tokens: 1 }]).rows[0]).toMatchObject({ priceChange: null });
+    service.setOverride('gpt-moved', null);
+
+    service.clearPriceChanges('gpt-moved');
+    expect(harness.changes).toEqual([]);
+    expect(service.periods('gpt-moved')).toHaveLength(1);
+    expect(service.cost('gpt-moved', tokens, BASE)).toBeCloseTo(3, 9);
+  });
+
+  it('只是补全缺的单价、别名换成正式收录、下架，都不算调价', async () => {
+    harness.used.push('gpt-filled', 'gpt-reserve', 'gpt-gone');
+    await sync({ 'gpt-filled': rates(1e-6), 'gpt-5.6-luna': rates(1e-6), 'gpt-gone': rates(1e-6) });
+    await sync({ 'gpt-filled': rates(1e-6, { cache_read_input_token_cost: 1e-7 }), 'gpt-5.6-luna': rates(1e-6), 'gpt-reserve': rates(9e-6) });
+    expect(harness.changes).toEqual([]);
+  });
+
+  it('旧价存不进去时照常换新表', async () => {
+    harness.used.push('gpt-moved');
+    await sync({ 'gpt-moved': rates(1e-6) });
+    harness.deps.store.addPriceChange = () => { throw new Error('disk'); };
+    await sync({ 'gpt-moved': rates(3e-6) });
+    expect(service.cost('gpt-moved', tokens, BASE)).toBeCloseTo(3, 9);
   });
 });

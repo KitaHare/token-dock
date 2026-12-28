@@ -597,6 +597,10 @@ handle(IPC.setPriceOverride, (_e, model, per1M) => {
   if (typeof model !== 'string' || model.length === 0 || model.length > 80 || clean === undefined) throw new Error('单价参数不对');
   return queryCore({ kind: 'setOverride', model, per1M: clean });
 });
+handle(IPC.clearPriceChanges, (_e, model) => {
+  if (typeof model !== 'string' || model.length === 0 || model.length > 80) throw new Error('模型名不对');
+  return queryCore({ kind: 'clearPriceChanges', model });
+});
 on(IPC.closeSettings, () => wm.closeSettings());
 on(IPC.hoverEnter, (_e, id, rect) => isHoverId(id) && isRect(rect) && wm.hoverEnter(id, rect));
 on(IPC.hoverLeave, () => wm.hoverLeave());

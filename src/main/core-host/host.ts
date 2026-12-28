@@ -23,6 +23,7 @@ export interface Pricing extends PricingLookup {
   load(): Promise<void>;
   syncIfDue(force?: boolean): Promise<{ changed: boolean }>;
   setOverride(model: string, rates: PriceRates | null): void;
+  clearPriceChanges(model: string): void;
   state(used: { tool: Tool; model: string; tokens: number; channels?: string[] }[]): PricingState;
 }
 
@@ -373,8 +374,10 @@ export class CoreHost {
       case 'syncPricing':
         await this.syncPricing(true);
         return pricing.state(analytics.usedModels());
-      case 'setOverride': {
-        pricing.setOverride(q.model, perToken(q.per1M));
+      case 'setOverride':
+      case 'clearPriceChanges': {
+        if (q.kind === 'setOverride') pricing.setOverride(q.model, perToken(q.per1M));
+        else pricing.clearPriceChanges(q.model);
         this.computeMetrics();
         this.emit();
         this.deps.pricingChanged?.();

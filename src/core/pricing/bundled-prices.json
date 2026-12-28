@@ -65,6 +65,15 @@
       "maxInputTokens": 1000000,
       "longContext": null
     },
+    "claude-sonnet-latest": {
+      "input": 0.000002,
+      "output": 0.00001,
+      "cacheRead": 1e-7,
+      "cacheWrite": 0.0000025,
+      "cacheWrite1h": 0.000004,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
     "claude-sonnet-4-6": {
       "input": 0.000003,
       "output": 0.000015,
@@ -162,7 +171,25 @@
       "maxInputTokens": 1000000,
       "longContext": null
     },
+    "claude-fable-latest": {
+      "input": 0.000008,
+      "output": 0.00004,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0.00001,
+      "cacheWrite1h": 0.000016,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
     "claude-opus-5-5": {
+      "input": 0.000004,
+      "output": 0.00002,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0.000005,
+      "cacheWrite1h": 0.000008,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "claude-opus-latest": {
       "input": 0.000004,
       "output": 0.00002,
       "cacheRead": 2e-7,
@@ -205,6 +232,375 @@
       "cacheWrite": null,
       "cacheWrite1h": null,
       "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "dashscope/deepseek-v4-flash": {
+      "input": 2e-7,
+      "output": 4e-7,
+      "cacheRead": 4e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "dashscope/deepseek-v4-flash-0731": {
+      "input": 4.4e-7,
+      "output": 0.00000132,
+      "cacheRead": 4.4e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "dashscope/deepseek-v4-pro": {
+      "input": 0.0000024,
+      "output": 0.0000048,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "dashscope/deepseek-v4-pro-0813": {
+      "input": 0.00000132,
+      "output": 0.00000396,
+      "cacheRead": 1.32e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "dashscope/deepseek-v4.1-flash": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-9,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "dashscope/deepseek-v4.1-flash-1017": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-9,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "dashscope/glm-5.1": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 2.6e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 202745,
+      "longContext": null
+    },
+    "dashscope/glm-5.2": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 2.8e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "dashscope/glm-5.3": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 2.8e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "dashscope/glm-5.2-fast-preview": {
+      "input": 0.0000028,
+      "output": 0.0000088,
+      "cacheRead": 5.6e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "dashscope/kimi-k2.7-code": {
+      "input": 9.5e-7,
+      "output": 0.000004,
+      "cacheRead": 1.9e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 229376,
+      "longContext": null
+    },
+    "dashscope/kimi-k3": {
+      "input": 0.000003,
+      "output": 0.000015,
+      "cacheRead": 3e-7,
+      "cacheWrite": 0.000003,
+      "cacheWrite1h": 0.000006,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "dashscope/kimi-k3.1-pro": {
+      "input": 0.000002,
+      "output": 0.00001,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0.000002,
+      "cacheWrite1h": 0.000004,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "dashscope/qwen-coder": {
+      "input": 3e-7,
+      "output": 0.0000015,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "dashscope/qwen3.5-flash": {
+      "input": 1e-7,
+      "output": 4e-7,
+      "cacheRead": null,
+      "cacheWrite": 1.25e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": null
+    },
+    "dashscope/qwen3.5-flash-2026-02-23": {
+      "input": 1e-7,
+      "output": 4e-7,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": null
+    },
+    "dashscope/qwen-max": {
+      "input": 0.0000016,
+      "output": 0.0000064,
+      "cacheRead": 3.2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 30720,
+      "longContext": null
+    },
+    "dashscope/qwen-plus-2025-01-25": {
+      "input": 4e-7,
+      "output": 0.0000012,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 129024,
+      "longContext": null
+    },
+    "dashscope/qwen-plus-2025-04-28": {
+      "input": 4e-7,
+      "output": 0.0000012,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 129024,
+      "longContext": null
+    },
+    "dashscope/qwen-plus-2025-07-14": {
+      "input": 4e-7,
+      "output": 0.0000012,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 129024,
+      "longContext": null
+    },
+    "dashscope/qwen-turbo": {
+      "input": 5e-8,
+      "output": 2e-7,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 129024,
+      "longContext": null
+    },
+    "dashscope/qwen-turbo-2024-11-01": {
+      "input": 5e-8,
+      "output": 2e-7,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "dashscope/qwen-turbo-2025-04-28": {
+      "input": 5e-8,
+      "output": 2e-7,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "dashscope/qwen-turbo-latest": {
+      "input": 5e-8,
+      "output": 2e-7,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "dashscope/qwen3-next-80b-a3b-instruct": {
+      "input": 1.5e-7,
+      "output": 0.0000012,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "dashscope/qwen3-next-80b-a3b-thinking": {
+      "input": 1.5e-7,
+      "output": 0.0000012,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "dashscope/qwen3-vl-235b-a22b-instruct": {
+      "input": 4e-7,
+      "output": 0.0000016,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "dashscope/qwen3-vl-235b-a22b-thinking": {
+      "input": 4e-7,
+      "output": 0.000004,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "dashscope/qwen3-vl-32b-instruct": {
+      "input": 1.6e-7,
+      "output": 6.4e-7,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "dashscope/qwen3-vl-32b-thinking": {
+      "input": 1.6e-7,
+      "output": 0.00000287,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "dashscope/qwen3.7-max": {
+      "input": 0.0000025,
+      "output": 0.0000075,
+      "cacheRead": 5e-7,
+      "cacheWrite": 0.000003125,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": null
+    },
+    "dashscope/qwen3.7-max-2026-06-08": {
+      "input": 0.0000025,
+      "output": 0.0000075,
+      "cacheRead": 5e-7,
+      "cacheWrite": 0.000003125,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": null
+    },
+    "dashscope/qwen3.7-max-2026-05-20": {
+      "input": 0.0000025,
+      "output": 0.0000075,
+      "cacheRead": 5e-7,
+      "cacheWrite": 0.000003125,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": null
+    },
+    "dashscope/qwen3.8-max": {
+      "input": 0.000002,
+      "output": 0.000006,
+      "cacheRead": 2.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": null
+    },
+    "dashscope/qwen4-max": {
+      "input": 0.0000015,
+      "output": 0.0000045,
+      "cacheRead": 7.5e-8,
+      "cacheWrite": 0.000001875,
+      "cacheWrite1h": 0.000003,
+      "maxInputTokens": 991808,
+      "longContext": null
+    },
+    "dashscope/qwen-max-latest": {
+      "input": 0.000002,
+      "output": 0.000006,
+      "cacheRead": 2.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": null
+    },
+    "dashscope/qwen3.8-flash": {
+      "input": 1.5e-7,
+      "output": 4.7e-7,
+      "cacheRead": 1.6e-8,
+      "cacheWrite": 2e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": null
+    },
+    "dashscope/qwen-flash-latest": {
+      "input": 1.5e-7,
+      "output": 4.7e-7,
+      "cacheRead": 1.6e-8,
+      "cacheWrite": 2e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": null
+    },
+    "dashscope/qwen3.8-omni-flash": {
+      "input": 1.5e-7,
+      "output": 4.7e-7,
+      "cacheRead": 1.6e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": null
+    },
+    "dashscope/qwq-plus": {
+      "input": 8e-7,
+      "output": 0.0000024,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 98304,
+      "longContext": null
+    },
+    "dashscope/qwen-audio-3.1-tts-flash": {
+      "input": 2.3e-7,
+      "output": 0.00000187,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": null,
       "longContext": null
     },
     "deepseek/deepseek-chat": {
@@ -1696,6 +2092,22 @@
         "cacheWrite1h": null
       }
     },
+    "gpt-astra-latest": {
+      "input": 0.000008,
+      "output": 0.00004,
+      "cacheRead": 4e-7,
+      "cacheWrite": 0.00001,
+      "cacheWrite1h": null,
+      "maxInputTokens": 922000,
+      "longContext": {
+        "threshold": 272000,
+        "input": 0.000016,
+        "output": 0.00006,
+        "cacheRead": 8e-7,
+        "cacheWrite": 0.00002,
+        "cacheWrite1h": null
+      }
+    },
     "gpt-6-sol": {
       "input": 0.000002,
       "output": 0.00001,
@@ -1728,35 +2140,51 @@
         "cacheWrite1h": null
       }
     },
-    "gpt-5.6": {
-      "input": 0.000004,
-      "output": 0.00002,
-      "cacheRead": 4e-7,
-      "cacheWrite": 0.000005,
+    "gpt-luna-latest": {
+      "input": 1e-7,
+      "output": 5e-7,
+      "cacheRead": 1e-8,
+      "cacheWrite": 1.25e-7,
       "cacheWrite1h": null,
       "maxInputTokens": 922000,
       "longContext": {
         "threshold": 272000,
-        "input": 0.000008,
-        "output": 0.00003,
-        "cacheRead": 8e-7,
-        "cacheWrite": 0.00001,
+        "input": 2e-7,
+        "output": 7.5e-7,
+        "cacheRead": 2e-8,
+        "cacheWrite": 2.5e-7,
+        "cacheWrite1h": null
+      }
+    },
+    "gpt-5.6": {
+      "input": 0.000005,
+      "output": 0.00003,
+      "cacheRead": 5e-7,
+      "cacheWrite": 0.00000625,
+      "cacheWrite1h": null,
+      "maxInputTokens": 922000,
+      "longContext": {
+        "threshold": 272000,
+        "input": 0.00001,
+        "output": 0.000045,
+        "cacheRead": 0.000001,
+        "cacheWrite": 0.0000125,
         "cacheWrite1h": null
       }
     },
     "gpt-5.6-sol": {
-      "input": 0.000004,
-      "output": 0.00002,
-      "cacheRead": 4e-7,
-      "cacheWrite": 0.000005,
+      "input": 0.000005,
+      "output": 0.00003,
+      "cacheRead": 5e-7,
+      "cacheWrite": 0.00000625,
       "cacheWrite1h": null,
       "maxInputTokens": 922000,
       "longContext": {
         "threshold": 272000,
-        "input": 0.000008,
-        "output": 0.00003,
-        "cacheRead": 8e-7,
-        "cacheWrite": 0.00001,
+        "input": 0.00001,
+        "output": 0.000045,
+        "cacheRead": 0.000001,
+        "cacheWrite": 0.0000125,
         "cacheWrite1h": null
       }
     },
@@ -1825,18 +2253,18 @@
       }
     },
     "gpt-daybreak-blue-latest": {
-      "input": 0.000004,
-      "output": 0.00002,
-      "cacheRead": 4e-7,
-      "cacheWrite": 0.000005,
+      "input": 0.000005,
+      "output": 0.00003,
+      "cacheRead": 5e-7,
+      "cacheWrite": 0.00000625,
       "cacheWrite1h": null,
       "maxInputTokens": 922000,
       "longContext": {
         "threshold": 272000,
-        "input": 0.000008,
-        "output": 0.00003,
-        "cacheRead": 8e-7,
-        "cacheWrite": 0.00001,
+        "input": 0.00001,
+        "output": 0.000045,
+        "cacheRead": 0.000001,
+        "cacheWrite": 0.0000125,
         "cacheWrite1h": null
       }
     },
@@ -1969,6 +2397,15 @@
       }
     },
     "gpt-5.4-mini": {
+      "input": 7.5e-7,
+      "output": 0.0000045,
+      "cacheRead": 7.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 272000,
+      "longContext": null
+    },
+    "gpt-mini-latest": {
       "input": 7.5e-7,
       "output": 0.0000045,
       "cacheRead": 7.5e-8,
@@ -2164,6 +2601,720 @@
       "cacheWrite": null,
       "cacheWrite1h": null,
       "maxInputTokens": 32000,
+      "longContext": null
+    },
+    "meta/muse-ember-1.0": {
+      "input": 1e-7,
+      "output": 5e-7,
+      "cacheRead": 4e-9,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": {
+        "threshold": 200000,
+        "input": 3e-7,
+        "output": 0.0000015,
+        "cacheRead": 1.2e-8,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "meta/muse-spark-1.1": {
+      "input": 0.00000125,
+      "output": 0.00000425,
+      "cacheRead": 1.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "meta/muse-spark-1.2": {
+      "input": 0.00000125,
+      "output": 0.00000425,
+      "cacheRead": 1.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "meta/muse-spark-1.2-contributor": {
+      "input": 1e-7,
+      "output": 2e-7,
+      "cacheRead": 2e-9,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "meta/muse-spark-1.3": {
+      "input": 0.00000125,
+      "output": 0.00000425,
+      "cacheRead": 1.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "meta/muse-spark-1.3-contributor": {
+      "input": 1e-7,
+      "output": 2e-7,
+      "cacheRead": 2e-9,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "meta/muse-wonder-1.0": {
+      "input": 0.000004,
+      "output": 0.00002,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "minimax/MiniMax-M2.1": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 3e-8,
+      "cacheWrite": 3.75e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "minimax/MiniMax-M2.1-lightning": {
+      "input": 3e-7,
+      "output": 0.0000024,
+      "cacheRead": 3e-8,
+      "cacheWrite": 3.75e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "minimax/MiniMax-M2.5": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 3e-8,
+      "cacheWrite": 3.75e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "minimax/MiniMax-M2.5-lightning": {
+      "input": 3e-7,
+      "output": 0.0000024,
+      "cacheRead": 3e-8,
+      "cacheWrite": 3.75e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "minimax/MiniMax-M2": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 3e-8,
+      "cacheWrite": 3.75e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 200000,
+      "longContext": null
+    },
+    "minimax/MiniMax-M3": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 512000,
+        "input": 6e-7,
+        "output": 0.0000024,
+        "cacheRead": 1.2e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "minimax/MiniMax-M3.1-Flash": {
+      "input": 1.5e-7,
+      "output": 6e-7,
+      "cacheRead": 1.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "minimax/minimax-latest": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 512000,
+        "input": 6e-7,
+        "output": 0.0000024,
+        "cacheRead": 1.2e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "mistral/codestral-2508": {
+      "input": 3e-7,
+      "output": 9e-7,
+      "cacheRead": 3e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": null
+    },
+    "mistral/codestral-latest": {
+      "input": 3e-7,
+      "output": 9e-7,
+      "cacheRead": 3e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": null
+    },
+    "mistral/codestral-mamba-latest": {
+      "input": 2.5e-7,
+      "output": 2.5e-7,
+      "cacheRead": 2.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": null
+    },
+    "mistral/devstral-small-latest": {
+      "input": 1e-7,
+      "output": 3e-7,
+      "cacheRead": 1e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": null
+    },
+    "mistral/devstral-latest": {
+      "input": 4e-7,
+      "output": 0.000002,
+      "cacheRead": 4e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": null
+    },
+    "mistral/devstral-medium-latest": {
+      "input": 4e-7,
+      "output": 0.000002,
+      "cacheRead": 4e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": null
+    },
+    "mistral/ministral-14b-2512": {
+      "input": 2e-7,
+      "output": 2e-7,
+      "cacheRead": 2e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/ministral-14b-latest": {
+      "input": 2e-7,
+      "output": 2e-7,
+      "cacheRead": 2e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/ministral-3b-2512": {
+      "input": 1e-7,
+      "output": 1e-7,
+      "cacheRead": 1e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "mistral/ministral-3b-latest": {
+      "input": 1e-7,
+      "output": 1e-7,
+      "cacheRead": 1e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "mistral/mistral-medium-3": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 1.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/voxtral-small-2507": {
+      "input": 1e-7,
+      "output": 3e-7,
+      "cacheRead": 1e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 32768,
+      "longContext": null
+    },
+    "mistral/voxtral-small-latest": {
+      "input": 1e-7,
+      "output": 3e-7,
+      "cacheRead": 1e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 32768,
+      "longContext": null
+    },
+    "mistral/zai-glm-5-2": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 1.4e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/deepseek-v4-1-flash-1017": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 7e-9,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/zai-glm-5-3": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 1.4e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/zai-glm-5-3-flash": {
+      "input": 1.5e-7,
+      "output": 5e-7,
+      "cacheRead": 3e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/zai-glm-5-4": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 1.8e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/zai-glm-5": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 1.4e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/zai-glm-latest": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 1.4e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/glm-5-latest-short": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 1.4e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/glm-5-latest": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 1.4e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/glm-5-2": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 1.4e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/magistral-medium-latest": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 1.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/magistral-small-latest": {
+      "input": 1.5e-7,
+      "output": 6e-7,
+      "cacheRead": 1.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/mistral-large-4": {
+      "input": 7e-7,
+      "output": 0.0000021,
+      "cacheRead": 7e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/mistral-large-4-0": {
+      "input": 7e-7,
+      "output": 0.0000021,
+      "cacheRead": 7e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/mistral-5-flash": {
+      "input": 2.1e-7,
+      "output": 6e-7,
+      "cacheRead": 2.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/mistral-5-0-flash": {
+      "input": 2.1e-7,
+      "output": 6e-7,
+      "cacheRead": 2.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/mistral-5-nano": {
+      "input": 1.05e-7,
+      "output": 3e-7,
+      "cacheRead": 1.25e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/mistral-5-0-nano": {
+      "input": 1.05e-7,
+      "output": 3e-7,
+      "cacheRead": 1.25e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/mistral-large-latest": {
+      "input": 7e-7,
+      "output": 0.0000021,
+      "cacheRead": 7e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "mistral/mistral-large-3": {
+      "input": 5e-7,
+      "output": 0.0000015,
+      "cacheRead": 5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/mistral-large-2512": {
+      "input": 5e-7,
+      "output": 0.0000015,
+      "cacheRead": 5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/mistral-medium": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 1.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/mistral-medium-2604": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 1.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/mistral-medium-latest": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 1.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/mistral-medium-3-5": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 1.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/mistral-small": {
+      "input": 1e-7,
+      "output": 3e-7,
+      "cacheRead": 1e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 32000,
+      "longContext": null
+    },
+    "mistral/mistral-small-latest": {
+      "input": 1.5e-7,
+      "output": 6e-7,
+      "cacheRead": 1.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/ministral-3-3b-2512": {
+      "input": 1e-7,
+      "output": 1e-7,
+      "cacheRead": 1e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "mistral/ministral-3-8b-2512": {
+      "input": 1.5e-7,
+      "output": 1.5e-7,
+      "cacheRead": 1.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/ministral-3-14b-2512": {
+      "input": 2e-7,
+      "output": 2e-7,
+      "cacheRead": 2e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/ministral-8b-2512": {
+      "input": 1.5e-7,
+      "output": 1.5e-7,
+      "cacheRead": 1.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/ministral-8b-latest": {
+      "input": 1.5e-7,
+      "output": 1.5e-7,
+      "cacheRead": 1.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/mistral-tiny": {
+      "input": 2.5e-7,
+      "output": 2.5e-7,
+      "cacheRead": 2.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 32000,
+      "longContext": null
+    },
+    "mistral/open-mistral-nemo": {
+      "input": 3e-7,
+      "output": 3e-7,
+      "cacheRead": 3e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 128000,
+      "longContext": null
+    },
+    "mistral/pixtral-large-latest": {
+      "input": 0.000002,
+      "output": 0.000006,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 128000,
+      "longContext": null
+    },
+    "moonshot/kimi-k2.7-code": {
+      "input": 9.5e-7,
+      "output": 0.000004,
+      "cacheRead": 1.9e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "moonshot/kimi-k2.5": {
+      "input": 6e-7,
+      "output": 0.000003,
+      "cacheRead": 1e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "moonshot/kimi-k2.6": {
+      "input": 9.5e-7,
+      "output": 0.000004,
+      "cacheRead": 1.6e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "moonshot/kimi-k3.1-pro": {
+      "input": 0.000002,
+      "output": 0.00001,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0.000002,
+      "cacheWrite1h": 0.000004,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "moonshot/kimi-k3.1-pro-highspeed": {
+      "input": 0.000004,
+      "output": 0.00002,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0.000004,
+      "cacheWrite1h": 0.000008,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "moonshot/kimi-k3": {
+      "input": 0.000003,
+      "output": 0.000015,
+      "cacheRead": 3e-7,
+      "cacheWrite": 0.000003,
+      "cacheWrite1h": 0.000006,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "moonshot/kimi-latest": {
+      "input": 0.000003,
+      "output": 0.000015,
+      "cacheRead": 3e-7,
+      "cacheWrite": 0.000003,
+      "cacheWrite1h": 0.000006,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "moonshot/moonshot-v1-128k": {
+      "input": 0.000002,
+      "output": 0.000005,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "moonshot/moonshot-v1-128k-vision-preview": {
+      "input": 0.000002,
+      "output": 0.000005,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "moonshot/moonshot-v1-32k": {
+      "input": 0.000001,
+      "output": 0.000003,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 32768,
+      "longContext": null
+    },
+    "moonshot/moonshot-v1-32k-vision-preview": {
+      "input": 0.000001,
+      "output": 0.000003,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 32768,
+      "longContext": null
+    },
+    "moonshot/moonshot-v1-8k": {
+      "input": 2e-7,
+      "output": 0.000002,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 8192,
+      "longContext": null
+    },
+    "moonshot/moonshot-v1-8k-vision-preview": {
+      "input": 2e-7,
+      "output": 0.000002,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 8192,
+      "longContext": null
+    },
+    "moonshot/moonshot-v1-auto": {
+      "input": 0.000002,
+      "output": 0.000005,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
       "longContext": null
     },
     "o1": {
@@ -2490,6 +3641,15 @@
       "maxInputTokens": 1000000,
       "longContext": null
     },
+    "vertex_ai/claude-fable-latest": {
+      "input": 0.000008,
+      "output": 0.00004,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0.00001,
+      "cacheWrite1h": 0.000016,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
     "vertex_ai/claude-fable-5@default": {
       "input": 0.00001,
       "output": 0.00005,
@@ -2553,7 +3713,34 @@
       "maxInputTokens": 1000000,
       "longContext": null
     },
+    "vertex_ai/claude-opus-latest": {
+      "input": 0.000004,
+      "output": 0.00002,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0.000005,
+      "cacheWrite1h": 0.000008,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
     "vertex_ai/claude-opus-5-5@default": {
+      "input": 0.000004,
+      "output": 0.00002,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0.000005,
+      "cacheWrite1h": 0.000008,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "vertex_ai/claude-opus-5-6": {
+      "input": 0.000004,
+      "output": 0.00002,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0.000005,
+      "cacheWrite1h": 0.000008,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "vertex_ai/claude-opus-5-6@default": {
       "input": 0.000004,
       "output": 0.00002,
       "cacheRead": 2e-7,
@@ -2906,6 +4093,15 @@
         "cacheWrite": null,
         "cacheWrite1h": null
       }
+    },
+    "vertex_ai/meta/muse-ember-1.1": {
+      "input": 7e-8,
+      "output": 3.5e-7,
+      "cacheRead": 2e-9,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
     },
     "vertex_ai/meta/muse-spark-1.3": {
       "input": 0.00000125,
@@ -3313,6 +4509,369 @@
       "maxInputTokens": 262144,
       "longContext": null
     },
+    "xai/grok-4.20-multi-agent-beta-0309": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-beta-0309-reasoning": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-0309-reasoning": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-beta-0309-non-reasoning": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.3": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.3-latest": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.5": {
+      "input": 0.000002,
+      "output": 0.000006,
+      "cacheRead": 3e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 500000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.000004,
+        "output": 0.000012,
+        "cacheRead": 6e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.5-latest": {
+      "input": 0.000002,
+      "output": 0.000006,
+      "cacheRead": 3e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 500000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.000004,
+        "output": 0.000012,
+        "cacheRead": 6e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-build-latest": {
+      "input": 0.000002,
+      "output": 0.000006,
+      "cacheRead": 3e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 500000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.000004,
+        "output": 0.000012,
+        "cacheRead": 6e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.6": {
+      "input": 0.000002,
+      "output": 0.000006,
+      "cacheRead": 5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 500000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.000004,
+        "output": 0.000012,
+        "cacheRead": 0.000001,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.7": {
+      "input": 0.000002,
+      "output": 0.000006,
+      "cacheRead": 5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 500000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.000004,
+        "output": 0.000012,
+        "cacheRead": 0.000001,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-latest": {
+      "input": 0.000002,
+      "output": 0.000006,
+      "cacheRead": 5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 500000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.000004,
+        "output": 0.000012,
+        "cacheRead": 0.000001,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "zai/glm-5": {
+      "input": 0.000001,
+      "output": 0.0000032,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 200000,
+      "longContext": null
+    },
+    "zai/glm-5.3": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 2.6e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "zai/glm-5.4": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 2.6e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "zai/glm-latest": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 2.6e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "zai/glm-5.3-flash": {
+      "input": 1.5e-7,
+      "output": 5e-7,
+      "cacheRead": 3e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "zai/glm-flash-latest": {
+      "input": 1.5e-7,
+      "output": 5e-7,
+      "cacheRead": 3e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "zai/glm-5v-turbo": {
+      "input": 0.0000012,
+      "output": 0.000004,
+      "cacheRead": 2.4e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 200000,
+      "longContext": null
+    },
+    "zai/glm-5.1": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 2.6e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 200000,
+      "longContext": null
+    },
+    "zai/glm-5-code": {
+      "input": 0.0000012,
+      "output": 0.000005,
+      "cacheRead": 3e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 200000,
+      "longContext": null
+    },
+    "zai/glm-4.7": {
+      "input": 6e-7,
+      "output": 0.0000022,
+      "cacheRead": 1.1e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 200000,
+      "longContext": null
+    },
+    "zai/glm-4.7-flash": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 200000,
+      "longContext": null
+    },
+    "zai/glm-4.6": {
+      "input": 6e-7,
+      "output": 0.0000022,
+      "cacheRead": 1.1e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 200000,
+      "longContext": null
+    },
+    "zai/glm-4.5": {
+      "input": 6e-7,
+      "output": 0.0000022,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 128000,
+      "longContext": null
+    },
+    "zai/glm-4.5v": {
+      "input": 6e-7,
+      "output": 0.0000018,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 128000,
+      "longContext": null
+    },
+    "zai/glm-4.5-x": {
+      "input": 0.0000022,
+      "output": 0.0000089,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 128000,
+      "longContext": null
+    },
+    "zai/glm-4.5-air": {
+      "input": 2e-7,
+      "output": 0.0000011,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 128000,
+      "longContext": null
+    },
+    "zai/glm-4.5-airx": {
+      "input": 0.0000011,
+      "output": 0.0000045,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 128000,
+      "longContext": null
+    },
+    "zai/glm-4-32b-0414-128k": {
+      "input": 1e-7,
+      "output": 1e-7,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 128000,
+      "longContext": null
+    },
+    "zai/glm-4.5-flash": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 128000,
+      "longContext": null
+    },
     "vertex_ai/semantic-ranker-default": {
       "input": 0,
       "output": 0,
@@ -3642,6 +5201,42 @@
       "maxInputTokens": 1000000,
       "longContext": null
     },
+    "volcengine/doubao-seed-2-1-pro-260628": {
+      "input": 8.625e-7,
+      "output": 0.0000043125,
+      "cacheRead": 1.725e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": null
+    },
+    "volcengine/doubao-seed-2-1-pro-260915": {
+      "input": 8.625e-7,
+      "output": 0.0000043125,
+      "cacheRead": 1.725e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1024000,
+      "longContext": null
+    },
+    "volcengine/doubao-seed-2-1-lite-260915": {
+      "input": 1.15e-7,
+      "output": 3.88126e-7,
+      "cacheRead": 2.3e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1024000,
+      "longContext": null
+    },
+    "volcengine/doubao-seed-2-1-turbo-260628": {
+      "input": 4.3125e-7,
+      "output": 0.00000215625,
+      "cacheRead": 8.625e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": null
+    },
     "deepseek-flash": {
       "input": 3e-7,
       "output": 0.0000012,
@@ -3696,6 +5291,15 @@
       "maxInputTokens": 1000000,
       "longContext": null
     },
+    "deepseek/deepseek-flash-latest": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-9,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
     "deepseek/deepseek-v4-flash-vision-exp": {
       "input": 3e-7,
       "output": 0.0000012,
@@ -3713,6 +5317,430 @@
       "cacheWrite1h": null,
       "maxInputTokens": 1000000,
       "longContext": null
+    },
+    "deepseek/deepseek-pro-latest": {
+      "input": 0.00000132,
+      "output": 0.00000396,
+      "cacheRead": 4.4e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/deepseek-v4-pro": {
+      "input": 0.00000174,
+      "output": 0.00000348,
+      "cacheRead": 1.45e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/deepseek-v3.2": {
+      "input": 5.7e-7,
+      "output": 0.00000171,
+      "cacheRead": 1.14e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 96000,
+      "longContext": null
+    },
+    "tencent/ap-guangzhou/deepseek-v3.2": {
+      "input": 2.8e-7,
+      "output": 4.2e-7,
+      "cacheRead": 5.6e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 96000,
+      "longContext": null
+    },
+    "tencent/deepseek-v4-flash": {
+      "input": 1.4e-7,
+      "output": 2.8e-7,
+      "cacheRead": 2.8e-9,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/deepseek-v4-pro-0813": {
+      "input": 0.00000132,
+      "output": 0.00000396,
+      "cacheRead": 4.4e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/deepseek-v4-pro-202606": {
+      "input": 0.00000132,
+      "output": 0.00000396,
+      "cacheRead": 4.4e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/deepseek-v4.1-flash": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-9,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/deepseek-v4.1-flash-1017": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-9,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/deepseek-v4-flash-202605": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-9,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/glm-5.3-flashx": {
+      "input": 3.7e-7,
+      "output": 0.00000125,
+      "cacheRead": 7.5e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/ap-guangzhou/glm-5.3-flashx": {
+      "input": 2.8e-7,
+      "output": 9.7e-7,
+      "cacheRead": 7.9e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/glm-5.3-flash": {
+      "input": 1.5e-7,
+      "output": 5e-7,
+      "cacheRead": 3e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/ap-guangzhou/glm-5.3-flash": {
+      "input": 1.1116e-7,
+      "output": 3.8907e-7,
+      "cacheRead": 3.196e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/glm-5.4": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 2.6e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/ap-guangzhou/glm-5.4": {
+      "input": 0.0000011116,
+      "output": 0.0000038907,
+      "cacheRead": 2.779e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/glm-5.3": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 2.6e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/ap-guangzhou/glm-5.3": {
+      "input": 0.0000011116,
+      "output": 0.0000038907,
+      "cacheRead": 2.779e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/glm-5.2": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 2.6e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/ap-guangzhou/glm-5.2": {
+      "input": 0.00000112,
+      "output": 0.00000392,
+      "cacheRead": 2.8e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/kimi-k3": {
+      "input": 0.000003,
+      "output": 0.000015,
+      "cacheRead": 3e-7,
+      "cacheWrite": 0.000003,
+      "cacheWrite1h": 0.000006,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/ap-guangzhou/kimi-k3": {
+      "input": 0.000002731,
+      "output": 0.000013653,
+      "cacheRead": 2.731e-7,
+      "cacheWrite": 0.000002731,
+      "cacheWrite1h": 0.000005461,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/kimi-k3.1-pro": {
+      "input": 0.000002,
+      "output": 0.00001,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0.000002,
+      "cacheWrite1h": 0.000004,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/ap-guangzhou/kimi-k3.1-pro": {
+      "input": 0.000001775,
+      "output": 0.000009284,
+      "cacheRead": 1.77e-7,
+      "cacheWrite": 0.000001775,
+      "cacheWrite1h": 0.00000355,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/kimi-k3.1-pro-highspeed": {
+      "input": 0.000004,
+      "output": 0.00002,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0.000004,
+      "cacheWrite1h": 0.000008,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/ap-guangzhou/kimi-k3.1-pro-highspeed": {
+      "input": 0.00000355,
+      "output": 0.000018567,
+      "cacheRead": 1.77e-7,
+      "cacheWrite": 0.00000355,
+      "cacheWrite1h": 0.000007099,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/kimi-k2.8-preview": {
+      "input": 0.000001,
+      "output": 0.000004,
+      "cacheRead": 2.5e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/kimi-k2.7-code-highspeed": {
+      "input": 0.0000019,
+      "output": 0.000008,
+      "cacheRead": 3.8e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": null
+    },
+    "tencent/kimi-k2.7-code": {
+      "input": 9.5e-7,
+      "output": 0.000004,
+      "cacheRead": 1.9e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": null
+    },
+    "tencent/kimi-k2.6": {
+      "input": 8.58e-7,
+      "output": 0.000003566,
+      "cacheRead": 1.45e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": null
+    },
+    "tencent/kimi-k2.5": {
+      "input": 6e-7,
+      "output": 0.000003,
+      "cacheRead": 1e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 224000,
+      "longContext": null
+    },
+    "tencent/ap-guangzhou/kimi-k2.5": {
+      "input": 5.6e-7,
+      "output": 0.00000294,
+      "cacheRead": 9.8e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 224000,
+      "longContext": null
+    },
+    "tencent/hy4": {
+      "input": 4.17e-7,
+      "output": 0.0000012505,
+      "cacheRead": 2.1e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 960000,
+      "longContext": null
+    },
+    "tencent/hy4-flash": {
+      "input": 7e-8,
+      "output": 2.81e-7,
+      "cacheRead": 3e-9,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 960000,
+      "longContext": null
+    },
+    "tencent/hy3": {
+      "input": 1.32e-7,
+      "output": 5.28e-7,
+      "cacheRead": 3.3e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 192000,
+      "longContext": null
+    },
+    "tencent/hy4-preview": {
+      "input": 4.17e-7,
+      "output": 0.0000012505,
+      "cacheRead": 2.1e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 960000,
+      "longContext": null
+    },
+    "tencent/minimax-m3": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 512000,
+        "input": 6e-7,
+        "output": 0.0000024,
+        "cacheRead": 1.2e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "tencent/minimax-m4": {
+      "input": 8e-7,
+      "output": 0.0000031,
+      "cacheRead": 5e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/ap-guangzhou/minimax-m4": {
+      "input": 6.95e-7,
+      "output": 0.000002779,
+      "cacheRead": 4.2e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/minimax-m3.1-flash": {
+      "input": 1.5e-7,
+      "output": 6e-7,
+      "cacheRead": 1.5e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "tencent/ap-guangzhou/minimax-m3.1-flash": {
+      "input": 1.39e-7,
+      "output": 5.56e-7,
+      "cacheRead": 1.4e-8,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "xai/grok-4.20-0309-non-reasoning": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-multi-agent-0309": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-build-0.1": {
+      "input": 0.000001,
+      "output": 0.000002,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.000002,
+        "output": 0.000004,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
     },
     "claude-mythos-5": {
       "input": 0.00001,
@@ -3753,6 +5781,33 @@
     "gemini/gemini-robotics-er-2-streaming-preview": {
       "input": 0.000001,
       "output": 0.000005,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "mistral/mistral-small-2603": {
+      "input": 1.5e-7,
+      "output": 6e-7,
+      "cacheRead": 1.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/labs-leanstral-1-5": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/mistral-moderation-2603": {
+      "input": 0,
+      "output": 0,
       "cacheRead": null,
       "cacheWrite": null,
       "cacheWrite1h": null,
@@ -3822,6 +5877,199 @@
       "maxInputTokens": 131072,
       "longContext": null
     },
+    "xai/grok-4.20": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-reasoning": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-reasoning-latest": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-non-reasoning": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-non-reasoning-latest": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-multi-agent": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-multi-agent-latest": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "mistral/mistral-medium-3.5": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 1.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/mistral-vibe-cli-latest": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 1.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/mistral-vibe-cli-with-tools": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 1.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/mistral-vibe-cli-fast": {
+      "input": 1.5e-7,
+      "output": 6e-7,
+      "cacheRead": 1.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "mistral/mistral-code-latest": {
+      "input": 3e-7,
+      "output": 9e-7,
+      "cacheRead": 3e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": null
+    },
+    "mistral/mistral-code-fim-latest": {
+      "input": 3e-7,
+      "output": 9e-7,
+      "cacheRead": 3e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": null
+    },
+    "mistral/mistral-code-agent-latest": {
+      "input": 4e-7,
+      "output": 0.000002,
+      "cacheRead": 4e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": null
+    },
+    "mistral/labs-leanstral-1-5-1": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "zai/glm-5.2": {
+      "input": 0.0000014,
+      "output": 0.0000044,
+      "cacheRead": 2.6e-7,
+      "cacheWrite": 0,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
     "gemini/lyria-3.5-clip-preview": {
       "input": 0,
       "output": 0,
@@ -3879,6 +6127,15 @@
     "vertex_ai/gemini-3.1-flash-tts-preview": {
       "input": 0.000001,
       "output": 0.00002,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": null,
+      "longContext": null
+    },
+    "vertex_ai/gemini-3.5-transcribe": {
+      "input": 0.000002,
+      "output": 0.000012,
       "cacheRead": null,
       "cacheWrite": null,
       "cacheWrite1h": null,
@@ -3957,10 +6214,380 @@
       "maxInputTokens": 131072,
       "longContext": null
     },
+    "xiaomi_mimo/mimo-v2.6-pro": {
+      "input": 4.35e-7,
+      "output": 8.7e-7,
+      "cacheRead": 3.6e-9,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "xiaomi_mimo/mimo-v2.6-flash": {
+      "input": 1.4e-7,
+      "output": 2.8e-7,
+      "cacheRead": 2.8e-9,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "xai/grok-4.20-0309": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-beta": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-beta-0309": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-beta-latest": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-beta-latest-non-reasoning": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-beta-latest-reasoning": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-beta-non-reasoning": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-beta-reasoning": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-experimental-beta-0304": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-experimental-beta-0304-non-reasoning": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-experimental-beta-0304-reasoning": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-experimental-beta-latest": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-experimental-beta-non-reasoning-latest": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-experimental-beta-reasoning-latest": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-multi-agent-beta-latest": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-multi-agent-experimental-beta-0304": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-multi-agent-experimental-beta-latest": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-non-reasoning-gv2": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.20-reasoning-gv2": {
+      "input": 0.00000125,
+      "output": 0.0000025,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.0000025,
+        "output": 0.000005,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-code-fast": {
+      "input": 0.000001,
+      "output": 0.000002,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.000002,
+        "output": 0.000004,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-code-fast-1": {
+      "input": 0.000001,
+      "output": 0.000002,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.000002,
+        "output": 0.000004,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-code-fast-1-0825": {
+      "input": 0.000001,
+      "output": 0.000002,
+      "cacheRead": 2e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.000002,
+        "output": 0.000004,
+        "cacheRead": 4e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
     "vertex_ai/gemini-2.0-flash": {
       "input": 1.5e-7,
       "output": 6e-7,
-      "cacheRead": null,
+      "cacheRead": 3.75e-8,
       "cacheWrite": null,
       "cacheWrite1h": null,
       "maxInputTokens": null,
@@ -3969,7 +6596,7 @@
     "vertex_ai/gemini-2.0-flash-lite": {
       "input": 7.5e-8,
       "output": 3e-7,
-      "cacheRead": null,
+      "cacheRead": 1.875e-8,
       "cacheWrite": null,
       "cacheWrite1h": null,
       "maxInputTokens": null,
@@ -4020,6 +6647,15 @@
       "maxInputTokens": 1000000,
       "longContext": null
     },
+    "vertex_ai/claude-sonnet-latest": {
+      "input": 0.000002,
+      "output": 0.00001,
+      "cacheRead": 1e-7,
+      "cacheWrite": 0.0000025,
+      "cacheWrite1h": 0.000004,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
     "vertex_ai/claude-sonnet-5-5@default": {
       "input": 0.000002,
       "output": 0.00001,
@@ -4029,7 +6665,41 @@
       "maxInputTokens": 1000000,
       "longContext": null
     },
+    "vertex_ai/claude-sonnet-5-6": {
+      "input": 0.000002,
+      "output": 0.00001,
+      "cacheRead": 1e-7,
+      "cacheWrite": 0.0000025,
+      "cacheWrite1h": 0.000004,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "vertex_ai/claude-sonnet-5-6@default": {
+      "input": 0.000002,
+      "output": 0.00001,
+      "cacheRead": 1e-7,
+      "cacheWrite": 0.0000025,
+      "cacheWrite1h": 0.000004,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
     "gpt-6.1-sol": {
+      "input": 0.000002,
+      "output": 0.00001,
+      "cacheRead": 1e-7,
+      "cacheWrite": 0.0000025,
+      "cacheWrite1h": null,
+      "maxInputTokens": 922000,
+      "longContext": {
+        "threshold": 272000,
+        "input": 0.000004,
+        "output": 0.000015,
+        "cacheRead": 2e-7,
+        "cacheWrite": 0.000005,
+        "cacheWrite1h": null
+      }
+    },
+    "gpt-sol-latest": {
       "input": 0.000002,
       "output": 0.00001,
       "cacheRead": 1e-7,
@@ -4079,7 +6749,32 @@
         "cacheWrite1h": null
       }
     },
+    "vertex_ai/grok-latest": {
+      "input": 0.000002,
+      "output": 0.000006,
+      "cacheRead": 5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 524288,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.000004,
+        "output": 0.000012,
+        "cacheRead": 0.000001,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
     "gemini/gemini-nano-banana-2.1": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "gemini/nano-banana-latest": {
       "input": 0.0000015,
       "output": 0.0000075,
       "cacheRead": null,
@@ -4106,6 +6801,15 @@
       "maxInputTokens": 131072,
       "longContext": null
     },
+    "vertex_ai/nano-banana-latest": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 1.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
     "claude-haiku-5-5": {
       "input": 1e-7,
       "output": 5e-7,
@@ -4122,7 +6826,39 @@
         "cacheWrite1h": null
       }
     },
+    "claude-haiku-latest": {
+      "input": 1e-7,
+      "output": 5e-7,
+      "cacheRead": 1e-8,
+      "cacheWrite": 1.25e-7,
+      "cacheWrite1h": 2e-7,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 100000,
+        "input": 5e-7,
+        "output": 0.0000025,
+        "cacheRead": 5e-8,
+        "cacheWrite": 6.25e-7,
+        "cacheWrite1h": null
+      }
+    },
     "vertex_ai/claude-haiku-5-5": {
+      "input": 1e-7,
+      "output": 5e-7,
+      "cacheRead": 1e-8,
+      "cacheWrite": 1.25e-7,
+      "cacheWrite1h": 2e-7,
+      "maxInputTokens": 1000000,
+      "longContext": {
+        "threshold": 100000,
+        "input": 5e-7,
+        "output": 0.0000025,
+        "cacheRead": 5e-8,
+        "cacheWrite": 6.25e-7,
+        "cacheWrite1h": null
+      }
+    },
+    "vertex_ai/claude-haiku-latest": {
       "input": 1e-7,
       "output": 5e-7,
       "cacheRead": 1e-8,
@@ -4182,18 +6918,18 @@
       "longContext": null
     },
     "gemini/gemini-4-argon": {
-      "input": 0.000002,
-      "output": 0.00001,
-      "cacheRead": 1e-7,
+      "input": 0.000004,
+      "output": 0.00002,
+      "cacheRead": 2e-7,
       "cacheWrite": null,
       "cacheWrite1h": null,
       "maxInputTokens": 1048576,
       "longContext": null
     },
     "vertex_ai/gemini-4-argon": {
-      "input": 0.000002,
-      "output": 0.00001,
-      "cacheRead": 1e-7,
+      "input": 0.000004,
+      "output": 0.00002,
+      "cacheRead": 2e-7,
       "cacheWrite": null,
       "cacheWrite1h": null,
       "maxInputTokens": 1048576,
@@ -4218,6 +6954,22 @@
       "longContext": null
     },
     "gpt-6.1-terra": {
+      "input": 0.000001,
+      "output": 0.000005,
+      "cacheRead": 5e-8,
+      "cacheWrite": 0.00000125,
+      "cacheWrite1h": null,
+      "maxInputTokens": 922000,
+      "longContext": {
+        "threshold": 272000,
+        "input": 0.000002,
+        "output": 0.0000075,
+        "cacheRead": 1e-7,
+        "cacheWrite": 0.0000025,
+        "cacheWrite1h": null
+      }
+    },
+    "gpt-terra-latest": {
       "input": 0.000001,
       "output": 0.000005,
       "cacheRead": 5e-8,
@@ -4261,7 +7013,7 @@
         "input": 0.00004,
         "output": 0.00015,
         "cacheRead": 0.000004,
-        "cacheWrite": null,
+        "cacheWrite": 0.00005,
         "cacheWrite1h": null
       }
     },
@@ -4309,18 +7061,18 @@
       "longContext": null
     },
     "gemini/gemini-4-carbon": {
-      "input": 0.000002,
-      "output": 0.00001,
-      "cacheRead": 1e-7,
+      "input": 0.000004,
+      "output": 0.00002,
+      "cacheRead": 2e-7,
       "cacheWrite": null,
       "cacheWrite1h": null,
       "maxInputTokens": 1048576,
       "longContext": null
     },
     "vertex_ai/gemini-4-carbon": {
-      "input": 0.000002,
-      "output": 0.00001,
-      "cacheRead": 1e-7,
+      "input": 0.000004,
+      "output": 0.00002,
+      "cacheRead": 2e-7,
       "cacheWrite": null,
       "cacheWrite1h": null,
       "maxInputTokens": 1048576,
@@ -4361,6 +7113,40 @@
       "cacheWrite1h": null,
       "maxInputTokens": 1048576,
       "longContext": null
+    },
+    "gemini/gemini-helium": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 7.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "gemini/gemini-4-helium": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 7.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "gpt-6.3-astra": {
+      "input": 0.000008,
+      "output": 0.00004,
+      "cacheRead": 4e-7,
+      "cacheWrite": 0.00001,
+      "cacheWrite1h": null,
+      "maxInputTokens": 922000,
+      "longContext": {
+        "threshold": 272000,
+        "input": 0.000016,
+        "output": 0.00006,
+        "cacheRead": 8e-7,
+        "cacheWrite": 0.00002,
+        "cacheWrite1h": null
+      }
     },
     "gpt-6.2-astra": {
       "input": 0.000008,
@@ -4509,6 +7295,298 @@
         "cacheWrite": null,
         "cacheWrite1h": null
       }
+    },
+    "xai/grok-4.7-latest": {
+      "input": 0.000002,
+      "output": 0.000006,
+      "cacheRead": 5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 500000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.000004,
+        "output": 0.000012,
+        "cacheRead": 0.000001,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "xai/grok-4.6-latest": {
+      "input": 0.000002,
+      "output": 0.000006,
+      "cacheRead": 5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 500000,
+      "longContext": {
+        "threshold": 200000,
+        "input": 0.000004,
+        "output": 0.000012,
+        "cacheRead": 0.000001,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "vertex_ai/deepseek-ai/deepseek-v4.1-flash-1017-maas": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-9,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "gemini/gemini-4-live": {
+      "input": 7.5e-7,
+      "output": 0.0000045,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "gemini/gemini-live-1": {
+      "input": 7.5e-7,
+      "output": 0.0000045,
+      "cacheRead": 3.75e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "gemini/gemini-live-duplex-1": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 7.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": null,
+      "longContext": null
+    },
+    "gemini/gemini-nano-banana-3": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "vertex_ai/gemini-robotics-er-2-streaming-preview": {
+      "input": 0.000001,
+      "output": 0.000005,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "gemini-nano-banana-3": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 1.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "vertex_ai/gemini-nano-banana-3": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 1.5e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 131072,
+      "longContext": null
+    },
+    "vertex_ai/gemini-transcribe-1": {
+      "input": 0.00000125,
+      "output": 0.0000075,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "vertex_ai/gemini-transcribe-live-1": {
+      "input": 0.0000025,
+      "output": 0.000015,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 32768,
+      "longContext": null
+    },
+    "meta/muse-ember-1.1": {
+      "input": 7e-8,
+      "output": 3.5e-7,
+      "cacheRead": 2e-9,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "gemini/gemini-transcribe-1": {
+      "input": 0.00000125,
+      "output": 0.0000075,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "gemini/gemini-transcribe-live-1": {
+      "input": 0.0000025,
+      "output": 0.000015,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 32768,
+      "longContext": null
+    },
+    "gpt-6-luna-healthcare": {
+      "input": 1e-7,
+      "output": 5e-7,
+      "cacheRead": 1e-8,
+      "cacheWrite": 1.25e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 922000,
+      "longContext": {
+        "threshold": 272000,
+        "input": 2e-7,
+        "output": 7.5e-7,
+        "cacheRead": 2e-8,
+        "cacheWrite": 2.5e-7,
+        "cacheWrite1h": null
+      }
+    },
+    "gpt-6.1-terra-healthcare": {
+      "input": 0.000001,
+      "output": 0.000005,
+      "cacheRead": 5e-8,
+      "cacheWrite": 0.00000125,
+      "cacheWrite1h": null,
+      "maxInputTokens": 922000,
+      "longContext": {
+        "threshold": 272000,
+        "input": 0.000002,
+        "output": 0.0000075,
+        "cacheRead": 1e-7,
+        "cacheWrite": 0.0000025,
+        "cacheWrite1h": null
+      }
+    },
+    "gpt-6.3-astra-healthcare": {
+      "input": 0.000008,
+      "output": 0.00004,
+      "cacheRead": 4e-7,
+      "cacheWrite": 0.00001,
+      "cacheWrite1h": null,
+      "maxInputTokens": 922000,
+      "longContext": {
+        "threshold": 272000,
+        "input": 0.000016,
+        "output": 0.00006,
+        "cacheRead": 8e-7,
+        "cacheWrite": 0.00002,
+        "cacheWrite1h": null
+      }
+    },
+    "gemini/lyria-4": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "vertex_ai/gemini-decision-2": {
+      "input": 1e-7,
+      "output": 0,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "gemini/gemini-decision-2": {
+      "input": 1e-7,
+      "output": 0,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 262144,
+      "longContext": null
+    },
+    "vertex_ai/gemini-helium": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 7.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
+    "gpt-6.3-astra-law": {
+      "input": 0.000008,
+      "output": 0.00004,
+      "cacheRead": 4e-7,
+      "cacheWrite": 0.00001,
+      "cacheWrite1h": null,
+      "maxInputTokens": 922000,
+      "longContext": {
+        "threshold": 272000,
+        "input": 0.000016,
+        "output": 0.00006,
+        "cacheRead": 8e-7,
+        "cacheWrite": 0.00002,
+        "cacheWrite1h": null
+      }
+    },
+    "claude-opus-5-6": {
+      "input": 0.000004,
+      "output": 0.00002,
+      "cacheRead": 2e-7,
+      "cacheWrite": 0.000005,
+      "cacheWrite1h": 0.000008,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "claude-sonnet-5-6": {
+      "input": 0.000002,
+      "output": 0.00001,
+      "cacheRead": 1e-7,
+      "cacheWrite": 0.0000025,
+      "cacheWrite1h": 0.000004,
+      "maxInputTokens": 1000000,
+      "longContext": null
+    },
+    "gpt-6.2-cyber": {
+      "input": 0.00004,
+      "output": 0.0002,
+      "cacheRead": 0.000002,
+      "cacheWrite": 0.00005,
+      "cacheWrite1h": null,
+      "maxInputTokens": 922000,
+      "longContext": {
+        "threshold": 272000,
+        "input": 0.00008,
+        "output": 0.0003,
+        "cacheRead": 0.000004,
+        "cacheWrite": 0.0001,
+        "cacheWrite1h": null
+      }
+    },
+    "vertex_ai/gemini-helium-cyber-permissive": {
+      "input": 0.0000015,
+      "output": 0.0000075,
+      "cacheRead": 7.5e-8,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 1048576,
+      "longContext": null
     }
   }
 }

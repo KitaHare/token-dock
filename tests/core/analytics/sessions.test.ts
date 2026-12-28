@@ -39,8 +39,8 @@ it('按最近的根或子会话活动排序，列出全部运行中的会话（�
       event('other-tool-reply', now - 40, 'different-model', 400, { tool: 'codex', sessionId: 'with-child' }),
     ]);
 
-    const pricing = fakePricing({ contextLimit: (tool, model) =>
-      tool === 'claude' && model === 'root-model' ? 1_000_000 : null });
+    const pricing = fakePricing({ contextLimit: (model) =>
+      model === 'root-model' ? 1_000_000 : null });
     const result = getActiveSessions(store, pricing, 'claude', now);
     expect(result.total).toBe(6);
     expect(result.list.map(({ sessionId }) => sessionId)).toEqual(['newest', 'with-child', 'explicit', 'fallback', 'missing', 'boundary']);
@@ -199,7 +199,7 @@ it('Gemini 孙会话的活动和用量算到根会话，上下文只看根会话
     ]);
 
     expect(runningRoots(store, 'antigravity', now)).toEqual([{ sessionId: 'root', lastActiveAt: now - 1 }]);
-    const pricing = fakePricing({ contextLimit: (tool, model) => tool === 'antigravity' && model === 'root-model' ? 1_000_000 : null });
+    const pricing = fakePricing({ contextLimit: (model) => model === 'root-model' ? 1_000_000 : null });
     expect(getActiveSessions(store, pricing, 'antigravity', now)).toEqual({
       total: 1,
       list: [{

@@ -9,6 +9,8 @@ type PriceEntries = [string, StoredPrice][];
 export interface PriceCatalog {
   fetchedAt: number | null;
   models: ReadonlyMap<string, ModelPrice>;
+  /** 小写的条目名 → 原来的条目名：日志里的 minimax-m3 能配上 minimax/MiniMax-M3。 */
+  names: ReadonlyMap<string, string>;
 }
 
 const SCHEMA_VERSION = 1;
@@ -152,7 +154,12 @@ export function makeCatalog(entries: PriceEntries, fetchedAt: number | null): Pr
       models.set(model, { base, maxInputTokens, longContext: { threshold, rates } });
     }
   }
-  return { fetchedAt, models };
+  const names = new Map<string, string>();
+  for (const model of models.keys()) {
+    const name = model.toLowerCase();
+    if (!names.has(name)) names.set(name, model);
+  }
+  return { fetchedAt, models, names };
 }
 
 export function readCachedCatalog(raw: unknown): PriceCatalog | null {

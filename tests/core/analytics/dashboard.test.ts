@@ -4,7 +4,7 @@ import { PricingService } from '../../../src/core/pricing';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import type { PricingLookup } from '../../../src/core/types';
 import type { TrendsQuery } from '../../../src/shared/contracts';
-import { billableTokens, event, fakePricing } from './fixtures';
+import { billableTokens, event, fakePricing, withThreshold } from './fixtures';
 
 let store: UsageStore;
 
@@ -40,7 +40,7 @@ it('从全部历史算概览、热力图、占比，退路同时排除 Gemini �
     event('five-minute-gap', november(24, 0, 7), 'neon', 70, { tool: 'antigravity' }),
     event('six-minute-gap', november(24, 0, 13), 'claude-alpha', 10),
   ]);
-  const pricing = fakePricing({ cost: (_tool, model, counts) => {
+  const pricing = fakePricing({ cost: (model, counts) => {
     if (model === 'codex-auto-review') return null;
     return billableTokens(counts) * (model === 'claude-alpha' ? 2 : model === 'neon' ? 3 : 1);
   } });
@@ -103,13 +103,13 @@ it('先按每个请求的输入分档，再按组加总五类 token 并使用当
     event('above-again', sameDay + 400, 'tiered', 120, { tool, cacheWrite5m: 10, output: 2 }),
     event('unpriced', november(23), 'unlisted', 111, { tool }),
   ]);
-  const cost = vi.fn<PricingLookup['cost']>((_tool, model, counts, long) =>
+  const cost = vi.fn<PricingLookup['cost']>((model, counts, { longContext: long }) =>
     model === 'unlisted' ? null : billableTokens(counts) * (long ? 3 : 1));
-  const options = deps(fakePricing({ threshold: (_tool, model) => model === 'tiered' ? 100 : null, cost }));
+  const options = deps(fakePricing({ periods: (model) => withThreshold(model === 'tiered' ? 100 : null), cost }));
   expect(getOverview(options).totalCost).toEqual({ usd: 1940, unpricedModels: ['unlisted'], unknownTokens: 0 });
-  expect(cost.mock.calls.filter((call) => call[1] === 'tiered')).toEqual([
-    ['codex', 'tiered', { uncachedInput: 100, cacheWrite5m: 6, cacheWrite1h: 4, cacheRead: 8, output: 1012 }, false],
-    ['codex', 'tiered', { uncachedInput: 211, cacheWrite5m: 12, cacheWrite1h: 3, cacheRead: 5, output: 39 }, true],
+  expect(cost.mock.calls.filter((call) => call[0] === 'tiered')).toEqual([
+    ['tiered', { uncachedInput: 100, cacheWrite5m: 6, cacheWrite1h: 4, cacheRead: 8, output: 1012 }, { period: 0, longContext: false, offPeak: false }],
+    ['tiered', { uncachedInput: 211, cacheWrite5m: 12, cacheWrite1h: 3, cacheRead: 5, output: 39 }, { period: 0, longContext: true, offPeak: false }],
   ]);
   expect(getShare(options, '7d')).toMatchObject({
     totalTokens: 1511, totalCost: { usd: 1940, unpricedModels: ['unlisted'] },
@@ -209,7 +209,7 @@ it.each(trendFixtures)('$range 柱状和折线按本地日或周统计全部系�
     event('gamma', november(23, 11), 'gamma', 80, { tool: 'antigravity' }),
     event('out-of-range', november(26, 0), 'claude-alpha', 999),
   ]);
-  const options = deps(fakePricing({ cost: (_tool, model, counts) =>
+  const options = deps(fakePricing({ cost: (model, counts) =>
     model === 'beta' ? null : billableTokens(counts) * (model === 'gamma' ? 3 : 2) }));
   const trend = sharedTrend(options, { range, groupBy: 'model' });
   const legend = [{ id: 'claude-alpha', tokens: alpha }, { id: 'beta', tokens: 250 }, { id: 'gamma', tokens: 80 }]
@@ -327,41 +327,42 @@ it('Claude Code 用不同模型时，概览和趋势都按模型名归厂商', (
   store.upsertEvents([
     event('cc-ds', november(24), 'deepseek-v4-flash', 50),
     event('cc-claude', november(24), 'claude-opus-5-5', 30),
-    event('cc-other', november(24), 'glm-5', 10),
+    event('cc-glm', november(24), 'glm-5', 10),
   ]);
   const byVendor = [
     { id: 'deepseek', tool: 'deepseek', tokens: 50 },
     { id: 'claude', tool: 'claude', tokens: 30 },
-    { id: 'other', tool: 'other', tokens: 10 },
+    { id: 'glm', tool: 'glm', tokens: 10 },
   ];
   const overview = getOverview(deps());
   expect(overview.byTool).toMatchObject(byVendor);
   expect(overview.byModel.find(({ id }) => id === 'deepseek-v4-flash')?.tool).toBe('deepseek');
   const trends = sharedTrend(deps(), { groupBy: 'tool', range: '7d' });
   expect(trends.series).toMatchObject(byVendor);
-  expect(trends.bars.at(-2)?.bySeries).toEqual({ deepseek: 50, claude: 30, other: 10 });
+  expect(trends.bars.at(-2)?.bySeries).toEqual({ deepseek: 50, claude: 30, glm: 10 });
 });
 
-it('按工具按模型厂商分：Zed 的用量按模型名归到 DeepSeek、Claude、GPT、Gemini 或其他，趋势图同样分', () => {
+it('按工具按模型厂商分：Zed 的用量按模型名归到 DeepSeek、Claude、GPT、通义千问等，认不出的算其他，趋势图同样分', () => {
   store.upsertEvents([
     event('cc', november(24), 'claude-opus-5-5', 100),
     event('z-ds', november(24), 'deepseek/deepseek-v4-flash', 50, { tool: 'zed' }),
     event('z-claude', november(24), 'claude-sonnet-4-6', 30, { tool: 'zed' }),
     event('z-gpt', november(24), 'gpt-5.5', 20, { tool: 'zed' }),
     event('z-gemini', november(24), 'gemini-3.1-pro-preview', 10, { tool: 'zed' }),
-    event('z-other', november(24), 'qwen/qwen3-coder', 5, { tool: 'zed' }),
+    event('z-qwen', november(24), 'qwen/qwen3-coder', 5, { tool: 'zed' }),
+    event('z-other', november(24), 'zed-unknown', 2, { tool: 'zed' }),
   ]);
   const overview = getOverview(deps());
   expect(overview.byTool.map(({ id, tool, tokens }) => [id, tool, tokens])).toEqual([
-    ['claude', 'claude', 130], ['deepseek', 'deepseek', 50], ['codex', 'codex', 20], ['gemini', 'gemini', 10], ['other', 'other', 5],
+    ['claude', 'claude', 130], ['deepseek', 'deepseek', 50], ['codex', 'codex', 20], ['gemini', 'gemini', 10], ['qwen', 'qwen', 5], ['other', 'other', 2],
   ]);
   expect(overview.byModel.find(({ id }) => id === 'deepseek/deepseek-v4-flash')?.tool).toBe('deepseek');
   const trends = sharedTrend(deps(), { groupBy: 'tool', range: '7d' });
-  expect(trends.series.map(({ id }) => id)).toEqual(['claude', 'deepseek', 'codex', 'gemini', 'other']);
+  expect(trends.series.map(({ id }) => id)).toEqual(['claude', 'deepseek', 'codex', 'gemini', 'qwen', 'other']);
   expect(trends.bars.at(-2)).toEqual({
-    start: '2026-11-24', totalTokens: 215, costUsd: 215,
-    bySeries: { claude: 130, deepseek: 50, codex: 20, gemini: 10, other: 5 },
-    costBySeries: { claude: 130, deepseek: 50, codex: 20, gemini: 10, other: 5 },
+    start: '2026-11-24', totalTokens: 217, costUsd: 217,
+    bySeries: { claude: 130, deepseek: 50, codex: 20, gemini: 10, qwen: 5, other: 2 },
+    costBySeries: { claude: 130, deepseek: 50, codex: 20, gemini: 10, qwen: 5, other: 2 },
   });
   expect(usedModels(store)).toContainEqual({ tool: 'zed', model: 'deepseek/deepseek-v4-flash', tokens: 50 });
 });
@@ -373,7 +374,7 @@ it('没写模型名的用量照常计入，但不算「没单价的模型」，�
     event('gemini-unknown', november(24, 14), 'gemini-model-0', 20, { tool: 'antigravity' }),
     event('unpriced', november(24, 15), 'unlisted', 10, { tool: 'codex' }),
   ]);
-  const pricing = fakePricing({ cost: (_tool, model, counts) => (model === 'claude-alpha' ? billableTokens(counts) : null) });
+  const pricing = fakePricing({ cost: (model, counts) => (model === 'claude-alpha' ? billableTokens(counts) : null) });
   const overview = getOverview(deps(pricing));
   expect(overview.totalTokens).toBe(160);
   expect(overview.totalCost).toEqual({ usd: 100, unpricedModels: ['unlisted'], unknownTokens: 50 });
@@ -402,7 +403,7 @@ it.each([
     event('unpriced', november(25), 'codex-auto-review', 10, { tool: 'codex' }),
     event('tomorrow', november(26, 0), 'claude-alpha', 1000),
   ]);
-  const options = deps(fakePricing({ cost: (_tool, model, counts) =>
+  const options = deps(fakePricing({ cost: (model, counts) =>
     model === 'codex-auto-review' ? null : billableTokens(counts) * (model === 'gpt' ? 1 : 2) }));
   const share = getShare(options, range);
   const tokens = alpha + 80;
@@ -457,7 +458,7 @@ it('费用合计为正时免费项占 0%，返回的明细只含聚合字段', (
     event('paid', november(25), 'claude-alpha', 60, { sessionId: 'synthetic-id' }),
     event('free', november(25), 'deepseek-v4-flash', 40, { tool: 'zed' }),
   ]);
-  const options = deps(fakePricing({ cost: (_tool, model, counts) => model === 'claude-alpha' ? billableTokens(counts) : 0 }));
+  const options = deps(fakePricing({ cost: (model, counts) => model === 'claude-alpha' ? billableTokens(counts) : 0 }));
   const paid = { tool: 'claude', tokens: 60, sharePercent: 60, costUsd: 60, costSharePercent: 100, unpricedModels: [], unknownTokens: 0 };
   const free = { tool: 'deepseek', tokens: 40, sharePercent: 40, costUsd: 0, costSharePercent: 0, unpricedModels: [], unknownTokens: 0 };
   expect(getShare(options, '1d')).toEqual({
@@ -477,12 +478,12 @@ it('解耦维度：同一客户端跑多厂商模型、同一工具混用官方�
     event('dsh-kimi', november(25), 'moonshot/kimi-k2', 50, { tool: 'dsh', channel: 'commandcode' }),
     event('dsh-direct', november(25), 'deepseek/deepseek-v4.1-flash', 50, { tool: 'dsh' }),
   ]);
-  const options = deps(fakePricing({ cost: (_tool, _model, counts) => billableTokens(counts) }));
+  const options = deps(fakePricing({ cost: (_model, counts) => billableTokens(counts) }));
   const overview = getOverview(options);
   expect(overview.byTool.map(({ id, tokens }) => [id, tokens])).toEqual([
     ['deepseek', 250],
     ['claude', 100],
-    ['other', 50],
+    ['kimi', 50],
   ]);
   expect(overview.byHarness.map(({ id, tokens }) => [id, tokens])).toEqual([
     ['dsh', 300],
@@ -560,8 +561,7 @@ it('同名模型按总用量最多的厂商归家，按用量最多的原始工�
     event('tie-z', november(25), 'claude-fixture', 5, { tool: 'zed' }),
     event('tie-c', november(25), 'claude-fixture', 5),
   ]);
-  const pricing = fakePricing({ resolve: (tool, model) => {
-    if (tool !== (model === 'claude-alpha' ? 'codex' : 'claude')) return null;
+  const pricing = fakePricing({ resolve: (model) => {
     const base = { output: 1, input: 1, cacheRead: null, cacheWrite: null, cacheWrite1h: null };
     return { source: 'litellm', matchedKey: model, price: { base, maxInputTokens: null, longContext: null } };
   } });
@@ -581,7 +581,7 @@ it('自定义日期区间支持单日、多日与超 90 天按周汇总，并拒
     event('d3', november(24), 'claude-alpha', 10),
     event('after', november(25), 'claude-alpha', 90),
   ]);
-  const options = deps(fakePricing({ cost: (_tool, model, counts) => (model === 'claude-alpha' ? 2 : 3) * billableTokens(counts) }));
+  const options = deps(fakePricing({ cost: (model, counts) => (model === 'claude-alpha' ? 2 : 3) * billableTokens(counts) }));
 
   // 3 天自定义区间：只含 22–24 日，不含 20 日和 25 日
   const share3 = getShare(options, 'custom', { from: '2026-11-22', to: '2026-11-24' });
@@ -629,4 +629,36 @@ it('自定义日期区间支持单日、多日与超 90 天按周汇总，并拒
   expect(() => getShare(options, 'custom')).toThrow();
   expect(() => getShare(options, 'custom', { from: '2026-11-25', to: '2026-11-22' })).toThrow();
   expect(() => getTrends(options, { groupBy: 'tool', chart: 'bars', range: 'custom', from: '2026-02-30', to: '2026-03-01' })).toThrow();
+});
+
+it('调过价、分高峰低谷的模型，概览、趋势、百分比、按通道算出的费用一致', () => {
+  const until = Date.UTC(2026, 10, 24);
+  // 2026-11-23 是周一、24 是周二；按 UTC 取时刻，和本机时区无关
+  const at = (day: number, hour: number) => Date.UTC(2026, 10, day, hour);
+  const rows: [string, number, number, number][] = [
+    // 键、时间、token、应得单价（旧价 1、新价 10，低谷减半）
+    ['old-off', at(22, 12), 100, 0.5],
+    ['old-peak', at(23, 7), 10, 1],
+    ['new-peak', at(24, 7), 20, 10],
+    ['new-off', at(24, 5), 40, 5],
+  ];
+  store.upsertEvents(rows.flatMap(([key, ts, tokens]) => [
+    event(key, ts, 'deepseek-x', tokens, { tool: 'dsh' }),
+    event(`${key}-relay`, ts, 'deepseek-x', tokens, { tool: 'dsh', channel: 'relay' }),
+  ]));
+  const pricing = fakePricing({
+    periods: () => [{ until, threshold: null, offPeak: true }, { until: null, threshold: null, offPeak: true }],
+    cost: (_model, counts, { period, offPeak }) => billableTokens(counts) * (period === 0 ? 1 : 10) * (offPeak ? 0.5 : 1),
+  });
+  const half = rows.reduce((sum, [, , tokens, rate]) => sum + tokens * rate, 0);
+  const options = deps(pricing);
+  const overview = getOverview(options);
+  const share = getShare(options, '7d');
+  const trends = getTrends(options, { range: '7d', groupBy: 'model', chart: 'bars' });
+  for (const usd of [overview.totalCost.usd, share.totalCost.usd, trends.series[0]!.costUsd, trends.bars.reduce((sum, bar) => sum + (bar.costUsd ?? 0), 0)]) {
+    expect(usd).toBeCloseTo(half * 2, 9);
+  }
+  for (const { byChannel } of [overview, share]) {
+    expect(byChannel.map(({ id, costUsd }) => [id, costUsd]).sort()).toEqual([['direct:dsh', half], ['relay', half]]);
+  }
 });

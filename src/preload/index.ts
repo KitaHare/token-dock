@@ -39,6 +39,7 @@ const api: TokenDockApi = {
   getPricing: () => ipcRenderer.invoke(IPC.getPricing),
   syncPricing: () => ipcRenderer.invoke(IPC.syncPricing),
   setPriceOverride: (model, per1M) => ipcRenderer.invoke(IPC.setPriceOverride, model, per1M),
+  clearPriceChanges: (model) => ipcRenderer.invoke(IPC.clearPriceChanges, model),
   onPricingChanged: (cb) => subscribe(IPC.pricingChanged, cb),
   onSettingsTab: (cb) => subscribe(IPC.settingsTab, cb),
   getClaudePlugin: () => ipcRenderer.invoke(IPC.getClaudePlugin),

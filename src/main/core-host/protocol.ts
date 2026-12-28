@@ -32,7 +32,8 @@ export type CoreQuery =
   | { kind: 'share'; range: ShareRange; custom?: CustomDateRange }
   | { kind: 'pricing' }
   | { kind: 'syncPricing' }
-  | { kind: 'setOverride'; model: string; per1M: ModelPriceRow['per1M'] };
+  | { kind: 'setOverride'; model: string; per1M: ModelPriceRow['per1M'] }
+  | { kind: 'clearPriceChanges'; model: string };
 
 export type CoreQueryResult = OverviewData | TrendsData | ShareData | PricingState;
 

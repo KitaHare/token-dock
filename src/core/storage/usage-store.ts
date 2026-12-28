@@ -1,8 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { MIN_EVENT_TS } from '../event-time';
 import { sanitizeStoredTitle, sanitizeTitle } from '../ingest/title';
-import type { BalanceReading, PriceOverride, PriceRates, QuotaProvider, QuotaReading, QuotaStore, ResetCreditsReading, SessionInfo, TokenCounts, Tool, UsageEvent } from '../types';
+import type { BalanceReading, ModelPrice, PriceChange, PriceOverride, PricePeriod, PriceTier, PriceRates, QuotaProvider, QuotaReading, QuotaStore, ResetCreditsReading, SessionInfo, TokenCounts, Tool, UsageEvent } from '../types';
 import { MODEL_ALIASES } from '../../shared/models';
+import { offPeakSql } from '../pricing/off-peak';
 
 export interface FileCursor {
   path: string;
@@ -28,6 +29,9 @@ export interface TokenSums {
 
 type UsageModel = { tool: Tool; model: string };
 
+/** 要分档算价的模型；只有一段、没有阶梯、不分时段的不用列。 */
+export type PriceSplit = UsageModel & { periods: readonly PricePeriod[] };
+
 interface UsageScope {
   from: number;
   to: number;
@@ -37,22 +41,60 @@ interface UsageScope {
 
 interface UsageBucket extends UsageModel, TokenCounts {
   bucket: number;
-  longContext: 0 | 1;
+  tier: PriceTier;
   events: number;
 }
 
 export interface UsageChannelRow extends UsageModel, TokenCounts {
   channel: string;
-  longContext: 0 | 1;
+  tier: PriceTier;
   events: number;
 }
 
 export interface UsageNullChannelRow extends UsageModel, TokenCounts {
-  longContext: 0 | 1;
+  tier: PriceTier;
   events: number;
 }
 
 const inputTokens = '(uncachedInput + cacheWrite5m + cacheWrite1h + cacheRead)';
+
+type SqlParams = Record<string, number | bigint | string>;
+
+/** 把一条用量属于哪一档算成一个整数：时间段 × 4 + 低谷 × 2 + 长上下文。id 用来区分参数名。 */
+function tierSql(periods: readonly PricePeriod[], id: string, params: SqlParams): string {
+  const codes = periods.map(({ threshold, offPeak }, i) => {
+    let code = String(i * 4);
+    if (offPeak) code += ` + 2 * ${offPeakSql('ts')}`;
+    if (threshold !== null) {
+      params[`threshold${id}_${i}`] = threshold;
+      code += ` + (${inputTokens} > :threshold${id}_${i})`;
+    }
+    return code;
+  });
+  const whens = periods.slice(0, -1).map(({ until }, i) => {
+    params[`until${id}_${i}`] = until!;
+    return `WHEN ts < :until${id}_${i} THEN ${codes[i]}`;
+  });
+  return whens.length === 0 ? codes[0]! : `CASE ${whens.join(' ')} ELSE ${codes.at(-1)} END`;
+}
+
+/** 同一句 SQL 里有多个模型时，按模型各用各的分档。 */
+function tierSqlOf(splits: readonly PriceSplit[], params: SqlParams): string {
+  if (splits.length === 0) return '0';
+  const whens = splits.map(({ tool, model, periods }, i) => {
+    params[`splitTool${i}`] = tool;
+    params[`splitModel${i}`] = model;
+    return `WHEN tool = :splitTool${i} AND model = :splitModel${i} THEN (${tierSql(periods, String(i), params)})`;
+  });
+  return `CASE ${whens.join(' ')} ELSE 0 END`;
+}
+
+const FLAT_TIER: PriceTier = { period: 0, longContext: false, offPeak: false };
+
+function withTier<T extends { tierCode: number }>(row: T): Omit<T, 'tierCode'> & { tier: PriceTier } {
+  const { tierCode, ...rest } = row;
+  return { ...rest, tier: { period: tierCode >> 2, offPeak: (tierCode & 2) !== 0, longContext: (tierCode & 1) !== 0 } };
+}
 
 function usageRange(geminiIncluded: boolean, fullHistory = false): string {
   // 扫全部历史时按 (工具, 模型, 时间) 的覆盖索引读：分组前的排序快三成（30 万行压测，审查第 1 轮后加）
@@ -159,6 +201,11 @@ const sessionMerge = ['title', 'lastModel', 'contextTokens', 'contextLimit'].map
 const modelTsIndex = 'CREATE INDEX IF NOT EXISTS usage_events_model_ts ON usage_events(tool, model, ts, uncachedInput, cacheWrite5m, cacheWrite1h, cacheRead, output);';
 /** 外接通道专用部分覆盖索引（仅索引 channel 非空的行，不影响主路径性能与旧版 v4 兼容）。 */
 const channelTsIndex = 'CREATE INDEX IF NOT EXISTS usage_events_channel_ts ON usage_events(channel, tool, model, ts, uncachedInput, cacheWrite5m, cacheWrite1h, cacheRead, output) WHERE channel IS NOT NULL;';
+
+/** 价格表里变过的单价（until 之前的用量仍按旧价算）；后来加的表，每次打开都补，旧版本不认识也不受影响。 */
+const priceChangesTable = `CREATE TABLE IF NOT EXISTS price_changes (
+  model TEXT NOT NULL, until INTEGER NOT NULL, price TEXT NOT NULL, PRIMARY KEY (model, until)
+) STRICT, WITHOUT ROWID;`;
 
 const schemaV4 = `
   CREATE INDEX IF NOT EXISTS usage_events_tool_ts ON usage_events(tool, ts);
@@ -305,6 +352,7 @@ export class UsageStore implements QuotaStore {
       const eventColumnsSet = new Set(db.prepare('PRAGMA table_info(usage_events)').all().map((c) => (c as { name: string }).name));
       if (!eventColumnsSet.has('channel')) db.exec('ALTER TABLE usage_events ADD COLUMN channel TEXT;');
       db.exec(channelTsIndex);
+      db.exec(priceChangesTable);
       db.exec('CREATE INDEX IF NOT EXISTS sessions_parent ON sessions (tool, parentSessionId)');
       // 旧库里 Codex 子代理的子代理存的是直接上级，逐层往上挪到根会话（上级绕成圈的不动）
       const liftNested = db.prepare(`
@@ -613,58 +661,40 @@ export class UsageStore implements QuotaStore {
   /** 按外接通道（channel 非空）汇总范围用量，走部分覆盖索引，不影响大库主路径性能。 */
   usageByChannel(
     scope: UsageScope,
-    thresholds: readonly (UsageModel & { threshold: number })[],
+    splits: readonly PriceSplit[],
   ): UsageChannelRow[] {
-    const params: Record<string, number | string> = { from: scope.from, to: scope.to };
+    const params: SqlParams = { from: scope.from, to: scope.to };
     const filter = scope.geminiIncluded ? '' : " AND tool != 'antigravity'";
-    let longExpr = '0';
-    if (thresholds.length > 0) {
-      const whens = thresholds.map(({ tool, model, threshold }, i) => {
-        params[`t${i}`] = tool;
-        params[`m${i}`] = model;
-        params[`th${i}`] = threshold;
-        return `WHEN tool = :t${i} AND model = :m${i} THEN (${inputTokens} > :th${i})`;
-      });
-      longExpr = `CASE ${whens.join(' ')} ELSE 0 END`;
-    }
-    return this.db.prepare(`
-      SELECT channel, tool, model, ${longExpr} AS longContext, ${billableTokenSums}, COUNT(*) AS events
+    const rows = this.db.prepare(`
+      SELECT channel, tool, model, ${tierSqlOf(splits, params)} AS tierCode, ${billableTokenSums}, COUNT(*) AS events
       FROM usage_events INDEXED BY usage_events_channel_ts
       WHERE channel IS NOT NULL AND ts >= :from AND ts < :to${filter}
-      GROUP BY channel, tool, model, longContext
-    `).all(params) as unknown as UsageChannelRow[];
+      GROUP BY channel, tool, model, tierCode
+    `).all(params) as unknown as (Omit<UsageChannelRow, 'tier'> & { tierCode: number })[];
+    return rows.map(withTier);
   }
 
   /** 仅当某个工具在区间内同时存在带通道与未带通道事件时，补查其未带通道部分。 */
   usageNullChannelForTool(
     scope: UsageScope,
     tool: Tool,
-    thresholds: readonly (UsageModel & { threshold: number })[],
+    splits: readonly PriceSplit[],
   ): UsageNullChannelRow[] {
-    const params: Record<string, number | string> = { from: scope.from, to: scope.to, tool };
-    const toolThresholds = thresholds.filter((item) => item.tool === tool);
-    let longExpr = '0';
-    if (toolThresholds.length > 0) {
-      const whens = toolThresholds.map(({ model, threshold }, i) => {
-        params[`m${i}`] = model;
-        params[`th${i}`] = threshold;
-        return `WHEN model = :m${i} THEN (${inputTokens} > :th${i})`;
-      });
-      longExpr = `CASE ${whens.join(' ')} ELSE 0 END`;
-    }
-    return this.db.prepare(`
-      SELECT tool, model, ${longExpr} AS longContext, ${billableTokenSums}, COUNT(*) AS events
+    const params: SqlParams = { from: scope.from, to: scope.to, tool };
+    const rows = this.db.prepare(`
+      SELECT tool, model, ${tierSqlOf(splits.filter((item) => item.tool === tool), params)} AS tierCode, ${billableTokenSums}, COUNT(*) AS events
       FROM usage_events
       WHERE tool = :tool AND channel IS NULL AND ts >= :from AND ts < :to
-      GROUP BY model, longContext
-    `).all(params) as unknown as UsageNullChannelRow[];
+      GROUP BY model, tierCode
+    `).all(params) as unknown as (Omit<UsageNullChannelRow, 'tier'> & { tierCode: number })[];
+    return rows.map(withTier);
   }
 
-  /** 调用方按本地日历给出边界，SQLite 按相邻边界和单次请求的长上下文档位求和。 */
+  /** 调用方按本地日历给出边界，SQLite 按相邻边界和计价档位求和。 */
   usageByBucket(
     scope: UsageScope,
     boundaries: readonly number[],
-    thresholds: readonly (UsageModel & { threshold: number })[],
+    splits: readonly PriceSplit[],
     knownModels?: readonly UsageModel[],
   ): UsageBucket[] {
     const { from, to } = scope;
@@ -687,7 +717,7 @@ export class UsageStore implements QuotaStore {
     if (models.length === 0) return [];
 
     // 合并等长的桶，只在夏令时等边界切换公式。整数除法取桶编号。
-    const baseParams: Record<string, number | bigint | string> = { from, to };
+    const baseParams: SqlParams = { from, to };
     const bucketFormulas = segments.map(({ start, size, index }, i) => {
       baseParams[`start${i}`] = BigInt(start);
       baseParams[`size${i}`] = BigInt(size);
@@ -700,21 +730,20 @@ export class UsageStore implements QuotaStore {
     const lastFormula = bucketFormulas.at(-1)!;
     const bucket = bucketCases.length === 0 ? lastFormula : `CASE ${bucketCases.join(' ')} ELSE ${lastFormula} END`;
 
-    const thresholdMap = new Map<string, number>();
-    for (const { tool, model, threshold } of thresholds) thresholdMap.set(`${tool}\0${model}`, threshold);
+    const splitMap = new Map(splits.map(({ tool, model, periods }) => [`${tool}\0${model}`, periods]));
 
     // 按每个 (tool, model) 分别走 (tool, model, ts, ...) 覆盖索引做区间顺序扫描：
     // 1. 零回表（无论全历史还是近 30 天）；2. 临时分组键仅为整数 bucket（无长字符串比较）；
-    // 3. 只有真正带长上下文门槛的模型才计算 tier 分档，其余省掉逐行 CASE 判断。
-    type PlainRow = Omit<UsageBucket, 'tool' | 'model' | 'longContext'>;
-    type TieredRow = Omit<UsageBucket, 'tool' | 'model'>;
+    // 3. 只有真正要分档算价的模型才逐行算档位，其余省掉。
+    type PlainRow = Omit<UsageBucket, 'tool' | 'model' | 'tier'>;
+    type TieredRow = PlainRow & { tierCode: number };
     let plainStmt: ReturnType<DatabaseSync['prepare']> | null = null;
-    let tieredStmt: ReturnType<DatabaseSync['prepare']> | null = null;
+    const tieredStmts = new Map<string, ReturnType<DatabaseSync['prepare']>>();
     const out: UsageBucket[] = [];
 
     for (const { tool, model } of models) {
-      const threshold = thresholdMap.get(`${tool}\0${model}`);
-      if (threshold === undefined) {
+      const periods = splitMap.get(`${tool}\0${model}`);
+      if (periods === undefined) {
         plainStmt ??= this.db.prepare(`
           SELECT ${bucket} AS bucket, ${billableTokenSums}, COUNT(*) AS events
           FROM usage_events INDEXED BY usage_events_model_ts
@@ -722,16 +751,21 @@ export class UsageStore implements QuotaStore {
           GROUP BY bucket
         `);
         const rows = plainStmt.all({ ...baseParams, tool, model }) as unknown as PlainRow[];
-        for (const row of rows) out.push({ ...row, tool, model, longContext: 0 });
+        for (const row of rows) out.push({ ...row, tool, model, tier: FLAT_TIER });
       } else {
-        tieredStmt ??= this.db.prepare(`
-          SELECT ${bucket} AS bucket, (${inputTokens} > :threshold) AS longContext, ${billableTokenSums}, COUNT(*) AS events
-          FROM usage_events INDEXED BY usage_events_model_ts
-          WHERE tool = :tool AND model = :model AND ts >= :from AND ts < :to
-          GROUP BY bucket, longContext
-        `);
-        const rows = tieredStmt.all({ ...baseParams, tool, model, threshold }) as unknown as TieredRow[];
-        for (const row of rows) out.push({ ...row, tool, model });
+        const params: SqlParams = { ...baseParams, tool, model };
+        const tier = tierSql(periods, '', params);
+        let stmt = tieredStmts.get(tier);
+        if (!stmt) {
+          stmt = this.db.prepare(`
+            SELECT ${bucket} AS bucket, ${tier} AS tierCode, ${billableTokenSums}, COUNT(*) AS events
+            FROM usage_events INDEXED BY usage_events_model_ts
+            WHERE tool = :tool AND model = :model AND ts >= :from AND ts < :to
+            GROUP BY bucket, tierCode
+          `);
+          tieredStmts.set(tier, stmt);
+        }
+        for (const row of stmt.all(params) as unknown as TieredRow[]) out.push({ ...withTier(row), tool, model });
       }
     }
     return out;
@@ -905,6 +939,27 @@ export class UsageStore implements QuotaStore {
         cacheRead = excluded.cacheRead, cacheWrite = excluded.cacheWrite,
         cacheWrite1h = excluded.cacheWrite1h, updatedAt = excluded.updatedAt
     `).run(model, rates.input, rates.output, rates.cacheRead, rates.cacheWrite, rates.cacheWrite1h, now);
+  }
+
+  /** 用过的全部模型名。 */
+  usedModelNames(): string[] {
+    const models = this.usageModels({ from: 0, to: Number.MAX_SAFE_INTEGER, geminiIncluded: true });
+    return [...new Set(models.map(({ model }) => model))];
+  }
+
+  listPriceChanges(): PriceChange[] {
+    type Row = { model: string; until: number; price: string };
+    return (this.db.prepare('SELECT model, until, price FROM price_changes ORDER BY model, until').all() as unknown as Row[])
+      .map(({ model, until, price }) => ({ model, until, price: JSON.parse(price) as ModelPrice }));
+  }
+
+  /** 记下 until 之前用的旧价；同一天变了几次时，留最早记下的那份。 */
+  addPriceChange({ model, until, price }: PriceChange): void {
+    this.db.prepare('INSERT OR IGNORE INTO price_changes (model, until, price) VALUES (?, ?, ?)').run(model, until, JSON.stringify(price));
+  }
+
+  clearPriceChanges(model: string): void {
+    this.db.prepare('DELETE FROM price_changes WHERE model = ?').run(model);
   }
 
   // ---------- 第二期：重置卡（第 05 轮） ----------

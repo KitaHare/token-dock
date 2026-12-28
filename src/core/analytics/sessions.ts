@@ -42,7 +42,7 @@ export function getActiveSessions(
     const models = store.sessionModelTotals(tool, sessionId);
     let contextPercent: number | null = null;
     if (contextTokens !== null) {
-      const limit = contextLimit ?? (lastModel === null ? null : pricing?.contextLimit(tool, lastModel))
+      const limit = contextLimit ?? (lastModel === null ? null : pricing?.contextLimit(lastModel))
         ?? (tool === 'antigravity' ? null : 200_000);
       if (limit !== null && limit > 0) contextPercent = Math.round(contextTokens / limit * 100);
     }
