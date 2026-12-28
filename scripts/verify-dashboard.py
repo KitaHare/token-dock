@@ -106,6 +106,7 @@ PRICE_ALIASES = {
     'deepseek-v4.1-flash': 'deepseek-v4-flash',
     'deepseek-v4.1-flash-1017': 'deepseek-v4-flash',
     'deepseek-v4.1-flash-1214': 'deepseek-v4-flash',
+    'deepseek-v4.1-flash-fast': 'deepseek-v4-flash',
 }
 MODEL_NAME = re.compile(r'[A-Za-z0-9._:/-]{1,80}')
 LAG_MS = 180_000
@@ -1397,6 +1398,7 @@ def self_test():
     expect('gpt-reserve 兜底匹配到 gpt-5.6-luna 单价',
            (p.key('gpt-reserve'), round(p.cost(Ev('codex', 'gpt-reserve', 0, 1000, 0, 0, 1000, 1000)), 12)),
            ('gpt-5.6-luna', round(1000 * 2e-7 + 1000 * 2e-8 + 1000 * 1.2e-6, 12)))
+    expect('deepseek-v4.1-flash-fast 按 Flash 估算', p.key('deepseek/deepseek-v4.1-flash-fast'), 'deepseek/deepseek-v4-flash')
     expect('deepseek-v4.1-flash 兜底匹配到 deepseek/deepseek-v4-flash 单价',
            (p.key('deepseek/deepseek-v4.1-flash'), p.key('deepseek-v4.1-flash')),
            ('deepseek/deepseek-v4-flash', 'deepseek/deepseek-v4-flash'))

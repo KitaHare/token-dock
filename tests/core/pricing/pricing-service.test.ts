@@ -427,6 +427,7 @@ describe('模型匹配、费用和设置行', () => {
     ['codex', 'gpt-reserve', 'gpt-5.6-luna'],
     ['dsh', 'deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4-flash'],
     ['claude', 'deepseek-v4.1-flash', 'deepseek/deepseek-v4-flash'],
+    ['dsh', 'deepseek/deepseek-v4.1-flash-fast', 'deepseek/deepseek-v4-flash'],
     ['codex', 'lookup-model', 'lookup-model'],
     ['codex', 'gpt-lookup-20261125-low-tiered-high', 'openai/gpt-lookup-20261125-low'],
     ['claude', 'lookup-model-2026-11-25-preview', 'lookup-model'],

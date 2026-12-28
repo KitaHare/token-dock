@@ -34,11 +34,13 @@ const SUFFIXES = [
 // 仅在价格表无直接条目时兜底查价，保留原模型名统计，若上游后续收录或用户手填覆盖仍优先：
 // - gpt-reserve：Codex 的 Luna Reserve 兜底通道（GPT-5.6 Reserve），底层为 GPT-5.6 Luna
 // - deepseek-v4.1-flash（及 1017、1214 两个版本）：官方按 Flash 同一档计价，LiteLLM 尚未按这个名字收录
+// - deepseek-v4.1-flash-fast：中转通道自己的名字，官方没有这一档，按 Flash 估算
 const PRICE_ALIASES: Readonly<Record<string, string>> = {
   'gpt-reserve': 'gpt-5.6-luna',
   'deepseek-v4.1-flash': 'deepseek-v4-flash',
   'deepseek-v4.1-flash-1017': 'deepseek-v4-flash',
   'deepseek-v4.1-flash-1214': 'deepseek-v4-flash',
+  'deepseek-v4.1-flash-fast': 'deepseek-v4-flash',
 };
 
 async function replaceCache(cacheFile: string, contents: string): Promise<void> {
