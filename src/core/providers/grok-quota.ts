@@ -9,10 +9,10 @@ export interface GrokDeps {
   readUsage: () => Promise<string | null>;
 }
 
-export async function readGrokQuota(deps: GrokDeps | undefined, now: () => number): Promise<SourceResult<QuotaReading>> {
+export async function readGrokQuota(deps: GrokDeps, now: () => number): Promise<SourceResult<QuotaReading>> {
   let text: string | null;
   try {
-    text = await deps?.readUsage() ?? null;
+    text = await deps.readUsage();
   } catch {
     return failed('network');
   }

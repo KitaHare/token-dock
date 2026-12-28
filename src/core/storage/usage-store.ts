@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { MIN_EVENT_TS } from '../event-time';
 import { sanitizeStoredTitle, sanitizeTitle } from '../ingest/title';
-import type { BalanceReading, ModelPrice, PriceChange, PriceOverride, PricePeriod, PriceTier, PriceRates, QuotaProvider, QuotaReading, QuotaStore, ResetCreditsReading, SessionInfo, TokenCounts, Tool, UsageEvent } from '../types';
+import { TOOLS, type Tool } from '../types';
+import type { BalanceReading, ModelPrice, PriceChange, PriceOverride, PricePeriod, PriceTier, PriceRates, QuotaProvider, QuotaReading, QuotaStore, ResetCreditsReading, SessionInfo, TokenCounts, UsageEvent } from '../types';
 import { MODEL_ALIASES } from '../../shared/models';
 import { offPeakSql } from '../pricing/off-peak';
 
@@ -103,7 +104,6 @@ function usageRange(geminiIncluded: boolean, fullHistory = false): string {
   return `FROM usage_events${scan} WHERE ts >= :from AND ts < :to${filter}`;
 }
 
-const tools: Tool[] = ['claude', 'codex', 'antigravity', 'zed', 'dsh', 'grok'];
 const tokenColumns = ['uncachedInput', 'cacheWrite5m', 'cacheWrite1h', 'cacheRead', 'output', 'reasoning'] as const;
 const billableTokenSums = tokenColumns.filter((column) => column !== 'reasoning')
   .map((column) => `SUM(${column}) AS ${column}`).join(', ');
@@ -577,7 +577,7 @@ export class UsageStore implements QuotaStore {
 
   sumByTool(from: number, to: number): Record<Tool, TokenSums> {
     const sums = {} as Record<Tool, TokenSums>;
-    for (const tool of tools) {
+    for (const tool of TOOLS) {
       sums[tool] = {
         uncachedInput: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0,
         output: 0, reasoning: 0, total: 0, events: 0,

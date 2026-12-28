@@ -20,7 +20,7 @@ const CARD_SESSIONS = 5;
 /** 小条「会话」悬停卡的合并列表上限。 */
 export const RUNNING_LIST_LIMIT = 8;
 /** 会话来自哪个工具，就算在哪一家的头上。 */
-const SESSION_PROVIDER: Record<Tool, ProviderId | null> = { claude: 'claude', codex: 'codex', antigravity: 'gemini', zed: null, dsh: null, grok: 'grok' };
+const SESSION_PROVIDER: Record<Tool, ProviderId | null> = { claude: 'claude', codex: 'codex', antigravity: 'gemini', zed: null, dsh: null, grok: 'grok', kimi: 'kimi', glm: 'glm', minimax: 'minimax' };
 
 /** 小条「会话」悬停卡：各客户端运行中的会话合起来，输出快的在前，一样快的最近活动的在前。 */
 function runningSessions(input: SnapshotInput): DockSnapshot['running'] {
@@ -35,9 +35,9 @@ function runningSessions(input: SnapshotInput): DockSnapshot['running'] {
   return { total: input.metrics.activeSessions.total, list: list.slice(0, RUNNING_LIST_LIMIT) };
 }
 
-export const DISPLAY_NAMES: Record<ProviderId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek', grok: 'Grok' };
+export const DISPLAY_NAMES: Record<ProviderId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek', grok: 'Grok', kimi: 'Kimi', glm: 'GLM', minimax: 'MiniMax' };
 /** 数据从哪个工具来（提示里说「下次用 X 时自动更新」）。 */
-const SOURCE_TOOL: Record<QuotaProvider, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Antigravity', grok: 'Grok Build' };
+const SOURCE_TOOL: Record<QuotaProvider, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Antigravity', grok: 'Grok Build', kimi: 'Kimi Code', glm: 'ZCode', minimax: 'MiniMax Code' };
 
 const BADGE = {
   idle: '近期未更新，悬停查看详情',
@@ -181,10 +181,10 @@ export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {
   const { now, metrics } = input;
   const state = input.states.find((s) => s.provider === id);
   // 第二期：Gemini 的 token 从 Antigravity 导入（R-020）；Q-001 退路时不算
-  const tool = id === 'claude' || id === 'codex' || id === 'grok' ? id : id === 'gemini' && input.geminiIncluded !== false ? 'antigravity' : null;
+  const tool = id === 'gemini' ? (input.geminiIncluded !== false ? 'antigravity' : null) : id === 'deepseek' ? null : id;
   const sessionTool = tool === 'antigravity' && input.geminiSessionsIncluded !== true ? null : tool;
   const sess = sessionTool ? input.sessions?.[sessionTool] : undefined;
-  const logSessionCount = id === 'claude' || id === 'codex' || id === 'grok' ? metrics?.activeSessions.byTool[id] : undefined;
+  const logSessionCount = tool && tool !== 'antigravity' ? metrics?.activeSessions.byTool[tool] : undefined;
   const base = {
     id,
     displayName: DISPLAY_NAMES[id],
@@ -220,7 +220,7 @@ export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {
   return {
     ...base,
     plan: state?.plan ?? reading?.plan ?? null,
-    ...(reading && (reading.fiveHour || (id !== 'codex' && id !== 'grok')) ? { fiveHour: quotaWindow(reading.fiveHour, reading.seenAt, now) } : {}),
+    ...(reading && (reading.fiveHour || id === 'claude' || id === 'gemini') ? { fiveHour: quotaWindow(reading.fiveHour, reading.seenAt, now) } : {}),
     ...(reading ? { week: quotaWindow(reading.week, reading.seenAt, now) } : {}),
     ...v,
     updatedAt: iso(reading?.seenAt),

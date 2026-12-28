@@ -1,10 +1,8 @@
 import type { CostSummary } from '../../shared/contracts';
 import type { UsageStore } from '../storage/usage-store';
-import type { PricingLookup, Tool } from '../types';
+import { TOOLS, type PricingLookup, type Tool } from '../types';
 import { priceUsageBuckets, summarizeUsage } from './dashboard';
 import { runningRoots } from './sessions';
-
-const TOOLS: readonly Tool[] = ['claude', 'codex', 'antigravity', 'zed', 'dsh', 'grok'];
 
 export interface DockMetrics {
   todayTokens: number;
@@ -49,16 +47,13 @@ export function getDockMetrics(
   const today = summarizeUsage(todayRows);
   const todayTools = byTool(todayRows, pricing !== null);
   const monthTools = byTool(monthRows, pricing !== null);
-  const active = {
-    claude: runningRoots(store, 'claude', now).length,
-    codex: runningRoots(store, 'codex', now).length,
-    antigravity: geminiIncluded && opts?.geminiSessions ? runningRoots(store, 'antigravity', now).length : 0,
-    // Zed 没有单次回复时间，不计入实时活跃会话数；DSH 有精确回复时间，计入跨客户端活跃会话
-    zed: 0,
-    dsh: runningRoots(store, 'dsh', now).length,
-    grok: runningRoots(store, 'grok', now).length,
-  };
+  const active = Object.fromEntries(TOOLS.map((tool) => {
+    // Zed 没有单次回复时间，不计入实时活跃会话数和速率
+    const counted = tool === 'antigravity' ? geminiIncluded && opts?.geminiSessions : tool !== 'zed';
+    return [tool, counted ? runningRoots(store, tool, now).length : 0];
+  })) as Record<Tool, number>;
   const recent = store.sumByTool(now - 60_000, now);
+  const output = TOOLS.reduce((sum, tool) => sum + (tool === 'antigravity' || tool === 'zed' ? 0 : recent[tool].output), 0);
   const geminiOutput = geminiIncluded ? (opts?.geminiRecentOutput ?? 0) : 0;
 
   return {
@@ -66,8 +61,8 @@ export function getDockMetrics(
     todayCost: pricing === null ? { usd: null, unpricedModels: [], unknownTokens: 0 } : today.cost,
     todayCostByTool: todayTools.costs, monthCostByTool: monthTools.costs,
     todayUnpricedByTool: todayTools.unpricedModels, monthUnpricedByTool: monthTools.unpricedModels,
-    activeSessions: { total: active.claude + active.codex + active.antigravity + active.dsh + active.grok, byTool: active },
+    activeSessions: { total: TOOLS.reduce((sum, tool) => sum + active[tool], 0), byTool: active },
     // 小条上显示整数（一期就是取整的；主控审派活单 06 时补回）
-    tokensPerSecond: Math.round((recent.claude.output + recent.codex.output + recent.dsh.output + recent.grok.output + geminiOutput) / 60),
+    tokensPerSecond: Math.round((output + geminiOutput) / 60),
   };
 }

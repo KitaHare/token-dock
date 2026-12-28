@@ -1,10 +1,9 @@
-import type { ProviderId } from '../../shared/contracts';
-import type { BalanceReading, QuotaReading, QuotaStore, QuotaWindowReading, SourceStatus } from '../types';
+import { PROVIDER_IDS, type ProviderId } from '../../shared/contracts';
+import type { BalanceReading, QuotaProvider, QuotaReading, QuotaStore, QuotaWindowReading, SourceStatus } from '../types';
 import { readGeminiPlan, readGeminiQuota, type GeminiDeps } from './antigravity';
 import { readClaudePlan, readClaudeQuota } from './claude-quota';
 import { readCodexQuota, type KnownRollout } from './codex-quota';
 import { readDeepSeekBalance, type DeepSeekDeps } from './deepseek';
-import { readGrokQuota, type GrokDeps } from './grok-quota';
 import { failed, type SourceResult } from './source-result';
 
 export interface QuotaServiceDeps {
@@ -17,7 +16,8 @@ export interface QuotaServiceDeps {
   codexRollouts?: () => KnownRollout[] | null;
   gemini: GeminiDeps;
   deepseek: DeepSeekDeps;
-  grok?: GrokDeps;
+  /** 各厂商自家客户端的订阅额度；没给的那家算还没有数据。 */
+  harnessQuota?: Partial<Record<Exclude<QuotaProvider, 'claude' | 'codex' | 'gemini'>, () => Promise<SourceResult<QuotaReading>>>>;
   now?: () => number;
   isEnabled?: (p: ProviderId) => boolean;
 }
@@ -31,7 +31,6 @@ export interface ProviderState {
   plan?: string | null;
 }
 
-const PROVIDERS: readonly ProviderId[] = ['claude', 'codex', 'gemini', 'deepseek', 'grok'];
 type WindowKey = 'fiveHour' | 'week';
 /** 套餐很少变：每小时读一次；读不到时沿用上次的，5 分钟后再试（第 03 轮 PLAN.md 2.2）。 */
 export const PLAN_EVERY_MS = 60 * 60_000;
@@ -51,8 +50,8 @@ export class QuotaService {
   constructor(private readonly deps: QuotaServiceDeps) {}
 
   refresh(providers?: ProviderId[]): Promise<void> {
-    const selected = new Set(providers ?? PROVIDERS);
-    const ids = PROVIDERS.filter((provider) => selected.has(provider));
+    const selected = new Set(providers ?? PROVIDER_IDS);
+    const ids = PROVIDER_IDS.filter((provider) => selected.has(provider));
     const key = ids.join(',');
     const pending = this.inFlightSets.get(key);
     if (pending) return pending;
@@ -74,7 +73,7 @@ export class QuotaService {
   }
 
   states(): ProviderState[] {
-    return PROVIDERS.map((provider) => {
+    return PROVIDER_IDS.map((provider) => {
       const attempt = this.attempts.get(provider);
       const status: SourceStatus = this.isEnabled(provider)
         ? attempt?.status ?? { ok: false, code: 'no-data' }
@@ -173,13 +172,13 @@ export class QuotaService {
     return run;
   }
 
-  private read(provider: ProviderId, now: number): Promise<SourceResult<QuotaReading | BalanceReading>> {
+  private async read(provider: ProviderId, now: number): Promise<SourceResult<QuotaReading | BalanceReading>> {
     switch (provider) {
       case 'claude': return readClaudeQuota(this.deps.claudeDir);
       case 'codex': return readCodexQuota(this.deps.codexRoots, now, this.deps.codexRollouts?.());
       case 'gemini': return readGeminiQuota(this.deps.gemini, now);
       case 'deepseek': return readDeepSeekBalance(this.deps.deepseek, now);
-      case 'grok': return readGrokQuota(this.deps.grok, () => this.deps.now?.() ?? Date.now());
+      default: return await this.deps.harnessQuota?.[provider]?.() ?? failed('no-data');
     }
   }
 }

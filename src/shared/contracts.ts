@@ -3,13 +3,18 @@
 
 import type { VendorId } from './vendors';
 
-export type ProviderId = 'claude' | 'codex' | 'gemini' | 'deepseek' | 'grok';
+export type ProviderId = 'claude' | 'codex' | 'gemini' | 'deepseek' | 'grok' | 'kimi' | 'glm' | 'minimax';
 /** 产生用量和活跃会话的 Agent 客户端 / Harness。 */
-export type HarnessId = 'claude' | 'codex' | 'antigravity' | 'zed' | 'dsh' | 'grok';
+export type HarnessId = 'claude' | 'codex' | 'antigravity' | 'zed' | 'dsh' | 'grok' | 'kimi' | 'glm' | 'minimax';
 export type DockOrientation = 'right' | 'top';
 export type DockEdge = 'left' | 'right' | 'top' | 'bottom';
 export type DockLayerMode = 'topmost' | 'appbar' | 'autohide';
 
+/**
+ * 已经接好、能在设置里选的。Kimi、GLM、MiniMax 只预留了名称、图标和接口，不在这里就哪都不显示、也不查。
+ * 接一家要做三件事：在 core-host/index.ts 填上 harnesses（用量）和 harnessQuota（额度），把 id 加到这里，
+ * 再加进 DEFAULT_SETTINGS 的 order 和 shown（默认 false）。
+ */
 export const PROVIDER_IDS: readonly ProviderId[] = ['claude', 'codex', 'gemini', 'deepseek', 'grok'];
 
 export interface QuotaWindow {
@@ -159,7 +164,7 @@ export interface Settings {
   dockDisplayId: number | null;
   layer: DockLayerMode;
   order: ProviderId[];
-  shown: Record<ProviderId, boolean>;
+  shown: Partial<Record<ProviderId, boolean>>;
   deepseekIntervalMinutes: DeepSeekInterval;
   autostart: boolean;
   /** 玻璃透明度 40–100，每档 5，默认 80（R-013）。叠色 = (100 − 透明度) ÷ 100。 */

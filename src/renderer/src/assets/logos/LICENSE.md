@@ -1,7 +1,7 @@
 # 各家 Logo 的来源和许可
 
-这 5 个 SVG 原样拷自 Lobe Icons（`@lobehub/icons-static-svg@1.106.0`，`icons/claude.svg`、`openai.svg`、`gemini.svg`、`deepseek.svg`、`grok.svg`），
-前 4 个 2026-11-25、`grok.svg` 2026-12-28 从同一版 npm 包取得。包的许可是 MIT（见包内 package.json 的 `license` 字段），版权归 LobeHub。
+这 8 个 SVG 原样拷自 Lobe Icons（`@lobehub/icons-static-svg@1.106.0`，`icons/claude.svg`、`openai.svg`、`gemini.svg`、`deepseek.svg`、`grok.svg`、`kimi.svg`、`minimax.svg`，`glm.svg` 是包里的 `zhipu.svg`），
+前 4 个 2026-11-25、其余 2026-12-28 从同一版 npm 包取得。包的许可是 MIT（见包内 package.json 的 `license` 字段），版权归 LobeHub。
 
 MIT License
 

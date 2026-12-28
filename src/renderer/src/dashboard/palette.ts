@@ -16,6 +16,9 @@ export const HARNESS_NAMES: Record<HarnessId, string> = {
   dsh: 'DSH',
   zed: 'Zed',
   grok: 'Grok Build',
+  kimi: 'Kimi Code',
+  glm: 'ZCode',
+  minimax: 'MiniMax Code',
 };
 export const HARNESS_COLORS: Record<HarnessId, string> = {
   claude: '#d97757',
@@ -24,6 +27,9 @@ export const HARNESS_COLORS: Record<HarnessId, string> = {
   dsh: '#4d6bfe',
   zed: '#38bdf8',
   grok: '#66778f',
+  kimi: '#e64f9c',
+  glm: '#0fa0b5',
+  minimax: '#e0433f',
 };
 
 // 日志里没写通道的用量。Claude Code、Codex 可能接了别家的 API（如 CC Switch），日志看不出来，所以写「默认」，不写「官方」
@@ -34,6 +40,9 @@ const DIRECT_CHANNEL_NAMES: Record<string, string> = {
   'direct:dsh': 'DSH 默认',
   'direct:zed': 'Zed 默认',
   'direct:grok': 'Grok Build 默认',
+  'direct:kimi': 'Kimi Code 默认',
+  'direct:glm': 'ZCode 默认',
+  'direct:minimax': 'MiniMax Code 默认',
   'zed.dev': 'Zed 托管',
 };
 
@@ -44,6 +53,9 @@ const DIRECT_CHANNEL_COLORS: Record<string, string> = {
   'direct:dsh': '#4d6bfe',
   'direct:zed': '#38bdf8',
   'direct:grok': '#66778f',
+  'direct:kimi': '#e64f9c',
+  'direct:glm': '#0fa0b5',
+  'direct:minimax': '#e0433f',
   'zed.dev': '#38bdf8',
 };
 

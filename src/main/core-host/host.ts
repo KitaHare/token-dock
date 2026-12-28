@@ -53,8 +53,8 @@ export interface HostDeps {
   zed?: { poll(): Promise<{ activityChanged: boolean }> };
   /** DeepSeek Harness（DSH）的会话日志（~/.dsh/sessions）。 */
   dsh?: { poll(): Promise<{ activityChanged: boolean }> };
-  /** Grok Build 的用量（~/.grok）。 */
-  grok?: { poll(): Promise<{ activityChanged: boolean }> };
+  /** 其他厂商自家客户端的用量，每家一个导入器。 */
+  harnesses?: Partial<Record<Tool, { poll(): Promise<{ activityChanged: boolean }> }>>;
   resets?: Pick<ResetCreditService, 'tick' | 'latest'>;
   /** 价格表或手填单价变了（主进程转告仪表盘、设置重查）。 */
   pricingChanged?: () => void;
@@ -67,7 +67,7 @@ export const ANTIGRAVITY_EVERY_MS = 5_000;
 export const CODEX_TITLES_EVERY_MS = 30_000;
 export const ZED_EVERY_MS = 15_000;
 export const DSH_EVERY_MS = 5_000;
-export const GROK_EVERY_MS = 5_000;
+export const HARNESS_EVERY_MS = 5_000;
 const PLAN_CHECK_EVERY_MS = 60_000;
 const SLOW_CHECK_EVERY_MS = 60_000;
 const DAY_MS = 24 * 60 * 60_000;
@@ -77,9 +77,11 @@ const MINUTE = 60 * SECOND;
 /** Claude 或 Codex 有运行中的会话时每 3 秒读一次新日志，空闲时每 15 秒一次。 */
 export const POLL_BUSY_MS = 3 * SECOND;
 export const POLL_IDLE_MS = 15 * SECOND;
-/** 额度多久查一次：本地文件便宜，15 秒；DeepSeek 按设置；Grok 每次要启动它的命令行、等 10–20 秒，15 分钟。 */
+/** 额度多久查一次：本地文件便宜，15 秒；DeepSeek 按设置。 */
 // 需求第 8 节：额度每 15–30 秒自动重读（审查第 1 轮第 14 条：Gemini 原来是 60 秒）
-export const QUOTA_EVERY_MS: Record<Exclude<ProviderId, 'deepseek'>, number> = { claude: 15 * SECOND, codex: 15 * SECOND, gemini: 20 * SECOND, grok: 15 * MINUTE };
+export const QUOTA_EVERY_MS: Partial<Record<ProviderId, number>> = { claude: 15 * SECOND, codex: 15 * SECOND, gemini: 20 * SECOND };
+/** 上面没列的（Grok 等）要连到厂商那边查，隔久一点：Grok 每次还要启动它的命令行、等 10–20 秒。 */
+export const HARNESS_QUOTA_EVERY_MS = 15 * MINUTE;
 export const TICK_MS = 3 * SECOND;
 /**
  * 没有新数据时多久重算一次小条统计：会话从运行中变空闲这类随时间变的数靠它更新。
@@ -118,7 +120,7 @@ export class CoreHost {
   private lastCodexTitles = 0;
   private lastZed = 0;
   private lastDsh = 0;
-  private lastGrok = 0;
+  private lastHarnesses = 0;
   private lastPlanCheck = -Infinity;
   private lastSlowCheck = -Infinity;
   private nextSnapshotTransitionAt = Infinity;
@@ -126,7 +128,7 @@ export class CoreHost {
   private codexTitlesReading: Promise<void> | null = null;
   private zedReading: Promise<void> | null = null;
   private dshReading: Promise<void> | null = null;
-  private grokReading: Promise<void> | null = null;
+  private harnessesReading: Promise<void> | null = null;
   private sessions: Partial<Record<Tool, { total: number; list: ActiveSession[] }>> = {};
   private lastMetricsAt = -Infinity;
   private paused = false;
@@ -171,7 +173,7 @@ export class CoreHost {
       void this.readCodexTitles();
       void this.readZed();
       void this.readDsh();
-      void this.readGrok();
+      void this.readHarnesses();
       if (!this.paused) this.timer ??= setInterval(() => void this.tick(), TICK_MS);
       this.backfillDone = this.backfill();
     });
@@ -241,7 +243,7 @@ export class CoreHost {
     const shownNow = this.shownProviders();
     if (shownNow.includes('grok')) void this.refreshQuota(['grok']);
     await Promise.all([
-      this.poll(), this.refreshQuota(shownNow.filter((id) => id !== 'grok')), this.readAntigravity(true), this.readCodexTitles(), this.readZed(), this.readDsh(), this.readGrok(), this.deps.resets?.tick(true),
+      this.poll(), this.refreshQuota(shownNow.filter((id) => id !== 'grok')), this.readAntigravity(true), this.readCodexTitles(), this.readZed(), this.readDsh(), this.readHarnesses(), this.deps.resets?.tick(true),
     ]);
     this.computeMetrics();
     this.emit();
@@ -265,7 +267,7 @@ export class CoreHost {
     if (now - this.lastCodexTitles >= CODEX_TITLES_EVERY_MS) void this.readCodexTitles();
     if (now - this.lastZed >= ZED_EVERY_MS) void this.readZed();
     if (now - this.lastDsh >= DSH_EVERY_MS) void this.readDsh();
-    if (now - this.lastGrok >= GROK_EVERY_MS) void this.readGrok();
+    if (now - this.lastHarnesses >= HARNESS_EVERY_MS) void this.readHarnesses();
     if (now - this.lastSlowCheck >= SLOW_CHECK_EVERY_MS) {
       this.lastSlowCheck = now;
       void this.syncPricing(false);
@@ -350,19 +352,25 @@ export class CoreHost {
     return this.dshReading;
   }
 
-  private readGrok(): Promise<void> {
-    const { grok } = this.deps;
-    if (!this.fastDone || !grok) return Promise.resolve();
-    if (this.grokReading) return this.grokReading;
-    this.lastGrok = this.now();
-    this.grokReading = grok.poll().then(({ activityChanged }) => {
-      if (activityChanged) {
-        this.computeMetrics();
-        this.emit();
+  private readHarnesses(): Promise<void> {
+    if (!this.fastDone) return Promise.resolve();
+    if (this.harnessesReading) return this.harnessesReading;
+    this.lastHarnesses = this.now();
+    // 各读各的，一家出错不影响别家
+    const reads = Object.entries(this.deps.harnesses ?? {}).map(async ([tool, harness]) => {
+      try {
+        return (await harness.poll()).activityChanged;
+      } catch (err) {
+        this.deps.log(`读 ${tool} 用量出错：${errorName(err)}`);
+        return false;
       }
-    }, (err: unknown) => this.deps.log(`读 Grok 用量出错：${errorName(err)}`))
-      .finally(() => { this.grokReading = null; });
-    return this.grokReading;
+    });
+    this.harnessesReading = Promise.all(reads).then((changed) => {
+      if (!changed.includes(true)) return;
+      this.computeMetrics();
+      this.emit();
+    }).finally(() => { this.harnessesReading = null; });
+    return this.harnessesReading;
   }
 
   /** 价格表到点就下载（R-011）；换了新表：重算费用、出数、通知仪表盘和设置。 */
@@ -411,7 +419,7 @@ export class CoreHost {
   }
 
   private intervalOf(id: ProviderId): number {
-    return id === 'deepseek' ? this.settings.deepseekIntervalMinutes * MINUTE : QUOTA_EVERY_MS[id];
+    return id === 'deepseek' ? this.settings.deepseekIntervalMinutes * MINUTE : QUOTA_EVERY_MS[id] ?? HARNESS_QUOTA_EVERY_MS;
   }
 
   private shownProviders(): ProviderId[] {
@@ -482,7 +490,7 @@ export class CoreHost {
         codex: analytics.sessions('codex', now),
         antigravity: geminiSessions && geminiIncluded ? analytics.sessions('antigravity', now) : undefined,
         dsh: analytics.sessions('dsh', now),
-        grok: analytics.sessions('grok', now),
+        ...Object.fromEntries(Object.keys(this.deps.harnesses ?? {}).map((tool) => [tool, analytics.sessions(tool as Tool, now)])),
       };
     } catch (err) {
       this.deps.log(`统计出错：${errorName(err)}`);

@@ -2,11 +2,13 @@
 // 规则：src/core/ 里任何文件都不许 import 'electron'；网络、时间、文件位置都靠注入，方便测试。
 // 第 01 轮方案：projects/token-dock/PLAN.md 2.2、2.3。
 
-/** 会产生 token 用量记录的工具（claude、codex、antigravity、zed、dsh = DeepSeek Harness、grok = Grok Build）。 */
-export type Tool = 'claude' | 'codex' | 'antigravity' | 'zed' | 'dsh' | 'grok';
+/** 会产生 token 用量记录的工具（claude、codex、antigravity、zed、dsh = DeepSeek Harness、grok = Grok Build；
+ * kimi = Kimi Code、glm = ZCode、minimax = MiniMax Code 是预留的，还没有导入器）。 */
+export const TOOLS = ['claude', 'codex', 'antigravity', 'zed', 'dsh', 'grok', 'kimi', 'glm', 'minimax'] as const;
+export type Tool = (typeof TOOLS)[number];
 
 /** 有订阅额度的几家（小条上画圈的）。 */
-export type QuotaProvider = 'claude' | 'codex' | 'gemini' | 'grok';
+export type QuotaProvider = 'claude' | 'codex' | 'gemini' | 'grok' | 'kimi' | 'glm' | 'minimax';
 
 /**
  * 一次模型回复的用量，入库前已经归一化（PLAN.md 2.2「口径」）：

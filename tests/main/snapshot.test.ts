@@ -5,21 +5,25 @@ import { CoreHost, type HostDeps } from '../../src/main/core-host/host';
 import { UsageStore } from '../../src/core/storage/usage-store';
 import { buildSnapshot, quotaWindow, STALE_MS } from '../../src/main/core-host/snapshot';
 import { DEFAULT_SETTINGS, type ActiveSession, type ProviderCard } from '../../src/shared/contracts';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { Logo } from '../../src/renderer/src/components';
+import { sanitizeSettings } from '../../src/shared/settings';
 import { deepseekDockLabel, resetLine, srText } from '../../src/renderer/src/text';
 
 const now = Date.parse('2026-11-25T10:00:00Z');
 const H = 3600_000;
 const metrics: DockMetrics = {
   todayTokens: 185_700_000,
-  todayByTool: { claude: 41_200_000, codex: 144_500_000, antigravity: 0, zed: 0, dsh: 0, grok: 0 },
-  monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 0, zed: 0, dsh: 0, grok: 0 },
-  activeSessions: { total: 3, byTool: { claude: 1, codex: 2, antigravity: 0, zed: 0, dsh: 0, grok: 0 } },
+  todayByTool: { claude: 41_200_000, codex: 144_500_000, antigravity: 0, zed: 0, dsh: 0, grok: 0, kimi: 0, glm: 0, minimax: 0 },
+  monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 0, zed: 0, dsh: 0, grok: 0, kimi: 0, glm: 0, minimax: 0 },
+  activeSessions: { total: 3, byTool: { claude: 1, codex: 2, antigravity: 0, zed: 0, dsh: 0, grok: 0, kimi: 0, glm: 0, minimax: 0 } },
   tokensPerSecond: 98,
   todayCost: { usd: null, unpricedModels: [], unknownTokens: 0 },
-  todayCostByTool: { claude: null, codex: null, antigravity: null, zed: null, dsh: null, grok: null },
-  monthCostByTool: { claude: null, codex: null, antigravity: null, zed: null, dsh: null, grok: null },
-  todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [], grok: [] },
-  monthUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [], grok: [] },
+  todayCostByTool: { claude: null, codex: null, antigravity: null, zed: null, dsh: null, grok: null, kimi: null, glm: null, minimax: null },
+  monthCostByTool: { claude: null, codex: null, antigravity: null, zed: null, dsh: null, grok: null, kimi: null, glm: null, minimax: null },
+  todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [], grok: [], kimi: [], glm: [], minimax: [] },
+  monthUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [], grok: [], kimi: [], glm: [], minimax: [] },
 };
 const quota = (provider: 'claude' | 'codex' | 'gemini', seenAt: number, five = 12, week = 39) => ({
   provider, plan: provider === 'codex' ? 'Plus' : null, seenAt,
@@ -91,6 +95,21 @@ describe('小条数据拼装', () => {
     });
   });
 
+  it.each([['kimi', 'Kimi'], ['glm', 'GLM'], ['minimax', 'MiniMax']] as const)('%s 是预留的：设置里选不到，接口给了数据就能出卡片', (id, name) => {
+    const saved = sanitizeSettings({ ...DEFAULT_SETTINGS, order: [id, ...DEFAULT_SETTINGS.order], shown: { ...DEFAULT_SETTINGS.shown, [id]: true } });
+    expect(saved.order).not.toContain(id);
+    expect(saved.shown[id]).toBeUndefined();
+
+    const reading = { provider: id, plan: 'Pro', seenAt: now, fiveHour: { usedPercent: 20, resetsAt: now + H }, week: { usedPercent: 40, resetsAt: now + 9 * H } };
+    const snap = buildSnapshot({
+      now, settings: { order: [id], shown: { [id]: true } }, backfillPercent: null,
+      metrics: { ...metrics, todayByTool: { ...metrics.todayByTool, [id]: 700 } },
+      states: [{ provider: id, reading, status: ok, lastAttemptAt: now }],
+    });
+    expect(card(snap, id)).toMatchObject({ displayName: name, status: 'live', plan: 'Pro', fiveHour: { remainingPercent: 80 }, week: { remainingPercent: 60 }, today: { tokens: 700 } });
+    expect(renderToStaticMarkup(createElement(Logo, { id }))).toContain('<svg');
+  });
+
   it('Claude 只读到一周时照旧带 fiveHour（没读到，不算没有 5 小时限制）', () => {
     const reading = { ...quota('claude', now), fiveHour: null, week: { usedPercent: 14, resetsAt: now + H } };
     const c = card(buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ claude: { reading } }), metrics, backfillPercent: null }), 'claude');
@@ -118,7 +137,7 @@ describe('小条数据拼装', () => {
       now, settings: DEFAULT_SETTINGS, states: states(), backfillPercent: null, geminiSessionsIncluded: true, sessions,
       metrics: {
         ...metrics,
-        activeSessions: { total: 12, byTool: { claude: 6, codex: 3, antigravity: 3, zed: 0, dsh: 0, grok: 0 } },
+        activeSessions: { total: 12, byTool: { claude: 6, codex: 3, antigravity: 3, zed: 0, dsh: 0, grok: 0, kimi: 0, glm: 0, minimax: 0 } },
       },
     });
 
@@ -141,7 +160,7 @@ describe('小条数据拼装', () => {
     const snap = buildSnapshot({
       now, settings: DEFAULT_SETTINGS, states: states(), backfillPercent: null, geminiSessionsIncluded: true,
       sessions: { dsh: { total: 1, list: [dshSession] } },
-      metrics: { ...metrics, activeSessions: { total: 1, byTool: { claude: 0, codex: 0, antigravity: 0, zed: 0, dsh: 1, grok: 0 } } },
+      metrics: { ...metrics, activeSessions: { total: 1, byTool: { claude: 0, codex: 0, antigravity: 0, zed: 0, dsh: 1, grok: 0, kimi: 0, glm: 0, minimax: 0 } } },
     });
     expect(snap.running?.total).toBe(1);
     expect(snap.running?.list).toEqual([{ ...dshSession, harness: 'dsh', provider: null }]);
@@ -160,7 +179,7 @@ describe('小条数据拼装', () => {
       return buildSnapshot({
         now, settings: DEFAULT_SETTINGS, states: states(), backfillPercent: null, geminiSessionsIncluded: true,
         sessions: { claude: { total: count, list } },
-        metrics: { ...metrics, activeSessions: { total: count, byTool: { claude: count, codex: 0, antigravity: 0, zed: 0, dsh: 0, grok: 0 } } },
+        metrics: { ...metrics, activeSessions: { total: count, byTool: { claude: count, codex: 0, antigravity: 0, zed: 0, dsh: 0, grok: 0, kimi: 0, glm: 0, minimax: 0 } } },
       }).running;
     }
     expect(running(8)).toMatchObject({ total: 8 });
@@ -335,11 +354,10 @@ describe('审查第 1 轮跟进', () => {
     expect(srText(d, now, 60)).not.toContain('低于');
   });
 
-  it('额度每 15–30 秒重读一次（需求第 8 节，第 14 条）；Grok 每次要启动命令行，隔久一点', async () => {
-    const { QUOTA_EVERY_MS } = await import('../../src/main/core-host/host');
-    const { grok, ...others } = QUOTA_EVERY_MS;
-    for (const ms of Object.values(others)) expect(ms).toBeLessThanOrEqual(30_000);
-    expect(grok).toBeLessThan(STALE_MS);
+  it('额度每 15–30 秒重读一次（需求第 8 节，第 14 条）；要连到厂商那边查的隔久一点', async () => {
+    const { HARNESS_QUOTA_EVERY_MS, QUOTA_EVERY_MS } = await import('../../src/main/core-host/host');
+    for (const ms of Object.values(QUOTA_EVERY_MS)) expect(ms).toBeLessThanOrEqual(30_000);
+    expect(HARNESS_QUOTA_EVERY_MS).toBeLessThan(STALE_MS);
   });
 
   it('某一家额度查得慢时，今日用量照样先出、补历史照样开始（第 11 条）', async () => {
@@ -358,6 +376,41 @@ describe('审查第 1 轮跟进', () => {
     release();
     await started;
     host.stop();
+  });
+
+  it('Grok 的额度 15 分钟查一次、手动刷新不等它；一家客户端的用量读不了不影响别家', async () => {
+    let clock = now;
+    const quotaSvc = {
+      refresh: vi.fn((ids: string[]) => (ids[0] === 'grok' ? new Promise<void>(() => {}) : Promise.resolve())),
+      states: vi.fn(() => [...states(), { provider: 'grok' as const, reading: null, status: { ok: false, code: 'network' } as const, lastAttemptAt: clock }]),
+    };
+    const ingest = { runFastPass: vi.fn(async () => ({})), runBackfill: vi.fn(async () => ({})), pollActive: vi.fn(async () => ({})) };
+    const store = UsageStore.open(':memory:');
+    const kimi = vi.fn(async () => {
+      store.upsertEvents([{ tool: 'kimi', key: 'k1', sessionId: 's1', ts: now - 1000, model: 'kimi-k2', uncachedInput: 9, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 0, reasoning: 0 }]);
+      return { activityChanged: true };
+    });
+    const log = vi.fn();
+    const emitted: Array<{ todayTokens: number | null }> = [];
+    const host = new CoreHost({
+      store: store as never, ingest, quota: quotaSvc as never, emit: (s) => emitted.push(s), log, now: () => clock,
+      harnesses: { grok: { poll: async () => { throw new Error('读不了'); } }, kimi: { poll: kimi } },
+    }, { ...DEFAULT_SETTINGS, shown: { ...DEFAULT_SETTINGS.shown, grok: true } });
+    void host.start();
+    await vi.waitFor(() => expect(emitted.at(-1)?.todayTokens).toBe(9));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('读 grok 用量出错'));
+    host.stop();
+
+    const asked = () => quotaSvc.refresh.mock.calls.filter(([ids]) => ids.includes('grok')).length;
+    const before = asked();
+    await expect(host.refreshNow()).resolves.toBe(true);
+    expect(asked()).toBe(before + 1);
+    clock += 10 * 60_000;
+    await host.tick();
+    expect(asked()).toBe(before + 1);
+    clock += 6 * 60_000;
+    await host.tick();
+    expect(asked()).toBe(before + 2);
   });
 });
 
