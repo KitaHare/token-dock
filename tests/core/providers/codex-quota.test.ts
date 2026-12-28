@@ -215,3 +215,19 @@ it('给了导入器列好的文件时不再列目录；旧文件按导入时记�
   // 列表还没准备好（null）时照旧自己列目录，三个都看得到
   await expect(readCodexQuota([dir.path], now, null)).resolves.toMatchObject({ reading: { fiveHour: { usedPercent: 11 } } });
 });
+
+it('普通日志里已有更新的额度时不解压更早的压缩会话；压缩会话更晚写完就照常读', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'token-dock-codex-'));
+  const day = join(dir.path, '2026', '11', '24');
+  await mkdir(day, { recursive: true });
+  const packed = join(day, 'rollout-a-packed.jsonl.zst');
+  // 内容故意比修改时间新，用来看出有没有解压
+  await writeFile(packed, zstdCompressSync(Buffer.from(logLine(now, 88))));
+  await writeFile(join(day, 'rollout-b-plain.jsonl'), logLine(now - hourMs, 20));
+  const read = async () => (await readCodexQuota([dir.path], now)).reading?.fiveHour?.usedPercent;
+
+  await utimes(packed, new Date(now - 2 * hourMs), new Date(now - 2 * hourMs));
+  expect(await read()).toBe(20);
+  await utimes(packed, new Date(now), new Date(now));
+  expect(await read()).toBe(88);
+});

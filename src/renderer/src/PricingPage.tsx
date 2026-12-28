@@ -16,6 +16,8 @@ const FIELDS: Array<{ key: keyof Per1M; label: string; required: boolean }> = [
   { key: 'cacheWrite', label: '缓存写', required: false },
 ];
 
+const SAVE_FAILED = '保存失败：后台统计服务无响应，请稍后重试。';
+
 const money = (v: number) => '$' + (v >= 0.01 ? v.toFixed(2) : String(Number(v.toPrecision(3))));
 
 function priceLine(p: Per1M): string {
@@ -56,23 +58,30 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [bad, setBad] = useState<keyof Per1M | null>(null);
+  /** 数据核心没响应：第一次就没读到（整页改显示出错），或者这次保存没成功 */
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const focusAfter = useRef<string | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
+  const alive = useRef(true);
+  const load = () => {
+    setLoadFailed(false);
+    void api.getPricing().then((s) => { if (alive.current) setState(s); }, () => { if (alive.current) setLoadFailed(true); });
+  };
   useEffect(() => {
-    let alive = true;
-    const load = () => void api.getPricing().then((s) => { if (alive) setState(s); });
+    alive.current = true;
     load();
     const off = api.onPricingChanged(load);
-    return () => { alive = false; off(); };
-  }, []);
+    return () => { alive.current = false; off(); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 后台正在下载时每 2 秒看一次，下载结束（包括失败、沿用缓存）后按钮恢复（审查第 1 轮第 11 条：失败时没有变化通知）
   const syncing = state?.syncing ?? false;
   useEffect(() => {
     if (!syncing) return;
     let alive = true;
-    const t = setInterval(() => void api.getPricing().then((s) => { if (alive && !s.syncing) setState(s); }), 2000);
+    const t = setInterval(() => void api.getPricing().then((s) => { if (alive && !s.syncing) setState(s); }, () => undefined), 2000);
     return () => { alive = false; clearInterval(t); };
   }, [syncing]);
 
@@ -91,6 +100,7 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
       cacheRead: p?.cacheRead != null ? String(p.cacheRead) : '', cacheWrite: p?.cacheWrite != null ? String(p.cacheWrite) : '',
     });
     setBad(null);
+    setSaveFailed(false);
     setEditing(`${r.tool}:${r.model}`); // 同一模型可能在两个厂商下各一行（如 Codex 和 Claude Code 都用 claude-…），按行区分
     focusAfter.current = '.edit input';
   }
@@ -99,6 +109,17 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
     setBad(null);
     focusAfter.current = `[data-pedit="${CSS.escape(model)}"]`;
     if (live) onLive(live);
+  }
+  async function override(model: string, per1M: Per1M | null): Promise<boolean> {
+    setSaveFailed(false);
+    try {
+      setState(await api.setPriceOverride(model, per1M));
+      return true;
+    } catch {
+      setSaveFailed(true);
+      onLive(SAVE_FAILED);
+      return false;
+    }
   }
   async function save(r: ModelPriceRow) {
     const out: Partial<Record<keyof Per1M, number | null>> = {};
@@ -113,23 +134,39 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
     }
     // 1 小时缓存写价界面上不改，保存时沿用原来的（审查第 1 轮第 10 条：写成 null 会让 Claude 的 1 小时写改按 5 分钟写的价算）
     const per1M: Per1M = { input: out.input!, output: out.output!, cacheRead: out.cacheRead ?? null, cacheWrite: out.cacheWrite ?? null, cacheWrite1h: r.per1M?.cacheWrite1h ?? null };
-    setState(await api.setPriceOverride(r.model, per1M));
-    endEdit(r.model, '已保存，费用已按新单价重算');
+    if (await override(r.model, per1M)) endEdit(r.model, '已保存，费用已按新单价重算');
   }
   async function reset(r: ModelPriceRow) {
-    setState(await api.setPriceOverride(r.model, null));
-    endEdit(r.model, r.hasCatalogPrice ? '已恢复默认单价，费用已重算' : '已清除自定义单价，费用已重算');
+    if (await override(r.model, null)) endEdit(r.model, r.hasCatalogPrice ? '已恢复默认单价，费用已重算' : '已清除自定义单价，费用已重算');
   }
   async function sync() {
     if (!state || state.syncing) return;
     setState({ ...state, syncing: true });
-    const next = await api.syncPricing();
+    let next: PricingState;
+    try {
+      next = await api.syncPricing();
+    } catch {
+      next = { ...state, syncing: false, lastError: '后台统计服务无响应' };
+    }
     setState(next);
     onLive(next.lastError ? `价格表同步失败：${next.lastError}` : '价格表已更新');
     focusAfter.current = '#priceSync';
   }
 
-  if (!state) return <div className="pricing" />;
+  if (!state) {
+    return (
+      <div className="pricing">
+        {loadFailed && (
+          <section role="alert">
+            <div className="line">
+              <span className="grow"><b className="ptitle">无法获取模型价格</b><span className="hint">后台统计服务无响应，请点击重新读取；若仍异常，可从托盘菜单退出 TokenDock 后重新启动。</span></span>
+              <button className="btn small" onClick={load}>重新读取</button>
+            </div>
+          </section>
+        )}
+      </div>
+    );
+  }
   const now = Date.now();
   const badText = bad ? `请输入 0 以上、小于 10000 的有效${FIELDS.find((f) => f.key === bad)!.label}单价` : '';
 
@@ -145,7 +182,7 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
       <section>
         <h2>已使用模型（{state.rows.length}） <span className="hint">单位：美元 / 百万 token</span></h2>
         <ul className="mlist">
-          {state.rows.length === 0 && <li className="mempty">暂无用量记录。使用 Claude Code、Codex 或 Antigravity 后将在此显示。</li>}
+          {state.rows.length === 0 && <li className="mempty">暂无用量记录。使用 Claude Code、Codex、Antigravity 或 DSH 后将在此显示。</li>}
           {state.rows.map((r) => {
             const isEditing = editing === `${r.tool}:${r.model}`;
             const longTip = r.longContext && r.source !== 'override'
@@ -200,6 +237,7 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
                     <div className="acts">
                       {bad
                         ? <span className="hint err" id="perr">{badText}</span>
+                        : saveFailed ? <span className="hint err">{SAVE_FAILED}</span>
                         : <span className="hint">单位：美元 / 百万 token；缓存单价留空时按输入价计算{r.longContext ? '。自定义后将统一按此单价计费，不再区分长上下文' : ''}</span>}
                     </div>
                     <div className="acts">

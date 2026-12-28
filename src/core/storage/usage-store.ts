@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { MIN_EVENT_TS } from '../event-time';
 import { sanitizeStoredTitle, sanitizeTitle } from '../ingest/title';
 import type { BalanceReading, PriceOverride, PriceRates, QuotaProvider, QuotaReading, QuotaStore, ResetCreditsReading, SessionInfo, TokenCounts, Tool, UsageEvent } from '../types';
 import { MODEL_ALIASES } from '../../shared/models';
@@ -201,6 +202,10 @@ function migrateToV2(db: DatabaseSync): void {
 export class UsageStore implements QuotaStore {
   private readonly statements;
   private transactionDepth = 0;
+  /** 已经过去的时段算好的结果，见 cachedPast。 */
+  private readonly past = new Map<string, { to: number; value: unknown }>();
+  /** 各工具运行中会话的分模型合计；这个工具有新用量、会话归属变了就清掉。 */
+  private readonly sessionTotals = new Map<Tool, Map<string, { model: string; tokens: number }[]>>();
 
   private constructor(private readonly db: DatabaseSync) {
     this.statements = {
@@ -210,6 +215,7 @@ export class UsageStore implements QuotaStore {
       `),
       mergeEvent: db.prepare(`
         UPDATE usage_events SET ts = MIN(ts, ?), ${maxTokens}, channel = COALESCE(usage_events.channel, ?) WHERE tool = ? AND key = ?
+        RETURNING ts
       `),
       writeSession: db.prepare(`
         INSERT INTO sessions
@@ -229,6 +235,7 @@ export class UsageStore implements QuotaStore {
         INSERT INTO sessions (tool, sessionId, parentSessionId) VALUES (?, ?, ?)
         ON CONFLICT (tool, sessionId) DO UPDATE SET parentSessionId = excluded.parentSessionId
       `),
+      moveCodexChildren: db.prepare("UPDATE sessions SET parentSessionId = ? WHERE tool = 'codex' AND parentSessionId = ? AND sessionId <> ?"),
       sessionLastTs: db.prepare('SELECT lastTs FROM sessions WHERE tool = ? AND sessionId = ?'),
       sessionRootId: db.prepare('SELECT COALESCE(parentSessionId, sessionId) AS rootId FROM sessions WHERE tool = ? AND sessionId = ?'),
       getCursor: db.prepare('SELECT * FROM file_cursors WHERE path = ?'),
@@ -299,11 +306,18 @@ export class UsageStore implements QuotaStore {
       if (!eventColumnsSet.has('channel')) db.exec('ALTER TABLE usage_events ADD COLUMN channel TEXT;');
       db.exec(channelTsIndex);
       db.exec('CREATE INDEX IF NOT EXISTS sessions_parent ON sessions (tool, parentSessionId)');
+      // 旧库里 Codex 子代理的子代理存的是直接上级，逐层往上挪到根会话（上级绕成圈的不动）
+      const liftNested = db.prepare(`
+        UPDATE sessions AS child SET parentSessionId = parent.parentSessionId FROM sessions AS parent
+        WHERE child.tool = 'codex' AND parent.tool = 'codex' AND parent.sessionId = child.parentSessionId
+          AND parent.parentSessionId IS NOT NULL AND parent.parentSessionId NOT IN (parent.sessionId, child.sessionId)
+      `);
+      for (let level = 0; level < 32 && Number(liftNested.run().changes) > 0; level++);
       // Antigravity 的内部别名并到基础模型上（读入时已经换名），之前按别名存下的用量每次打开都补改一遍，旧版本也能照常打开
       const renameAlias = db.prepare("UPDATE usage_events SET model = ? WHERE tool = 'antigravity' AND model = ?");
       for (const [alias, model] of Object.entries(MODEL_ALIASES)) renameAlias.run(model, alias);
       // 固定范围从 2000-01-01 UTC 到 JS Date 的最大值，系统时钟回拨时也能保留合法时间。
-      const minTs = 946_684_800_000;
+      const minTs = MIN_EVENT_TS;
       const maxTs = 8_640_000_000_000_000;
       db.exec(`
         UPDATE sessions SET lastTs = NULL WHERE lastTs < ${minTs} OR lastTs > ${maxTs};
@@ -387,13 +401,36 @@ export class UsageStore implements QuotaStore {
         event.tool, event.key, event.sessionId, event.ts, event.model, ...counts, channel,
       );
       if (changes === 0) {
-        this.statements.mergeEvent.run(event.ts, ...counts, channel, event.tool, event.key);
+        // 合并后的时间取较早的那个：跨过午夜才补全的回复，用量记在昨天
+        const merged = this.statements.mergeEvent.get(event.ts, ...counts, channel, event.tool, event.key);
+        this.usageChanged(event.tool, merged?.ts as number | undefined ?? event.ts);
       } else {
+        this.usageChanged(event.tool, event.ts);
         inserted++;
         onInsert?.(event);
       }
     }
     return inserted;
+  }
+
+  /**
+   * 小条每 3 秒要一次本月合计，今天以前的部分几乎不变：算过一次就留着，直到又有早于 to 的用量写进来。
+   * key 要包含影响结果的全部条件。
+   */
+  cachedPast<T>(key: string, to: number, compute: () => T): T {
+    const hit = this.past.get(key);
+    if (hit) return hit.value as T;
+    // 跨天、换价格表后旧条件不会再用到
+    if (this.past.size >= 8) this.past.clear();
+    const value = compute();
+    this.past.set(key, { to, value });
+    return value;
+  }
+
+  /** 改了用量记录后调用；ts 是受影响的最早时间。 */
+  private usageChanged(tool: Tool, ts: number): void {
+    this.sessionTotals.delete(tool);
+    for (const [key, { to }] of this.past) if (ts < to) this.past.delete(key);
   }
 
   upsertSession(session: SessionWrite): void {
@@ -405,6 +442,33 @@ export class UsageStore implements QuotaStore {
       session.tool, session.sessionId, session.parentSessionId, session.title, session.firstTs,
       session.lastTs, session.lastModel, session.contextTokens, session.contextLimit,
     );
+    if (session.parentSessionId !== null) this.sessionTotals.delete(session.tool);
+  }
+
+  /**
+   * Codex 的子代理还能再开子代理，日志里只写直接上级。上级一律存最上层的根会话，统计时只用查一层。
+   * （Antigravity、DSH 在各自的导入器里已经找到根会话；Claude 只有一层。）
+   */
+  private writeCodexSession(session: SessionWrite): void {
+    const { sessionId } = session;
+    const parentSessionId = session.parentSessionId === null ? null : this.topCodexSession(session.parentSessionId, sessionId);
+    this.writeSession({ ...session, parentSessionId });
+    // 下级先入库时只知道直接上级，这时补挂到根会话
+    if (parentSessionId !== null && parentSessionId !== sessionId) {
+      this.statements.moveCodexChildren.run(parentSessionId, sessionId, parentSessionId);
+    }
+  }
+
+  /** 顺着上级往上找到根会话；上级绕回自己（坏数据）时停在原处。 */
+  private topCodexSession(parentSessionId: string, sessionId: string): string {
+    let top = parentSessionId;
+    for (const seen = new Set([sessionId]); !seen.has(top);) {
+      seen.add(top);
+      const next = this.sessionRootId('codex', top);
+      if (next === sessionId) return parentSessionId;
+      top = next;
+    }
+    return top;
   }
 
   /** @internal A Claude title can arrive before any timestamped usage. */
@@ -426,6 +490,7 @@ export class UsageStore implements QuotaStore {
 
   writeSessionParent(tool: Tool, sessionId: string, parentSessionId: string | null): void {
     this.statements.writeSessionParent.run(tool, sessionId, parentSessionId);
+    this.sessionTotals.delete(tool);
   }
 
   sessionLastTs(tool: Tool, sessionId: string): number | null {
@@ -438,6 +503,7 @@ export class UsageStore implements QuotaStore {
    */
   renameSessionModel(tool: Tool, sessionId: string, from: string, to: string): number {
     const changed = this.db.prepare('UPDATE usage_events SET model = ? WHERE tool = ? AND sessionId = ? AND model = ?').run(to, tool, sessionId, from);
+    this.usageChanged(tool, -Infinity);
     this.db.prepare('UPDATE sessions SET lastModel = ? WHERE tool = ? AND sessionId = ? AND lastModel = ?').run(to, tool, sessionId, from);
     return Number(changed.changes);
   }
@@ -730,6 +796,14 @@ export class UsageStore implements QuotaStore {
   }
 
   sessionModelTotals(tool: Tool, sessionId: string): { model: string; tokens: number }[] {
+    let cached = this.sessionTotals.get(tool);
+    if (!cached) this.sessionTotals.set(tool, cached = new Map());
+    let totals = cached.get(sessionId);
+    if (!totals) cached.set(sessionId, totals = this.querySessionModelTotals(tool, sessionId));
+    return totals;
+  }
+
+  private querySessionModelTotals(tool: Tool, sessionId: string): { model: string; tokens: number }[] {
     // 两个分支都按工具和会话索引读，避免每次算运行中的会话都扫描该工具的全部用量。
     return this.db.prepare(`
       SELECT model, SUM(${inputTokens} + output) AS tokens
@@ -904,7 +978,7 @@ export class UsageStore implements QuotaStore {
         }
       }
     }
-    this.writeSession(session);
+    this.writeCodexSession(session);
     return this.upsertEvents(events);
   }
 
@@ -925,5 +999,6 @@ export class UsageStore implements QuotaStore {
       ) GROUP BY key
     `).run(source, source);
     this.db.prepare('DELETE FROM codex_fallback_events WHERE source = ?').run(source);
+    this.usageChanged('codex', -Infinity);
   }
 }

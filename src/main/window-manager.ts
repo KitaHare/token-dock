@@ -8,6 +8,7 @@ import { cardRect, clampDockRect, edgeHasSystemInset, edgeWindowRect, effectiveD
 import { queryMacChromeVisibility, type MacChromeVisibility } from './darwin/processes';
 import { afterApply, decideGlass, describeGlass, windowsBuildOf } from './glass-policy';
 import type { SettingsStore } from './settings-store';
+import { RestartBackoff } from './restart-backoff';
 import { trayIcon } from './tray-icon';
 import { ABE_RIGHT, ABE_TOP, ABN_FULLSCREENAPP, ABN_POSCHANGED, APPBAR_CALLBACK, AppBar } from './win32/appbar';
 import { hwndOf, isSessionLocked } from './win32/ffi';
@@ -36,7 +37,7 @@ const DASH_DEFAULT = { width: 1080, height: 720 };
 const DASH_MIN = { width: 920, height: 620 };
 /** 设置窗口报告内容高度之前先用的高度。 */
 const SETTINGS_HEIGHT = 560;
-/** macOS 收起且鼠标远离热区边缘静止超过 2 秒时的退避轮询间隔，减少主进程 CPU 唤醒；一动即回 150 ms。 */
+/** 收起且鼠标远离热区边缘静止超过 2 秒时的退避轮询间隔，减少主进程 CPU 唤醒；一动即回 150 ms。 */
 export const AUTOHIDE_IDLE_POLL_MS = 450;
 export const AUTOHIDE_NEAR_EDGE_PX = 160;
 export const AUTOHIDE_STILL_AFTER_MS = 2_000;
@@ -158,6 +159,10 @@ export class WindowManager {
   private previewTransparency: number | null = null;
   private glassTimer: ReturnType<typeof setTimeout> | null = null;
   private ready = { dock: false, card: false, notify: false };
+  private readonly dockBackoff = new RestartBackoff([1_000, 2_000, 5_000, 10_000, 30_000]);
+  private dockReloadTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly edgeBackoff = new RestartBackoff([1_000, 2_000, 5_000, 10_000, 30_000]);
+  private edgeRebuildTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
   constructor(private readonly deps: WindowManagerDeps) {}
@@ -184,6 +189,7 @@ export class WindowManager {
     });
     this.dock.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
       if (IS_WIN || IS_MAC) this.deps.log(`小条渲染进程退出 render-process-gone reason=${reason} exitCode=${exitCode}`);
+      this.reloadDockLater();
       if (!this.dockDragging) return;
       this.dockDragging = null;
       this.layout();
@@ -276,6 +282,43 @@ export class WindowManager {
       }
     });
     nativeTheme.on('updated', () => this.scheduleGlass('系统主题变化'));
+  }
+
+  /** 小条的界面进程没了，窗口还在但什么都不画：隔一会儿重新加载，界面挂上后会自己来要最新数据。 */
+  private reloadDockLater(): void {
+    this.keyboardFocus = false;
+    if (this.disposed || this.dockReloadTimer) return;
+    this.dockReloadTimer = setTimeout(() => {
+      this.dockReloadTimer = null;
+      if (this.disposed || this.dock.isDestroyed()) return;
+      this.dockBackoff.started();
+      this.deps.load(this.dock, 'dock');
+    }, this.dockBackoff.nextDelay());
+  }
+
+  /** 其他窗口的界面进程没了：关掉，下次要用时重新建（无边框窗口留着关不掉）。 */
+  private closeOnCrash(win: BrowserWindow, view: ViewName): void {
+    win.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
+      this.deps.log(`${view} 窗口的渲染进程退出 reason=${reason} exitCode=${exitCode}`);
+      if (this.disposed) return;
+      // 等这个事件处理完再销毁窗口
+      setTimeout(() => {
+        if (win.isDestroyed()) return;
+        win.destroy();
+        if (view === 'edge') this.rebuildEdgeLater();
+      }, 0);
+    });
+  }
+
+  /** 收起时全靠细线提示位置，要主动补上；一启动就崩时越等越久，不能不停重建。 */
+  private rebuildEdgeLater(): void {
+    if (this.disposed || this.edgeRebuildTimer) return;
+    this.edgeRebuildTimer = setTimeout(() => {
+      this.edgeRebuildTimer = null;
+      if (this.disposed) return;
+      this.edgeBackoff.started();
+      this.layout();
+    }, this.edgeBackoff.nextDelay());
   }
 
   private ensureCard(): BrowserWindow {
@@ -414,6 +457,7 @@ export class WindowManager {
       webPreferences: this.webPreferences(),
     });
     this.guard(win.webContents);
+    if (view !== 'dock') this.closeOnCrash(win, view);
     this.deps.load(win, view, query);
     return win;
   }
@@ -1142,6 +1186,8 @@ export class WindowManager {
   }
 
   private setHover(h: NonNullable<HoverState>, rect: AnchorRect): void {
+    // 退出时悬停卡先销毁，小条的悬停事件可能还在路上：再建一张卡，等它加载好时小条已经没了，会抛异常
+    if (this.disposed) return;
     this.pauseNotify();
     const changedId = this.hover?.id !== h.id;
     this.hover = h;
@@ -1420,7 +1466,7 @@ export class WindowManager {
         if (now - this.hotSince >= AUTOHIDE_SHOW_DELAY) this.expand();
       } else {
         this.hotSince = null;
-        if (IS_MAC) {
+        if (IS_WIN || IS_MAC) {
           const { x, y, width, height } = d.bounds;
           const dist = { left: p.x - x, right: x + width - p.x, top: p.y - y, bottom: y + height - p.y }[s.dockEdge];
           if (this.lastCursor && this.lastCursor.x === p.x && this.lastCursor.y === p.y) {
@@ -1595,6 +1641,7 @@ export class WindowManager {
     this.settingsReady = false;
     this.settingsShown = false;
     this.guard(w.webContents);
+    this.closeOnCrash(w, 'settings');
     // 从仪表盘的「去设置里填单价」打开时，地址里带上 tab，界面一挂上就是模型价格页
     this.deps.load(w, 'settings', reveal ? { tab: 'general', reveal } : tab ? { tab } : undefined);
     w.once('ready-to-show', () => {
@@ -1695,6 +1742,7 @@ export class WindowManager {
     this.dashWin = w;
     this.dashReady = false;
     this.guard(w.webContents);
+    this.closeOnCrash(w, 'dashboard');
     this.deps.load(w, 'dashboard');
     w.once('ready-to-show', () => {
       this.dashReady = true;
@@ -1895,6 +1943,10 @@ export class WindowManager {
       systemPreferences?.unsubscribeWorkspaceNotification?.(this.spaceSubId);
       this.spaceSubId = null;
     }
+    if (this.dockReloadTimer) clearTimeout(this.dockReloadTimer);
+    this.dockReloadTimer = null;
+    if (this.edgeRebuildTimer) clearTimeout(this.edgeRebuildTimer);
+    this.edgeRebuildTimer = null;
     this.stopMacChromeWatch();
     this.cancelDockAnim();
     this.pendingSnapFrom = null;

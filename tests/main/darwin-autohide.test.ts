@@ -80,7 +80,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe.skipIf(process.platform !== 'darwin')('macOS 自动隐藏静止退避轮询', () => {
+describe.skipIf(process.platform !== 'darwin' && process.platform !== 'win32')('自动隐藏静止退避轮询', () => {
   it('远离热区静止满 2 秒后降频到 450ms，鼠标一动立刻回到 150ms，靠近边缘不退避，进热区切回 50ms 展开', async () => {
     const {
       WindowManager,

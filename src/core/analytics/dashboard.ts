@@ -47,17 +47,21 @@ export function priceUsageBuckets(
   pricing: PricingLookup | null,
   geminiIncluded: boolean,
   fullHistory = false,
+  /** 整段都是已经过去的时间：按模型的合计沿用上次算好的，单价照样每次现查。 */
+  past = false,
 ): PricedUsage[] {
   const from = boundaries[0];
   const to = boundaries.at(-1);
   if (from === undefined || to === undefined || from >= to) return [];
   const scope = { from, to, geminiIncluded, fullHistory };
-  const models = store.usageModels(scope);
+  const read = <T>(what: unknown, compute: () => T): T =>
+    past ? store.cachedPast(JSON.stringify([boundaries, geminiIncluded, what]), to, compute) : compute();
+  const models = read('models', () => store.usageModels(scope));
   const thresholds = pricing === null ? [] : models.flatMap(({ tool, model }) => {
     const threshold = pricing.threshold(tool, model);
     return threshold === null ? [] : [{ tool, model, threshold }];
   });
-  return store.usageByBucket(scope, boundaries, thresholds, models).map(({ bucket, tool, model, longContext, events, ...counts }) => ({
+  return read(thresholds, () => store.usageByBucket(scope, boundaries, thresholds, models)).map(({ bucket, tool, model, longContext, events, ...counts }) => ({
     bucket, tool, model, events,
     tokens: counts.uncachedInput + counts.cacheWrite5m + counts.cacheWrite1h + counts.cacheRead + counts.output,
     usd: pricing?.cost(tool, model, counts, longContext === 1) ?? null,
