@@ -13,7 +13,7 @@
   用量没有编号（ACP）时按步骤序号配：1.20 里 last_step_index 为 L 的那条的 1.19 → 序号 L + 1 的用量行，配不上记 gemini-model-0。只解这几个字段号。
 - Zed 自带 Agent：Zed 数据目录下 threads/threads.db 只读打开，每个对话一笔（见 zed_events），读 zstd 压缩的行要 Python 3.14+。
 - 总 token = 未缓存输入 + 缓存写 + 缓存读 + 输出（推理已含在输出里，不另加）。
-- 厂商：先看模型名（去掉前面的提供方、不分大小写），认不出再看提供方；都认不出时 Codex 的算 GPT、Antigravity 的算 Gemini，其余算其他。
+- 厂商：先看模型名（去掉前面的提供方、不分大小写），认不出再看提供方；都认不出时 Codex 的算 GPT、Antigravity 的算 Gemini、Grok Build 的算 Grok，其余算其他。
 - 单价只看模型名，和客户端、通道无关：手填（没有长上下文阶梯、不分时段）→ 去掉提供方的名字 → 加这一家的官方前缀（认不出厂商的用原名，不加）→ 依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试；配不上就没单价。
 - 调过价的模型：库里 price_changes 记的 until 之前的用量按旧价。DeepSeek 现役模型从 UTC 2026-08-16 16:00 起分时段，
   UTC 周一到周五 1–4 点、6–10 点按价格表，其余时间减半（中国法定节假日没另算）。
@@ -45,7 +45,7 @@ _spec.loader.exec_module(vt)
 num, parse_ts, read_rows, open_log, codex_files, rollout_name = vt.num, vt.parse_ts, vt.read_rows, vt.open_log, vt.codex_files, vt.rollout_name
 
 HOME = os.path.expanduser('~')
-FALLBACK = {'codex': 'codex', 'antigravity': 'gemini'}
+FALLBACK = {'codex': 'codex', 'antigravity': 'gemini', 'grok': 'grok'}
 # 厂商、模型名里的特征、提供方、价格表里的官方前缀
 VENDORS = [
     ('deepseek', r'deepseek', {'deepseek'}, 'deepseek/'),
@@ -412,6 +412,50 @@ def zed_events(path, cutoff):
             events.append(Ev('zed', model if MODEL_NAME.fullmatch(model) else 'zed-unknown', ts, unc, w5, 0, rd, out))
     finally:
         con.close()
+    return events
+
+
+def grok_events(home, cutoff):
+    """Grok Build（~/.grok）。命令行版：agent-host/sessions/<会话>/usage.json 的 turns，按 modelUsage 分模型；同一个 turnId 只算一次，
+    早于会话创建的（分叉带来的）不算，usage:<子会话>:… 在子会话有自己的 usage.json 时不算。
+    桌面版：agent-host-daemon/daemon.log 里每次请求一行 Setting token details。两边的输入都含缓存。default 是自动选模型，记成 grok-default。"""
+    def named(model):
+        return 'grok-default' if model == 'default' else model if isinstance(model, str) and MODEL_NAME.fullmatch(model) else 'grok-unknown'
+
+    def add(model, ts, u):
+        if ts < cutoff and u['input'] + u['out']:
+            events.append(Ev('grok', named(model), ts, max(0, u['input'] - u['rd'] - u['w']), u['w'], 0, u['rd'], u['out']))
+
+    def ms(text):
+        return int(dt.datetime.fromisoformat(re.sub(r'(\.\d{3})\d+', r'\1', text).replace('Z', '+00:00')).timestamp() * 1000 + 0.5)
+
+    events, seen = [], set()
+    root = os.path.join(home, 'agent-host', 'sessions')
+    usage_file = lambda sid: os.path.join(root, sid, 'usage.json')
+    for sid in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        if not os.path.exists(usage_file(sid)):
+            continue
+        with open(usage_file(sid), encoding='utf-8') as f:
+            turns = json.load(f).get('turns') or []
+        with open(os.path.join(root, sid, 'meta.json'), encoding='utf-8') as f:
+            created = json.load(f).get('createdAtMs') or 0
+        for t in turns:
+            ts = ms(t['endedAt'])
+            parts = t['turnId'].split(':')
+            if ts < created or t['turnId'] in seen or (parts[0] == 'usage' and os.path.exists(usage_file(parts[1]))):
+                continue
+            seen.add(t['turnId'])
+            for model, u in t['modelUsage'].items():
+                add(model, ts, {'input': u['inputTokens'], 'rd': u['cachedReadTokens'], 'w': u['cacheCreationTokens'], 'out': u['outputTokens']})
+    log = os.path.join(home, 'agent-host-daemon', 'daemon.log')
+    if os.path.exists(log):
+        with open(log, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                if 'Setting token details' not in line or not line.endswith('\n'):
+                    continue
+                n = {k: int(v) for k, v in re.findall(r'(\w+Tokens): (\d+)', line)}
+                add(re.search(r'modelName: "([^"]*)"', line)[1], ms(line.split(' ', 1)[0]),
+                    {'input': n['inputTokens'], 'rd': n['cacheReadTokens'], 'w': n['cacheWriteTokens'], 'out': n['outputTokens']})
     return events
 
 
@@ -1071,7 +1115,8 @@ def main():
     claude_root = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(HOME, '.claude')
     codex_root = os.environ.get('CODEX_HOME') or os.path.join(HOME, '.codex')
     events = claude_events(claude_root, hi_cut) + codex_events(codex_root, hi_cut) + antigravity_events([os.path.join(HOME, '.gemini', d, 'conversations') for d in ('antigravity', 'antigravity-acp')], hi_cut) \
-        + zed_events(zed_threads_file(), hi_cut) + dsh_events(dsh_sessions_dir(), hi_cut)
+        + zed_events(zed_threads_file(), hi_cut) + dsh_events(dsh_sessions_dir(), hi_cut) \
+        + grok_events(os.environ.get('GROK_HOME') or os.path.join(HOME, '.grok'), hi_cut)
     costs = [prices.cost(e) for e in events]
     lo_sel = [(e, c) for e, c in zip(events, costs) if e.ts < lo_cut]
     lo_ev, lo_cs = [e for e, _ in lo_sel], [c for _, c in lo_sel]
@@ -1279,6 +1324,22 @@ def self_test():
         devs = dsh_events(d, 10 ** 15)
     expect('DSH：读出模型和各项 token 并归 DeepSeek，分叉会话的历史副本不重复算', ([(e.ts, e.model, e.unc, e.rd, e.out) for e in devs], tool_id(devs[0])),
            ([(1798284373241, 'deepseek/deepseek-v4.1-flash', 300, 2000, 50)], 'deepseek'))
+
+    with tempfile.TemporaryDirectory() as d:
+        def write(path, text):
+            os.makedirs(os.path.dirname(os.path.join(d, path)), exist_ok=True)
+            with open(os.path.join(d, path), 'w', encoding='utf-8') as f:
+                f.write(text)
+        t = lambda tid, end, n: {'turnId': tid, 'endedAt': end, 'modelUsage': {'default': {'inputTokens': n, 'cachedReadTokens': 10, 'cacheCreationTokens': 0, 'outputTokens': 1}}}
+        first, child = t('t1', '2026-12-28T05:00:00.123456789+00:00', 100), t('usage:s2:0', '2026-12-28T05:01:00Z', 50)
+        write('agent-host/sessions/s1/usage.json', json.dumps({'turns': [first, child]}))
+        write('agent-host/sessions/s1/meta.json', '{"createdAtMs": 0}')
+        write('agent-host/sessions/s2/usage.json', json.dumps({'turns': [first, t('t2', '2026-12-28T05:00:59Z', 50)]}))
+        write('agent-host/sessions/s2/meta.json', '{"createdAtMs": 0}')
+        write('agent-host-daemon/daemon.log', '2026-12-28T06:00:00.250Z DEBUG Setting token details for client token ring meta={modelName: "grok-4.7", usedTokens: 33, maxTokens: 9, inputTokens: 30, outputTokens: 3, cacheReadTokens: 20, cacheWriteTokens: 0}\n')
+        gevs = grok_events(d, 10 ** 15)
+    expect('Grok Build：命令行版按轮次去重、子代理不重复算，桌面版读日志', sorted((e.ts % 86400000, e.model, e.unc, e.rd, e.out) for e in gevs),
+           [(18000123, 'grok-default', 90, 10, 1), (18059000, 'grok-default', 40, 10, 1), (21600250, 'grok-4.7', 10, 20, 3)])
 
     expect('Claude Code 里的 DeepSeek 用量归 DeepSeek', tool_id(Ev('claude', 'deepseek-v4-flash', 0, 10, 0, 0, 0, 0)), 'deepseek')
 

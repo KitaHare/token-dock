@@ -103,7 +103,7 @@ function usageRange(geminiIncluded: boolean, fullHistory = false): string {
   return `FROM usage_events${scan} WHERE ts >= :from AND ts < :to${filter}`;
 }
 
-const tools: Tool[] = ['claude', 'codex', 'antigravity', 'zed', 'dsh'];
+const tools: Tool[] = ['claude', 'codex', 'antigravity', 'zed', 'dsh', 'grok'];
 const tokenColumns = ['uncachedInput', 'cacheWrite5m', 'cacheWrite1h', 'cacheRead', 'output', 'reasoning'] as const;
 const billableTokenSums = tokenColumns.filter((column) => column !== 'reasoning')
   .map((column) => `SUM(${column}) AS ${column}`).join(', ');

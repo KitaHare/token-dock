@@ -128,6 +128,7 @@ const HARNESS_LABEL: Record<HarnessId, string> = {
   antigravity: 'Antigravity',
   dsh: 'DSH',
   zed: 'Zed',
+  grok: 'Grok Build',
 };
 
 const HARNESS_BADGE: Record<HarnessId, string> = {
@@ -136,6 +137,7 @@ const HARNESS_BADGE: Record<HarnessId, string> = {
   antigravity: 'AG',
   dsh: 'DSH',
   zed: 'ZED',
+  grok: 'GB',
 };
 
 /** 小条「会话」的悬停卡：各客户端运行中的会话合在一起，每个会话右边是最近 1 分钟的输出速率，头上是合计。 */

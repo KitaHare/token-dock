@@ -91,7 +91,7 @@ describe('按时间读各家的重置卡', () => {
     const store = UsageStore.open(':memory:');
     const service = new ResetCreditService({
       store,
-      sources: { codex: async () => { calls.push(t); return source(); }, claude: null, gemini: null },
+      sources: { codex: async () => { calls.push(t); return source(); }, claude: null, gemini: null, grok: null },
       now: () => t,
     });
     return { store, service, calls, advance: (ms: number) => { t += ms; } };
@@ -142,7 +142,7 @@ describe('按时间读各家的重置卡', () => {
     let t = now;
     const service = new ResetCreditService({
       store, now: () => t,
-      sources: { codex: null, claude: async () => ({ count: 4, expiresAt: [] }), gemini: null },
+      sources: { codex: null, claude: async () => ({ count: 4, expiresAt: [] }), gemini: null, grok: null },
     });
     t += RESET_FIRST_DELAY_MS;
     await service.tick();

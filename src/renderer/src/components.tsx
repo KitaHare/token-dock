@@ -4,16 +4,17 @@ import { noFiveHour } from './text';
 import claudeSvg from './assets/logos/claude.svg?raw';
 import deepseekSvg from './assets/logos/deepseek.svg?raw';
 import geminiSvg from './assets/logos/gemini.svg?raw';
+import grokSvg from './assets/logos/grok.svg?raw';
 import openaiSvg from './assets/logos/openai.svg?raw';
 
 // Lobe Icons 的单色版（MIT，见 assets/logos/LICENSE.md）。文件是拷进来、检查过的，没有脚本和外链。
-const LOGOS: Record<ProviderId, string> = { claude: claudeSvg, codex: openaiSvg, gemini: geminiSvg, deepseek: deepseekSvg };
+const LOGOS: Record<ProviderId, string> = { claude: claudeSvg, codex: openaiSvg, gemini: geminiSvg, deepseek: deepseekSvg, grok: grokSvg };
 
 export function Logo({ id }: { id: ProviderId }) {
   return <span className={`logo ${id}`} aria-hidden="true" dangerouslySetInnerHTML={{ __html: LOGOS[id] }} />;
 }
 
-const COLORS: Record<ProviderId, string> = { claude: 'var(--claude)', codex: 'var(--codex)', gemini: 'var(--gemini)', deepseek: 'var(--deepseek)' };
+const COLORS: Record<ProviderId, string> = { claude: 'var(--claude)', codex: 'var(--codex)', gemini: 'var(--gemini)', deepseek: 'var(--deepseek)', grok: 'var(--grok)' };
 
 export function barColor(id: ProviderId, low: boolean): string {
   return low ? 'var(--low)' : COLORS[id];

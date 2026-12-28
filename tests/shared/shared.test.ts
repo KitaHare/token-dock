@@ -120,17 +120,17 @@ describe('设置校验', () => {
   it('顺序去重、补齐；至少显示一家；DeepSeek 频率只认列表里的', () => {
     const s = sanitizeSettings({
       order: ['gemini', 'gemini', 'nope', 'claude'],
-      shown: { claude: false, codex: false, gemini: false, deepseek: false },
+      shown: { claude: false, codex: false, gemini: false, deepseek: false, grok: false },
       deepseekIntervalMinutes: 7,
     });
-    expect(s.order).toEqual(['gemini', 'claude', 'codex', 'deepseek']);
+    expect(s.order).toEqual(['gemini', 'claude', 'codex', 'deepseek', 'grok']);
     expect(Object.values(s.shown).filter(Boolean)).toHaveLength(1);
     expect(s.shown.gemini).toBe(true);
     expect(s.deepseekIntervalMinutes).toBe(60);
   });
   it('合并改动时只改给的字段', () => {
     const s = applySettingsPatch(DEFAULT_SETTINGS, { shown: { ...DEFAULT_SETTINGS.shown, deepseek: false }, glassTransparency: 55 });
-    expect(s.shown).toEqual({ claude: true, codex: true, gemini: true, deepseek: false });
+    expect(s.shown).toEqual({ claude: true, codex: true, gemini: true, deepseek: false, grok: false });
     expect(s.glassTransparency).toBe(55);
     expect(s.layer).toBe(DEFAULT_SETTINGS.layer);
   });

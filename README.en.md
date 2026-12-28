@@ -33,6 +33,7 @@ Click the 「打开仪表盘」(Open dashboard) chart button on the floating bar
   - In macOS full-screen mode, an edge-snapped floating bar automatically avoids the Dock, menu bar, and notch.
 - **Quota rings**:
   - One logo per provider: the outer ring shows the weekly quota, the inner ring shows the 5-hour quota, and the remaining percentage is shown underneath. When Codex is on a plan without a 5-hour limit (such as Pro or Pro Lite), the inner ring is hidden automatically, drawing only the outer ring and showing only the weekly quota;
+  - Grok is hidden by default; turn it on under 「显示工具与排序」(Visible tools and order) in Settings. It only has a weekly quota and requires the [Grok Build](https://docs.grok.com/build/overview) CLI, signed in; it is queried every 15 minutes;
   - DeepSeek displays its API balance only;
   - Claude's quota requires installing TokenDock's bundled [Claude Quota Plugin](#claude-quota-plugin). Without it, Claude's quota cannot be read, though its tokens, cost, and sessions are still tracked as usual.
 - **Today's stats**: Today's tokens and cost, active session count, and average tokens per second over the last minute. The session count and tokens/sec readout doubles as a button—hover or click it to open the 「活跃会话」(Active sessions) summary card listing running sessions across all providers and their individual tokens/sec, sorted by speed (up to 8).
@@ -42,11 +43,11 @@ Click the 「打开仪表盘」(Open dashboard) chart button on the floating bar
   - Number of Codex reset cards;
   - Active sessions: title, model, subagent count, and context usage.
 - **Dashboard**:
-  - 「概览」(Overview): Total tokens, total cost, active days, daily usage heatmap, breakdown by model, and a switchable breakdown by 「按厂商」(vendor), 「按客户端」(client), or 「按通道」(channel). Vendors are Claude, GPT, Gemini, DeepSeek, Zhipu GLM, Kimi, Qwen, MiniMax, Tencent Hunyuan, Doubao, Xiaomi MiMo, Grok, Meta, and Mistral, decided by model name regardless of which client was used, with unrecognized models under Other; unrecognized internal names in Codex and Antigravity count as GPT and Gemini respectively. Only Zed and DSH logs record a channel; everything else is listed as each client's default;
+  - 「概览」(Overview): Total tokens, total cost, active days, daily usage heatmap, breakdown by model, and a switchable breakdown by 「按厂商」(vendor), 「按客户端」(client), or 「按通道」(channel). Vendors are Claude, GPT, Gemini, DeepSeek, Zhipu GLM, Kimi, Qwen, MiniMax, Tencent Hunyuan, Doubao, Xiaomi MiMo, Grok, Meta, and Mistral, decided by model name regardless of which client was used, with unrecognized models under Other; unrecognized internal names in Codex, Antigravity, and Grok Build count as GPT, Gemini, and Grok respectively. Only Zed and DSH logs record a channel; everything else is listed as each client's default;
   - 「趋势」(Trends): Bar or line charts, with time ranges from 7 days to All time plus 「自定义」(Custom) date ranges (quick presets for Last 3 days, Yesterday, This week, and This month, or any start/end dates up to 3,660 days; aggregated weekly beyond 90 days), with a period summary line above the chart; in the 「按模型」(By model) bar chart, models from the same provider are stacked together and shaded from dark to light by unit-price tier, with the legend grouped by provider;
   - 「百分比」(Share): Donut chart and list showing usage share by vendor, client, or model, and by tokens or cost, with time ranges from 1 day (since 00:00 today) to All time plus 「自定义」(Custom) date ranges; per-model colors stay consistent across all three tabs;
   - Remembered view: Automatically remembers your last tab, per-tab grouping, metric, time range, and custom date ranges (except Trends legend filters) across reopening and restarts, with a 「还原默认」(Reset to default) button in the header;
-  - In addition to Claude Code, Codex, and Antigravity, it also tracks usage from the built-in Agent in the [Zed](https://zed.dev) editor and from DeepSeek Harness (DSH).
+  - In addition to Claude Code, Codex, and Antigravity, it also tracks usage from the built-in Agent in the [Zed](https://zed.dev) editor, from DeepSeek Harness (DSH), and from Grok Build (the CLI, and the desktop version inside Cursor). When Grok Build picks the model automatically it does not record which one, so that usage is listed as `grok-default` without a price.
 - **Cost**:
   - Converted to USD using LiteLLM's public pricing table, updated once daily; pricing depends only on the model and uses each vendor's official rates, regardless of client or channel. Models without an official rate can be priced manually in Settings;
   - After a model's price changes, earlier usage keeps the old price (split at midnight of the day the new table was fetched). If the table was merely correcting a wrong price, click 「全部按现价」(Use current price for all) on the 「模型价格」(Model prices) tab;
@@ -299,12 +300,14 @@ TokenDock only reads the files below and never modifies them. In the table, `~` 
 | Zed conversation DB `threads.db`: Windows `%LOCALAPPDATA%\Zed\threads\threads.db`, macOS `~/Library/Application Support/Zed/threads/threads.db`, Linux `$XDG_DATA_HOME/zed/threads/threads.db` (defaults to `~/.local/share/zed/threads/threads.db`) | Each thread's title, plus model name and token counts (extracted after decompressing thread data in memory); conversation content is not stored |
 | DSH (DeepSeek Harness) session logs `~/.dsh/sessions/**/session*.jsonl.zstd` | Model name, channel, time, and token counts for each reply, plus session title and context limit; conversation content is not stored |
 | DSH credentials file `~/.dsh/.credentials.yaml` (optional) | Read only when no DeepSeek key is set; only `DEEPSEEK_API_KEY` under `refs` is used, to check the balance, in memory only—never stored or logged |
+| Grok Build CLI `~/.grok/agent-host/sessions/*/usage.json` and `meta.json` | Model name, time, and token counts per turn, plus session title |
+| Grok Build desktop `~/.grok/agent-host-daemon/daemon.log` and `sessions/*/meta.json` | Model name, time, token counts, and context limit per request, plus session title. This is its debug log, so it may become unreadable after a Grok update |
 | `~/.claude.json` | Text match on the single plan field (`organizationType`) only |
 | `~/.token-dock/claude-quota/claude-*.json` | Claude's 5-hour and weekly quotas, written by the [Claude Quota Plugin](#claude-quota-plugin). Missing files only affect Claude's quota—not its token, cost, or session stats |
 | `~/.gemini/antigravity/daemon` | Local Antigravity service port and access token, used in memory only—never stored or logged |
 | `~/.token-dock/deepseek.key` (macOS only, optional) | DeepSeek API key (must be a regular file owned by the current user with `0600` permissions), used in memory only—never stored or logged |
 
-- The data directories for Claude Code, Codex, and DSH can be overridden with the environment variables `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `DSH_HOME`, respectively.
+- The data directories for Claude Code, Codex, DSH, and Grok Build can be overridden with the environment variables `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `DSH_HOME`, and `GROK_HOME`, respectively.
 - Antigravity's conversation database format is not a public interface, and token field meanings are inferred. Future Antigravity updates may break reading.
 
 ## Network Connections
@@ -318,6 +321,7 @@ TokenDock only reads the files below and never modifies them. In the table, `~` 
 
 - **Two additional actions during update checks**: Clicking 「打开下载页面」(Open download page) after a failure or cancellation only opens the fixed URL `https://github.com/weit0529/token-dock/releases/latest` in your default browser. When swapping the app directory, Windows launches the built-in PowerShell to run the replacement script, and macOS calls the built-in `ditto` to extract and `/bin/sh` to run the replacement script (swap bundle, relaunch, or roll back on failure).
 - **Reset cards**: The Codex reset card count is queried by launching `codex app-server` bundled with your local Codex app. Authentication and networking are handled entirely by Codex itself (which connects to OpenAI); TokenDock does not read Codex's login files.
+- **Grok quota**: Once Grok is shown, TokenDock runs `grok usage --json` from your local Grok Build every 15 minutes. Authentication and networking are handled entirely by Grok Build itself (which connects to xAI); TokenDock does not read its login file.
 - **Claude Quota Plugin**:
   - When you open Settings, TokenDock runs your local Claude Code's `claude plugin list` once to check if the plugin is installed;
   - Only when you click 「安装」(Install) does it run `claude plugin install`, letting Claude Code itself download the plugin from GitHub. TokenDock makes no request of its own;
@@ -327,7 +331,7 @@ TokenDock only reads the files below and never modifies them. In the table, `~` 
 ## Privacy
 
 - No accounts or email addresses are displayed in the UI.
-- Claude and Codex login tokens are never read.
+- Claude, Codex, and Grok login tokens are never read.
 - Session titles are sanitized before being stored: email addresses, account IDs, token-like long strings, and user home paths are stripped, and titles are truncated to at most 48 characters.
 - Data is stored in `%USERPROFILE%\.token-dock` (usage database, settings, logs, cached pricing table, and update-check record). You can relocate it via the `TOKENDOCK_DATA_DIR` environment variable.
 

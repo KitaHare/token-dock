@@ -33,6 +33,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃悬浮栏（支持 Windows 1
   - macOS 全屏时，贴边的悬浮栏会自动避开程序坞、菜单栏和刘海。
 - **额度圈**：
   - 每家一个 Logo，外圈是周额度，内圈是 5 小时额度，下面写剩余的百分比；Codex 使用没有 5 小时限制的套餐（如 Pro、Pro Lite）时，会自动隐藏内圈、只画外圈并只显示周额度；
+  - Grok 默认不显示，在设置的「显示工具与排序」里打开；它只有周额度，要先装 [Grok Build](https://docs.grok.com/build/overview) 命令行版并登录，每 15 分钟查一次；
   - DeepSeek 只显示 API 余额；
   - Claude 的额度要先装上 TokenDock 自带的 [Claude 额度插件](#claude-额度插件)。没装的话读不到 Claude 的额度，但它的 token、费用和会话照常统计。
 - **今日数字**：今日 token 和费用、活跃会话数、最近一分钟平均每秒多少 token。会话数和每秒 token 数是一个按钮，鼠标移上去或点一下，会弹出「活跃会话」汇总卡：各家正在跑的会话和各自每秒多少 token，按速度排，最多 8 个。
@@ -42,11 +43,11 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃悬浮栏（支持 Windows 1
   - Codex 的重置卡张数；
   - 活跃会话：标题、模型、子代理数、上下文占用。
 - **仪表盘**：
-  - 概览：总 token、总费用、活跃天数、每天用量热力图、按模型的占比，以及可切换的「按厂商」「按客户端」「按通道」占比（厂商有 Claude、GPT、Gemini、DeepSeek、智谱 GLM、Kimi、通义千问、MiniMax、腾讯混元、豆包、小米 MiMo、Grok、Meta、Mistral，只看模型名、不看是在哪个客户端里用的，认不出的算「其他」；Codex 和 Antigravity 里认不出的内部名字分别算 GPT 和 Gemini；通道只有 Zed、DSH 的日志里会写，其余按客户端归为「默认」）；
+  - 概览：总 token、总费用、活跃天数、每天用量热力图、按模型的占比，以及可切换的「按厂商」「按客户端」「按通道」占比（厂商有 Claude、GPT、Gemini、DeepSeek、智谱 GLM、Kimi、通义千问、MiniMax、腾讯混元、豆包、小米 MiMo、Grok、Meta、Mistral，只看模型名、不看是在哪个客户端里用的，认不出的算「其他」；Codex、Antigravity 和 Grok Build 里认不出的内部名字分别算 GPT、Gemini 和 Grok；通道只有 Zed、DSH 的日志里会写，其余按客户端归为「默认」）；
   - 趋势：柱状图或折线图，时间范围可选 7 天到全部或「自定义」日期区间（含近 3 天、昨天、本周、本月快捷项，最长 3660 天，超 90 天按周汇总），顶部显示所选区间合计；按模型看柱状图时，同一厂商的模型连在一起，同一厂商内按单价级别由深到浅分色，图例按厂商分组；
   - 百分比：圆环图和列表展示用量占比，支持按厂商、按客户端或按模型、按 token 或费用切换，时间范围可选 1 天（今天 0 点至今）到全部或「自定义」日期区间；按模型配色在概览、趋势、百分比三个页签保持一致；
   - 记住视图：自动记住上次打开的页签、各页的分组、口径、时间范围与自定义日期区间（趋势页的图例筛选除外），关闭重开或重启后仍保留，顶栏可点「还原默认」一键恢复；
-  - 除了 Claude Code、Codex、Antigravity，也统计 [Zed](https://zed.dev) 编辑器自带 Agent 和 DeepSeek Harness（DSH）的用量。
+  - 除了 Claude Code、Codex、Antigravity，也统计 [Zed](https://zed.dev) 编辑器自带 Agent、DeepSeek Harness（DSH）和 Grok Build（命令行版，以及 Cursor 里的桌面版）的用量。Grok Build 自动选的模型不写具体是哪个，记作 `grok-default`，没有单价。
 - **费用**：
   - 按 LiteLLM 的公开价格表折算成美元，价格表每天更新一次；单价只看模型，用各厂商的官方价，不管用量走的是哪个客户端、哪个通道，查不到官方价的可以在设置里手填；
   - 模型调价后，之前的用量仍按旧价算（从更新到新价格表那天的 0 点分界）；如果是价格表更正了错价，可以在「模型价格」里点「全部按现价」；
@@ -299,12 +300,14 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 | Zed 的对话库 `threads.db`：Windows `%LOCALAPPDATA%\Zed\threads\threads.db`，macOS `~/Library/Application Support/Zed/threads/threads.db`，Linux `$XDG_DATA_HOME/zed/threads/threads.db`（没设时 `~/.local/share/zed/threads/threads.db`） | 每个对话的标题，以及模型名和 token 数（在内存里解压对话数据后只取这两样）；对话内容不存 |
 | DSH（DeepSeek Harness）的会话日志 `~/.dsh/sessions/**/session*.jsonl.zstd` | 每次回复的模型名、通道、时间和 token 数，会话标题，上下文上限；对话内容不存 |
 | DSH 的凭据文件 `~/.dsh/.credentials.yaml`（可选） | 只在没设 DeepSeek Key 时读，只取 `refs` 下的 `DEEPSEEK_API_KEY` 来查余额，只在内存里用，不存、不写日志 |
+| Grok Build 命令行版的 `~/.grok/agent-host/sessions/*/usage.json` 和 `meta.json` | 每轮对话的模型名、时间和 token 数，会话标题 |
+| Grok Build 桌面版的 `~/.grok/agent-host-daemon/daemon.log` 和 `sessions/*/meta.json` | 每次请求的模型名、时间、token 数和上下文上限，会话标题。这是它的调试日志，Grok 更新以后可能会读不到 |
 | `~/.claude.json` | 只用文本匹配取套餐（`organizationType`）这一个字段 |
 | `~/.token-dock/claude-quota/claude-*.json` | Claude 的 5 小时和周额度，由 [Claude 额度插件](#claude-额度插件)写出。没有这些文件只影响 Claude 的额度，不影响它的 token、费用和会话统计 |
 | `~/.gemini/antigravity/daemon` | 本机 Antigravity 服务的端口和访问令牌，只在内存里用，不存、不写日志 |
 | `~/.token-dock/deepseek.key`（仅 macOS，可选） | DeepSeek API Key（须为当前用户拥有的普通文件且权限为 `0600`），只在内存里用，不存、不写日志 |
 
-- Claude Code、Codex 和 DSH 的数据目录，分别可以用环境变量 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`DSH_HOME` 改。
+- Claude Code、Codex、DSH 和 Grok Build 的数据目录，分别可以用环境变量 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`DSH_HOME`、`GROK_HOME` 改。
 - Antigravity 对话库的格式不是公开接口，token 字段的含义是推断的。Antigravity 更新以后，可能会读不到。
 
 ## 往哪里联网
@@ -318,6 +321,7 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 
 - **检查更新还会做的两件事**：失败或取消后点「打开下载页面」，只用默认浏览器打开固定地址 `https://github.com/weit0529/token-dock/releases/latest`；换程序目录时，Windows 会启动系统自带的 PowerShell 跑替换脚本，macOS 会调用系统自带的 `ditto` 解压并用 `/bin/sh` 跑替换脚本（换包、重新打开、失败时换回）。
 - **重置卡**：重置卡张数是 TokenDock 启动本机 Codex 应用自带的 `codex app-server` 问到的。登录和联网都由 Codex 自己做（它会连 OpenAI），TokenDock 不读 Codex 的登录文件。
+- **Grok 额度**：打开 Grok 的显示后，TokenDock 每 15 分钟运行一次本机 Grok Build 的 `grok usage --json`。登录和联网都由 Grok Build 自己做（它会连 xAI），TokenDock 不读它的登录文件。
 - **Claude 额度插件**：
   - 打开设置时，TokenDock 会运行一次本机 Claude Code 的 `claude plugin list`，看插件装没装；
   - 只有你点了「安装」，才会运行 `claude plugin install`，由 Claude Code 自己从 GitHub 下载插件。TokenDock 自己不发请求；
@@ -327,7 +331,7 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 ## 隐私
 
 - 界面上不显示账号和邮箱。
-- 不读 Claude、Codex 的登录令牌。
+- 不读 Claude、Codex、Grok 的登录令牌。
 - 会话标题存进库之前会先清洗：去掉邮箱、账号 id、像令牌的长串和用户目录，最多保留 48 个字。
 - 数据存在 `%USERPROFILE%\.token-dock`：用量库、设置、日志、价格表缓存和更新检查记录。可以用环境变量 `TOKENDOCK_DATA_DIR` 换位置。
 

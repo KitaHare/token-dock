@@ -20,7 +20,7 @@ const CARD_SESSIONS = 5;
 /** 小条「会话」悬停卡的合并列表上限。 */
 export const RUNNING_LIST_LIMIT = 8;
 /** 会话来自哪个工具，就算在哪一家的头上。 */
-const SESSION_PROVIDER: Record<Tool, ProviderId | null> = { claude: 'claude', codex: 'codex', antigravity: 'gemini', zed: null, dsh: null };
+const SESSION_PROVIDER: Record<Tool, ProviderId | null> = { claude: 'claude', codex: 'codex', antigravity: 'gemini', zed: null, dsh: null, grok: 'grok' };
 
 /** 小条「会话」悬停卡：各客户端运行中的会话合起来，输出快的在前，一样快的最近活动的在前。 */
 function runningSessions(input: SnapshotInput): DockSnapshot['running'] {
@@ -35,9 +35,9 @@ function runningSessions(input: SnapshotInput): DockSnapshot['running'] {
   return { total: input.metrics.activeSessions.total, list: list.slice(0, RUNNING_LIST_LIMIT) };
 }
 
-export const DISPLAY_NAMES: Record<ProviderId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek' };
+export const DISPLAY_NAMES: Record<ProviderId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek', grok: 'Grok' };
 /** 数据从哪个工具来（提示里说「下次用 X 时自动更新」）。 */
-const SOURCE_TOOL: Record<'claude' | 'codex' | 'gemini', string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Antigravity' };
+const SOURCE_TOOL: Record<QuotaProvider, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Antigravity', grok: 'Grok Build' };
 
 const BADGE = {
   idle: '近期未更新，悬停查看详情',
@@ -84,7 +84,7 @@ export function quotaWindow(r: QuotaWindowReading | null, seenAt: number, now: n
 type Notice = NonNullable<ProviderCard['notice']>;
 interface Verdict { status: CardStatus; issue: ProviderIssue | null; notice: Notice | null }
 
-function quotaVerdict(id: 'claude' | 'codex' | 'gemini', state: ProviderState | undefined, reading: QuotaReading | null, now: number): Verdict {
+function quotaVerdict(id: QuotaProvider, state: ProviderState | undefined, reading: QuotaReading | null, now: number): Verdict {
   const tool = SOURCE_TOOL[id];
   const name = DISPLAY_NAMES[id];
   const status = state?.status;
@@ -99,6 +99,12 @@ function quotaVerdict(id: 'claude' | 'codex' | 'gemini', state: ProviderState | 
       }
       return { status: 'never', issue: code === 'bad-format' ? 'bad-format' : 'network', notice: { title: '暂未获取 Gemini 额度', text: 'Antigravity 本机服务无响应，可能正在启动或刚升级，稍后自动重试。', badge: BADGE.never } };
     }
+    if (id === 'grok' && code === 'no-data') {
+      return { status: 'never', issue: 'no-data', notice: { title: '未找到 Grok Build 命令行版', text: '额度由它查询，请安装后在终端运行 grok 并登录。token、费用与会话统计不受影响。', badge: BADGE.never } };
+    }
+    if (id === 'grok' && code === 'network') {
+      return { status: 'never', issue: 'network', notice: { title: '暂未获取 Grok 额度', text: 'Grok Build 没有返回额度，请确认已在终端运行 grok 并登录；也可能是网络超时，稍后自动重试。', badge: BADGE.never } };
+    }
     if (code === 'bad-format') {
       return { status: 'never', issue: 'bad-format', notice: { title: `暂未获取 ${name} 额度`, text: `${tool} 数据格式不兼容，可能刚升级，稍后自动重试。`, badge: BADGE.never } };
     }
@@ -109,12 +115,14 @@ function quotaVerdict(id: 'claude' | 'codex' | 'gemini', state: ProviderState | 
     return { status: 'never', issue: 'no-data', notice: { title: `暂未获取 ${name} 额度`, text: `使用一次 ${tool} 后自动显示。`, badge: BADGE.never } };
   }
 
-  if (status && !status.ok && status.code !== 'no-data' && status.code !== 'disabled') {
+  // Grok 查额度偶尔超时，上次的数还新就照常显示
+  const recent = id === 'grok' && now - reading.seenAt <= STALE_MS;
+  if (status && !status.ok && status.code !== 'no-data' && status.code !== 'disabled' && !recent) {
     if (id === 'gemini' && status.code === 'not-running') {
       return { status: 'stale', issue: 'not-running', notice: { title: 'Antigravity 未运行', text: '当前显示上次记录，打开 Antigravity 后自动恢复。', badge: BADGE.notRunning } };
     }
     const issue: ProviderIssue = status.code === 'bad-format' ? 'bad-format' : 'network';
-    const why = id === 'gemini' ? 'Antigravity 本机服务无响应' : `未能读取 ${tool} 本地数据`;
+    const why = id === 'gemini' ? 'Antigravity 本机服务无响应' : id === 'grok' ? 'Grok Build 没有返回额度，可能是网络超时或登录已过期' : `未能读取 ${tool} 本地数据`;
     return { status: 'error', issue, notice: { title: `${name} 额度获取失败`, text: `当前显示上次记录；${why}，稍后自动重试。`, badge: BADGE.failed } };
   }
 
@@ -173,10 +181,10 @@ export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {
   const { now, metrics } = input;
   const state = input.states.find((s) => s.provider === id);
   // 第二期：Gemini 的 token 从 Antigravity 导入（R-020）；Q-001 退路时不算
-  const tool = id === 'claude' || id === 'codex' ? id : id === 'gemini' && input.geminiIncluded !== false ? 'antigravity' : null;
+  const tool = id === 'claude' || id === 'codex' || id === 'grok' ? id : id === 'gemini' && input.geminiIncluded !== false ? 'antigravity' : null;
   const sessionTool = tool === 'antigravity' && input.geminiSessionsIncluded !== true ? null : tool;
   const sess = sessionTool ? input.sessions?.[sessionTool] : undefined;
-  const logSessionCount = id === 'claude' || id === 'codex' ? metrics?.activeSessions.byTool[id] : undefined;
+  const logSessionCount = id === 'claude' || id === 'codex' || id === 'grok' ? metrics?.activeSessions.byTool[id] : undefined;
   const base = {
     id,
     displayName: DISPLAY_NAMES[id],
@@ -212,7 +220,7 @@ export function buildCard(id: ProviderId, input: SnapshotInput): ProviderCard {
   return {
     ...base,
     plan: state?.plan ?? reading?.plan ?? null,
-    ...(reading && (reading.fiveHour || id !== 'codex') ? { fiveHour: quotaWindow(reading.fiveHour, reading.seenAt, now) } : {}),
+    ...(reading && (reading.fiveHour || (id !== 'codex' && id !== 'grok')) ? { fiveHour: quotaWindow(reading.fiveHour, reading.seenAt, now) } : {}),
     ...(reading ? { week: quotaWindow(reading.week, reading.seenAt, now) } : {}),
     ...v,
     updatedAt: iso(reading?.seenAt),

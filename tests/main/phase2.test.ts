@@ -24,15 +24,15 @@ const states: ProviderState[] = [
 ];
 const metrics: DockMetrics = {
   todayTokens: 189_800_000,
-  todayByTool: { claude: 41_200_000, codex: 144_500_000, antigravity: 4_100_000, zed: 0, dsh: 0 },
-  monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 96_300_000, zed: 0, dsh: 0 },
-  activeSessions: { total: 2, byTool: { claude: 1, codex: 1, antigravity: 0, zed: 0, dsh: 0 } },
+  todayByTool: { claude: 41_200_000, codex: 144_500_000, antigravity: 4_100_000, zed: 0, dsh: 0, grok: 0 },
+  monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 96_300_000, zed: 0, dsh: 0, grok: 0 },
+  activeSessions: { total: 2, byTool: { claude: 1, codex: 1, antigravity: 0, zed: 0, dsh: 0, grok: 0 } },
   tokensPerSecond: 98,
   todayCost: { usd: 86.2, unpricedModels: ['codex-auto-review'], unknownTokens: 0 },
-  todayCostByTool: { claude: 18.4, codex: 67.38, antigravity: 0.42, zed: 0, dsh: 0 },
-  monthCostByTool: { claude: 612.3, codex: 401.95, antigravity: 9.87, zed: 0, dsh: 0 },
-  todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [] },
-  monthUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [] },
+  todayCostByTool: { claude: 18.4, codex: 67.38, antigravity: 0.42, zed: 0, dsh: 0, grok: 0 },
+  monthCostByTool: { claude: 612.3, codex: 401.95, antigravity: 9.87, zed: 0, dsh: 0, grok: 0 },
+  todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [], grok: [] },
+  monthUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [], grok: [] },
 };
 const session = (over: Partial<ActiveSession> = {}): ActiveSession => ({
   sessionId: 's1', title: 'TokenDock 第二期方案', startedAt: new Date(now - H).toISOString(), modelsCount: 2, primaryModel: 'claude-opus-5-5',
@@ -67,7 +67,7 @@ describe('快照（第二期）', () => {
     const at = (ms: number) => new Date(now - ms).toISOString();
     const claude = Array.from({ length: 7 }, (_, i) => session({ sessionId: `c${i}`, lastActiveAt: at(1_000 * (i + 1)), tokensPerSecond: i === 3 ? 40 : 0 }));
     const snap = buildSnapshot({
-      now, settings: DEFAULT_SETTINGS, states, metrics: { ...metrics, activeSessions: { total: 9, byTool: { claude: 7, codex: 1, antigravity: 1, zed: 0, dsh: 0 } } },
+      now, settings: DEFAULT_SETTINGS, states, metrics: { ...metrics, activeSessions: { total: 9, byTool: { claude: 7, codex: 1, antigravity: 1, zed: 0, dsh: 0, grok: 0 } } },
       backfillPercent: null, geminiIncluded: true, geminiSessionsIncluded: true,
       sessions: {
         claude: { total: 7, list: claude },

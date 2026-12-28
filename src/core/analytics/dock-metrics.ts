@@ -4,6 +4,8 @@ import type { PricingLookup, Tool } from '../types';
 import { priceUsageBuckets, summarizeUsage } from './dashboard';
 import { runningRoots } from './sessions';
 
+const TOOLS: readonly Tool[] = ['claude', 'codex', 'antigravity', 'zed', 'dsh', 'grok'];
+
 export interface DockMetrics {
   todayTokens: number;
   todayByTool: Record<Tool, number>;
@@ -23,27 +25,13 @@ function byTool(rows: ReturnType<typeof priceUsageBuckets>, pricingAvailable: bo
   costs: Record<Tool, number | null>;
   unpricedModels: Record<Tool, string[]>;
 } {
-  const claude = summarizeUsage(rows.filter((row) => row.tool === 'claude'));
-  const codex = summarizeUsage(rows.filter((row) => row.tool === 'codex'));
-  const antigravity = summarizeUsage(rows.filter((row) => row.tool === 'antigravity'));
-  const zed = summarizeUsage(rows.filter((row) => row.tool === 'zed'));
-  const dsh = summarizeUsage(rows.filter((row) => row.tool === 'dsh'));
+  const usage = TOOLS.map((tool) => [tool, summarizeUsage(rows.filter((row) => row.tool === tool))] as const);
+  const each = <T>(pick: (summary: ReturnType<typeof summarizeUsage>) => T) =>
+    Object.fromEntries(usage.map(([tool, summary]) => [tool, pick(summary)])) as Record<Tool, T>;
   return {
-    tokens: { claude: claude.tokens, codex: codex.tokens, antigravity: antigravity.tokens, zed: zed.tokens, dsh: dsh.tokens },
-    costs: {
-      claude: pricingAvailable ? claude.cost.usd : null,
-      codex: pricingAvailable ? codex.cost.usd : null,
-      antigravity: pricingAvailable ? antigravity.cost.usd : null,
-      zed: pricingAvailable ? zed.cost.usd : null,
-      dsh: pricingAvailable ? dsh.cost.usd : null,
-    },
-    unpricedModels: pricingAvailable ? {
-      claude: claude.cost.unpricedModels,
-      codex: codex.cost.unpricedModels,
-      antigravity: antigravity.cost.unpricedModels,
-      zed: zed.cost.unpricedModels,
-      dsh: dsh.cost.unpricedModels,
-    } : { claude: [], codex: [], antigravity: [], zed: [], dsh: [] },
+    tokens: each(({ tokens }) => tokens),
+    costs: each(({ cost }) => (pricingAvailable ? cost.usd : null)),
+    unpricedModels: each(({ cost }) => (pricingAvailable ? cost.unpricedModels : [])),
   };
 }
 
@@ -68,6 +56,7 @@ export function getDockMetrics(
     // Zed 没有单次回复时间，不计入实时活跃会话数；DSH 有精确回复时间，计入跨客户端活跃会话
     zed: 0,
     dsh: runningRoots(store, 'dsh', now).length,
+    grok: runningRoots(store, 'grok', now).length,
   };
   const recent = store.sumByTool(now - 60_000, now);
   const geminiOutput = geminiIncluded ? (opts?.geminiRecentOutput ?? 0) : 0;
@@ -77,8 +66,8 @@ export function getDockMetrics(
     todayCost: pricing === null ? { usd: null, unpricedModels: [], unknownTokens: 0 } : today.cost,
     todayCostByTool: todayTools.costs, monthCostByTool: monthTools.costs,
     todayUnpricedByTool: todayTools.unpricedModels, monthUnpricedByTool: monthTools.unpricedModels,
-    activeSessions: { total: active.claude + active.codex + active.antigravity + active.dsh, byTool: active },
+    activeSessions: { total: active.claude + active.codex + active.antigravity + active.dsh + active.grok, byTool: active },
     // 小条上显示整数（一期就是取整的；主控审派活单 06 时补回）
-    tokensPerSecond: Math.round((recent.claude.output + recent.codex.output + recent.dsh.output + geminiOutput) / 60),
+    tokensPerSecond: Math.round((recent.claude.output + recent.codex.output + recent.dsh.output + recent.grok.output + geminiOutput) / 60),
   };
 }

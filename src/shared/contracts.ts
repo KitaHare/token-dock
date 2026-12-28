@@ -3,14 +3,14 @@
 
 import type { VendorId } from './vendors';
 
-export type ProviderId = 'claude' | 'codex' | 'gemini' | 'deepseek';
+export type ProviderId = 'claude' | 'codex' | 'gemini' | 'deepseek' | 'grok';
 /** 产生用量和活跃会话的 Agent 客户端 / Harness。 */
-export type HarnessId = 'claude' | 'codex' | 'antigravity' | 'zed' | 'dsh';
+export type HarnessId = 'claude' | 'codex' | 'antigravity' | 'zed' | 'dsh' | 'grok';
 export type DockOrientation = 'right' | 'top';
 export type DockEdge = 'left' | 'right' | 'top' | 'bottom';
 export type DockLayerMode = 'topmost' | 'appbar' | 'autohide';
 
-export const PROVIDER_IDS: readonly ProviderId[] = ['claude', 'codex', 'gemini', 'deepseek'];
+export const PROVIDER_IDS: readonly ProviderId[] = ['claude', 'codex', 'gemini', 'deepseek', 'grok'];
 
 export interface QuotaWindow {
   /** 剩余百分比 0–100；不知道就是 null。过了重置时间、又没读到新数据时按 100。 */
@@ -67,7 +67,7 @@ export interface ProviderCard {
   displayName: string;
   /** 套餐名，绝不含账号、邮箱（C-001）。 */
   plan: string | null;
-  /** 读到了额度却没有这个字段 = 这个套餐没有 5 小时限制（Codex 的 Pro、Pro Lite 等，第 17 轮）：界面不画内圈。 */
+  /** 读到了额度却没有这个字段 = 这个套餐没有 5 小时限制（Grok、Codex 的 Pro、Pro Lite 等，第 17 轮）：界面不画内圈。 */
   fiveHour?: QuotaWindow;
   week?: QuotaWindow;
   /** 只有 DeepSeek。 */
@@ -184,8 +184,9 @@ export const DEFAULT_SETTINGS: Settings = {
   dockPosition: null,
   dockDisplayId: null,
   layer: 'topmost',
-  order: ['claude', 'codex', 'gemini', 'deepseek'],
-  shown: { claude: true, codex: true, gemini: true, deepseek: true },
+  order: ['claude', 'codex', 'gemini', 'deepseek', 'grok'],
+  // 后加的厂商默认不显示，要用的在设置里打开
+  shown: { claude: true, codex: true, gemini: true, deepseek: true, grok: false },
   deepseekIntervalMinutes: 60,
   autostart: false,
   glassTransparency: 80,

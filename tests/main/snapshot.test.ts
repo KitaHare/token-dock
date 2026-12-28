@@ -11,15 +11,15 @@ const now = Date.parse('2026-11-25T10:00:00Z');
 const H = 3600_000;
 const metrics: DockMetrics = {
   todayTokens: 185_700_000,
-  todayByTool: { claude: 41_200_000, codex: 144_500_000, antigravity: 0, zed: 0, dsh: 0 },
-  monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 0, zed: 0, dsh: 0 },
-  activeSessions: { total: 3, byTool: { claude: 1, codex: 2, antigravity: 0, zed: 0, dsh: 0 } },
+  todayByTool: { claude: 41_200_000, codex: 144_500_000, antigravity: 0, zed: 0, dsh: 0, grok: 0 },
+  monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 0, zed: 0, dsh: 0, grok: 0 },
+  activeSessions: { total: 3, byTool: { claude: 1, codex: 2, antigravity: 0, zed: 0, dsh: 0, grok: 0 } },
   tokensPerSecond: 98,
   todayCost: { usd: null, unpricedModels: [], unknownTokens: 0 },
-  todayCostByTool: { claude: null, codex: null, antigravity: null, zed: null, dsh: null },
-  monthCostByTool: { claude: null, codex: null, antigravity: null, zed: null, dsh: null },
-  todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [] },
-  monthUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [] },
+  todayCostByTool: { claude: null, codex: null, antigravity: null, zed: null, dsh: null, grok: null },
+  monthCostByTool: { claude: null, codex: null, antigravity: null, zed: null, dsh: null, grok: null },
+  todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [], grok: [] },
+  monthUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [], grok: [] },
 };
 const quota = (provider: 'claude' | 'codex' | 'gemini', seenAt: number, five = 12, week = 39) => ({
   provider, plan: provider === 'codex' ? 'Plus' : null, seenAt,
@@ -64,6 +64,33 @@ describe('小条数据拼装', () => {
     expect(c).toMatchObject({ status: 'live', plan: 'Pro Lite', week: { remainingPercent: 86, isReset: false } });
   });
 
+  describe('Grok', () => {
+    const reading = { provider: 'grok' as const, plan: 'Premium', seenAt: now - 60_000, fiveHour: null, week: { usedPercent: 1.4, resetsAt: now + 40 * H } };
+    const settings = { ...DEFAULT_SETTINGS, shown: { ...DEFAULT_SETTINGS.shown, grok: true } };
+    const grok = (state: Partial<ProviderState>) => card(buildSnapshot({
+      now, settings, metrics: { ...metrics, todayByTool: { ...metrics.todayByTool, grok: 500 } }, backfillPercent: null,
+      states: [...states(), { provider: 'grok', reading: null, status: ok, lastAttemptAt: now, ...state }],
+    }), 'grok');
+
+    it('默认不显示；打开后只有一周的额度，今日用量取 Grok Build 的', () => {
+      expect(buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states(), metrics, backfillPercent: null }).providers.map(({ id }) => id)).not.toContain('grok');
+      const c = grok({ reading });
+      expect(c).toMatchObject({ status: 'live', plan: 'Premium', week: { remainingPercent: 98.6 }, today: { tokens: 500 }, notice: null });
+      expect('fiveHour' in c).toBe(false);
+    });
+
+    it('偶尔查询失败时，30 分钟内的数照常显示，更旧的才提示', () => {
+      const status = { ok: false, code: 'network' } as const;
+      expect(grok({ reading, status }).status).toBe('live');
+      expect(grok({ reading: { ...reading, seenAt: now - STALE_MS - 1 }, status })).toMatchObject({ status: 'error', issue: 'network' });
+    });
+
+    it('从没读到时说清楚要装命令行版还是要登录', () => {
+      expect(grok({ status: { ok: false, code: 'no-data' } }).notice?.title).toBe('未找到 Grok Build 命令行版');
+      expect(grok({ status: { ok: false, code: 'network' } }).notice?.text).toContain('登录');
+    });
+  });
+
   it('Claude 只读到一周时照旧带 fiveHour（没读到，不算没有 5 小时限制）', () => {
     const reading = { ...quota('claude', now), fiveHour: null, week: { usedPercent: 14, resetsAt: now + H } };
     const c = card(buildSnapshot({ now, settings: DEFAULT_SETTINGS, states: states({ claude: { reading } }), metrics, backfillPercent: null }), 'claude');
@@ -91,7 +118,7 @@ describe('小条数据拼装', () => {
       now, settings: DEFAULT_SETTINGS, states: states(), backfillPercent: null, geminiSessionsIncluded: true, sessions,
       metrics: {
         ...metrics,
-        activeSessions: { total: 12, byTool: { claude: 6, codex: 3, antigravity: 3, zed: 0, dsh: 0 } },
+        activeSessions: { total: 12, byTool: { claude: 6, codex: 3, antigravity: 3, zed: 0, dsh: 0, grok: 0 } },
       },
     });
 
@@ -114,7 +141,7 @@ describe('小条数据拼装', () => {
     const snap = buildSnapshot({
       now, settings: DEFAULT_SETTINGS, states: states(), backfillPercent: null, geminiSessionsIncluded: true,
       sessions: { dsh: { total: 1, list: [dshSession] } },
-      metrics: { ...metrics, activeSessions: { total: 1, byTool: { claude: 0, codex: 0, antigravity: 0, zed: 0, dsh: 1 } } },
+      metrics: { ...metrics, activeSessions: { total: 1, byTool: { claude: 0, codex: 0, antigravity: 0, zed: 0, dsh: 1, grok: 0 } } },
     });
     expect(snap.running?.total).toBe(1);
     expect(snap.running?.list).toEqual([{ ...dshSession, harness: 'dsh', provider: null }]);
@@ -133,7 +160,7 @@ describe('小条数据拼装', () => {
       return buildSnapshot({
         now, settings: DEFAULT_SETTINGS, states: states(), backfillPercent: null, geminiSessionsIncluded: true,
         sessions: { claude: { total: count, list } },
-        metrics: { ...metrics, activeSessions: { total: count, byTool: { claude: count, codex: 0, antigravity: 0, zed: 0, dsh: 0 } } },
+        metrics: { ...metrics, activeSessions: { total: count, byTool: { claude: count, codex: 0, antigravity: 0, zed: 0, dsh: 0, grok: 0 } } },
       }).running;
     }
     expect(running(8)).toMatchObject({ total: 8 });
@@ -308,9 +335,11 @@ describe('审查第 1 轮跟进', () => {
     expect(srText(d, now, 60)).not.toContain('低于');
   });
 
-  it('额度每 15–30 秒重读一次（需求第 8 节，第 14 条）', async () => {
+  it('额度每 15–30 秒重读一次（需求第 8 节，第 14 条）；Grok 每次要启动命令行，隔久一点', async () => {
     const { QUOTA_EVERY_MS } = await import('../../src/main/core-host/host');
-    for (const ms of Object.values(QUOTA_EVERY_MS)) expect(ms).toBeLessThanOrEqual(30_000);
+    const { grok, ...others } = QUOTA_EVERY_MS;
+    for (const ms of Object.values(others)) expect(ms).toBeLessThanOrEqual(30_000);
+    expect(grok).toBeLessThan(STALE_MS);
   });
 
   it('某一家额度查得慢时，今日用量照样先出、补历史照样开始（第 11 条）', async () => {

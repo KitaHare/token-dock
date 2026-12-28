@@ -4,6 +4,7 @@ import { readGeminiPlan, readGeminiQuota, type GeminiDeps } from './antigravity'
 import { readClaudePlan, readClaudeQuota } from './claude-quota';
 import { readCodexQuota, type KnownRollout } from './codex-quota';
 import { readDeepSeekBalance, type DeepSeekDeps } from './deepseek';
+import { readGrokQuota, type GrokDeps } from './grok-quota';
 import { failed, type SourceResult } from './source-result';
 
 export interface QuotaServiceDeps {
@@ -16,6 +17,7 @@ export interface QuotaServiceDeps {
   codexRollouts?: () => KnownRollout[] | null;
   gemini: GeminiDeps;
   deepseek: DeepSeekDeps;
+  grok?: GrokDeps;
   now?: () => number;
   isEnabled?: (p: ProviderId) => boolean;
 }
@@ -29,7 +31,7 @@ export interface ProviderState {
   plan?: string | null;
 }
 
-const PROVIDERS: readonly ProviderId[] = ['claude', 'codex', 'gemini', 'deepseek'];
+const PROVIDERS: readonly ProviderId[] = ['claude', 'codex', 'gemini', 'deepseek', 'grok'];
 type WindowKey = 'fiveHour' | 'week';
 /** 套餐很少变：每小时读一次；读不到时沿用上次的，5 分钟后再试（第 03 轮 PLAN.md 2.2）。 */
 export const PLAN_EVERY_MS = 60 * 60_000;
@@ -177,6 +179,7 @@ export class QuotaService {
       case 'codex': return readCodexQuota(this.deps.codexRoots, now, this.deps.codexRollouts?.());
       case 'gemini': return readGeminiQuota(this.deps.gemini, now);
       case 'deepseek': return readDeepSeekBalance(this.deps.deepseek, now);
+      case 'grok': return readGrokQuota(this.deps.grok, () => this.deps.now?.() ?? Date.now());
     }
   }
 }

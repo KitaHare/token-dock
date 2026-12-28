@@ -76,6 +76,7 @@ initLog(join(dataDir, 'app.log'));
 const claudeHome = process.env['CLAUDE_CONFIG_DIR'] || join(home, '.claude');
 const codexHome = process.env['CODEX_HOME'] || join(home, '.codex');
 const dshHome = process.env['DSH_HOME'] ? resolve(process.env['DSH_HOME']) : join(home, '.dsh');
+const grokHome = process.env['GROK_HOME'] ? resolve(process.env['GROK_HOME']) : join(home, '.grok');
 const paths: CorePaths = {
   db: join(dataDir, 'tokendock.db'),
   claudeProjects: join(claudeHome, 'projects'),
@@ -89,6 +90,7 @@ const paths: CorePaths = {
   antigravitySummaries: join(home, '.gemini', 'antigravity', 'conversation_summaries.db'),
   zedThreads: zedThreadsFile(),
   dshSessions: join(dshHome, 'sessions'),
+  grokHome,
   pricingCache: join(dataDir, 'pricing-cache.json'),
   codexSessionIndex: join(codexHome, 'session_index.jsonl'),
 };

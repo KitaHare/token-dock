@@ -19,6 +19,8 @@ export interface CorePaths {
   zedThreads: string;
   /** DeepSeek Harness（DSH）的会话日志目录（默认 ~/.dsh/sessions，支持 DSH_HOME 覆盖）。 */
   dshSessions: string;
+  /** Grok Build 的数据目录（默认 ~/.grok，支持 GROK_HOME 覆盖）。 */
+  grokHome: string;
   /** 第二期：价格表缓存（~/.token-dock/pricing-cache.json）。 */
   pricingCache: string;
   /** 第二期：Codex 的会话标题（~/.codex/session_index.jsonl）。 */
