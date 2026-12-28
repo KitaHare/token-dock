@@ -179,3 +179,34 @@ it('DSH 用量计入今日总计、tok/s 与跨客户端活跃会话数', () => 
     store.close();
   }
 });
+
+it('本月合计沿用算好的部分，但早于今天的用量、改名和单价变了都要跟上', () => {
+  const store = UsageStore.open(':memory:');
+  try {
+    const monthStart = Date.UTC(2026, 10, 1);
+    const todayStart = Date.UTC(2026, 10, 25);
+    const time = { now: todayStart + 60_000, todayStart, monthStart };
+    let price = 1;
+    const pricing = fakePricing({ cost: (_tool, model, counts) => billableTokens(counts) * (model === 'renamed' ? 100 : price) });
+    const month = () => {
+      const { monthByTool, monthCostByTool, todayTokens } = getDockMetrics(store, time, { pricing, geminiIncluded: true });
+      return [monthByTool.claude, monthCostByTool.claude, todayTokens];
+    };
+    store.upsertEvents([usageEvent('old', todayStart - 1000, 'm', 10), usageEvent('new', todayStart, 'm', 1)]);
+    expect(month()).toEqual([11, 11, 1]);
+    store.upsertEvents([usageEvent('new-2', todayStart + 1, 'm', 2)]);
+    expect(month()).toEqual([13, 13, 3]);
+    // 补读到昨天的用量
+    store.upsertEvents([usageEvent('late', todayStart - 1, 'm', 5)]);
+    expect(month()).toEqual([18, 18, 3]);
+    // 同一条回复过了午夜才写全：新的一行时间是今天，用量仍算在昨天
+    store.upsertEvents([usageEvent('old', todayStart + 2, 'm', 40)]);
+    expect(month()).toEqual([48, 48, 3]);
+    price = 2;
+    expect(month()).toEqual([48, 96, 3]);
+    store.renameSessionModel('claude', 'root', 'm', 'renamed');
+    expect(month()).toEqual([48, 4800, 3]);
+  } finally {
+    store.close();
+  }
+});

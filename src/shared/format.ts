@@ -3,18 +3,15 @@
 /** token 数缩写：小于 1000 原样；之后 K、M、B，保留一位小数、去掉结尾的 .0（185.7M、9.7B、68M），和参考图一致。 */
 export function formatTokens(n: number): string {
   if (!Number.isFinite(n) || n < 0) return '—';
-  if (n < 1000) return String(Math.round(n));
+  if (Math.round(n) < 1000) return String(Math.round(n));
   const units: Array<[number, string]> = [
-    [1e9, 'B'],
-    [1e6, 'M'],
     [1e3, 'K'],
+    [1e6, 'M'],
+    [1e9, 'B'],
   ];
-  for (const [base, unit] of units) {
-    if (n >= base) {
-      return `${trimZeros((n / base).toFixed(1))}${unit}`;
-    }
-  }
-  return String(n);
+  // 按四舍五入后的数选单位：999,960 是 1M，不是 1000K
+  const [base, unit] = units.find(([size]) => Number((n / size).toFixed(1)) < 1000) ?? units.at(-1)!;
+  return `${trimZeros((n / base).toFixed(1))}${unit}`;
 }
 
 /** 金额：两位小数，人民币前面加 ¥，美元加 $，其他币种写在后面。 */

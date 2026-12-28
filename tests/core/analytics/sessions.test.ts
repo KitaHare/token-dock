@@ -233,3 +233,23 @@ it.each(['claude', 'codex'] as const)('%s 子会话行没有独立用量时，�
     store.close();
   }
 });
+
+it('会话合计沿用上次算好的，来了新用量、多了子代理就重算', () => {
+  const store = UsageStore.open(':memory:');
+  try {
+    const total = () => getActiveSessions(store, null, 'claude', now).list[0]?.totalTokens;
+    store.upsertSession(session('root', now - 1_000));
+    store.upsertEvents([event('a', now - 5_000, 'm', 10)]);
+    expect(total()).toBe(10);
+    store.upsertEvents([event('other-tool', now - 5_000, 'm', 99, { tool: 'codex' })]);
+    expect(total()).toBe(10);
+    store.upsertEvents([event('b', now - 4_000, 'm', 5), event('c', now - 4_000, 'm', 7, { sessionId: 'child' })]);
+    expect(total()).toBe(15);
+    store.upsertSession(session('child', now - 1_000, { parentSessionId: 'root' }));
+    expect(total()).toBe(22);
+    store.upsertEvents([event('b', now - 4_000, 'm', 6)]); // 同一条回复补全
+    expect(total()).toBe(23);
+  } finally {
+    store.close();
+  }
+});

@@ -1771,3 +1771,59 @@ describe('WindowManager 多屏跨屏拖动与混合 DPI', () => {
     wm.dispose();
   });
 });
+
+describe('界面进程崩溃后的恢复', () => {
+  const crash = (win: FakeWindow) => win.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 2 });
+
+  it('小条重新加载，连着崩溃时越等越久；退出后不再加载', async () => {
+    const { wm, dock, views } = await createAutohideManager();
+    const reloaded = () => { const did = views.has('dock'); views.delete('dock'); return did; };
+    reloaded();
+    crash(dock);
+    crash(dock); // 等着重新加载时又来一次通知，不重复安排
+    vi.advanceTimersByTime(999);
+    expect(reloaded()).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(reloaded()).toBe(true);
+    crash(dock);
+    vi.advanceTimersByTime(1_999);
+    expect(reloaded()).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(reloaded()).toBe(true);
+
+    crash(dock);
+    wm.dispose();
+    vi.advanceTimersByTime(60_000);
+    expect(reloaded()).toBe(false);
+  });
+
+  it('设置、仪表盘关掉，下次打开重新建', async () => {
+    const { wm, views } = await createAutohideManager();
+    for (const [view, open] of [['settings', () => wm.openSettings()], ['dashboard', () => wm.openDashboard()]] as const) {
+      open();
+      const win = views.get(view)!;
+      crash(win);
+      vi.advanceTimersByTime(0);
+      expect(win.isDestroyed()).toBe(true);
+      open();
+      expect(views.get(view)).not.toBe(win);
+    }
+    wm.dispose();
+  });
+
+  it('收起时的细线窗口崩溃后补一个，连着崩溃时越等越久', async () => {
+    const { wm, dock, views, AUTOHIDE_POLL_MS } = await createAutohideManager();
+    vi.advanceTimersByTime(AUTOHIDE_HIDE_DELAY + AUTOHIDE_POLL_MS);
+    expect(dock.isVisible()).toBe(false);
+    for (const delay of [1_000, 2_000]) {
+      const edge = views.get('edge')!;
+      crash(edge);
+      vi.advanceTimersByTime(delay - 1);
+      expect(edge.isDestroyed()).toBe(true);
+      expect(views.get('edge')).toBe(edge);
+      vi.advanceTimersByTime(1);
+      expect(views.get('edge')).not.toBe(edge);
+    }
+    wm.dispose();
+  });
+});
