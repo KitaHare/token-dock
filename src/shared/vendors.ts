@@ -36,7 +36,7 @@ export const VENDORS = [
   },
   {
     id: 'glm', name: '智谱 GLM', model: /(?:^|[_.-])(?:glm|chatglm)/, providers: ['zai', 'z-ai', 'zai-org', 'zhipu', 'zhipuai', 'bigmodel'], pricePrefix: 'zai/',
-    color: '#0fa0b5', oklch: [0.648, 0.111, 211.4], hueDrift: -20,
+    color: '#0cb6c9', oklch: [0.712, 0.121, 207.5], hueDrift: -20,
   },
   {
     id: 'kimi', name: 'Kimi', model: /kimi|moonshot/, providers: ['moonshot', 'moonshotai'], pricePrefix: 'moonshot/',
@@ -44,11 +44,11 @@ export const VENDORS = [
   },
   {
     id: 'qwen', name: '通义千问', model: /qwen|qwq|qvq/, providers: ['qwen', 'dashscope', 'alibaba'], pricePrefix: 'dashscope/',
-    color: '#c65be0', oklch: [0.655, 0.212, 319.4], hueDrift: 14,
+    color: '#c44ad0', oklch: [0.624, 0.22, 324.3], hueDrift: 14,
   },
   {
     id: 'minimax', name: 'MiniMax', model: /minimax/, providers: ['minimax', 'minimaxai'], pricePrefix: 'minimax/',
-    color: '#e0433f', oklch: [0.61, 0.195, 26.3], hueDrift: -16,
+    color: '#e1383a', oklch: [0.601, 0.205, 25.4], hueDrift: -16,
   },
   {
     id: 'hunyuan', name: '腾讯混元', model: /hunyuan|^hy\d/, providers: ['tencent', 'hunyuan'], pricePrefix: 'tencent/',
@@ -60,19 +60,19 @@ export const VENDORS = [
   },
   {
     id: 'mimo', name: '小米 MiMo', model: /(?:^|[_.-])mimo/, providers: ['xiaomi', 'xiaomi_mimo', 'xiaomimimo'], pricePrefix: 'xiaomi_mimo/',
-    color: '#e88504', oklch: [0.709, 0.163, 61.3], hueDrift: 14,
+    color: '#ff901a', oklch: [0.758, 0.174, 58.8], hueDrift: 14,
   },
   {
     id: 'grok', name: 'Grok', model: /grok/, providers: ['xai', 'x-ai'], pricePrefix: 'xai/',
-    color: '#66778f', oklch: [0.564, 0.042, 257], hueDrift: -16,
+    color: '#607185', oklch: [0.542, 0.037, 250.7], hueDrift: -16,
   },
   {
     id: 'meta', name: 'Meta', model: /llama|^muse-/, providers: ['meta', 'meta-llama', 'meta_llama', 'meta-models'], pricePrefix: 'meta/',
-    color: '#2b6cc4', oklch: [0.537, 0.152, 257.2], hueDrift: -20,
+    color: '#1f6cbd', oklch: [0.53, 0.146, 253.2], hueDrift: -20,
   },
   {
     id: 'mistral', name: 'Mistral', model: /mistral|mixtral|codestral|devstral|magistral|ministral|pixtral/, providers: ['mistral', 'mistralai'], pricePrefix: 'mistral/',
-    color: '#c89b06', oklch: [0.712, 0.144, 87.6], hueDrift: 14,
+    color: '#c09c04', oklch: [0.705, 0.144, 92.1], hueDrift: 14,
   },
 ] as const satisfies readonly Vendor[];
 
