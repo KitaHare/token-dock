@@ -4,6 +4,7 @@ import { getOverview, getShare, getTrends, usedModels } from '../../core/analyti
 import { getActiveSessions } from '../../core/analytics/sessions';
 import { AntigravityIngest } from '../../core/ingest/antigravity';
 import { AntigravitySummaries } from '../../core/ingest/antigravity-summaries';
+import { DshSessionsIngest } from '../../core/ingest/dsh';
 import { ZedThreadsIngest } from '../../core/ingest/zed-threads';
 import { CodexTitles } from '../../core/ingest/codex-titles';
 import { IngestEngine } from '../../core/ingest/engine';
@@ -95,6 +96,7 @@ port.on('message', (e: { data: ToCore }) => {
         antigravitySummaries: summaries,
         codexTitles: new CodexTitles({ store: s, file: paths.codexSessionIndex, log }),
         zed: new ZedThreadsIngest({ store: s, file: paths.zedThreads, log }),
+        dsh: new DshSessionsIngest({ store: s, dir: paths.dshSessions, log }),
         // 重置卡（R-021）：这次只接 GPT（本机 Codex 的 app-server）；Claude、Gemini 先留入口
         resets: new ResetCreditService({
           store: s,

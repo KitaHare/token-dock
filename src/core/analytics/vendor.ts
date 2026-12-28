@@ -3,7 +3,7 @@ import type { Tool } from '../types';
 
 /**
  * 仪表盘「按工具」按模型厂商分：Codex → GPT、Antigravity → Gemini。
- * Claude Code 和 Zed 按模型名归厂商，认不出的算「其他」。
+ * Claude Code、Zed 和 DSH 按模型名归厂商，认不出的算「其他」。
  */
 export function usageToolId(tool: Tool, model: string): UsageToolId {
   if (tool === 'codex') return 'codex';

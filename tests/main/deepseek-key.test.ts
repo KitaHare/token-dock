@@ -1,5 +1,16 @@
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, expect, it } from 'vitest';
-import { isEnvKeyInjected, pickDeepSeekKey, resetDeepSeekKeyOrigin, setDeepSeekKeyInjected, type RegistryRead } from '../../src/main/deepseek-key';
+import {
+  isEnvKeyInjected,
+  parseDshDeepSeekKey,
+  pickDeepSeekKey,
+  readDshDeepSeekKey,
+  resetDeepSeekKeyOrigin,
+  setDeepSeekKeyInjected,
+  type RegistryRead,
+} from '../../src/main/deepseek-key';
 
 const noteDeepSeekKeyOrigin = (read: () => RegistryRead, env: string | undefined) => setDeepSeekKeyInjected(isEnvKeyInjected(read, env));
 
@@ -46,4 +57,31 @@ it('数据核心重启后沿用 TokenDock 启动时的判断：继承来的 Key 
   setDeepSeekKeyInjected(injected);
   expect(pickDeepSeekKey(read, 'fake-inherited')).toBeNull();
   expect(isEnvKeyInjected(read, 'fake-inherited')).toBe(true); // 说明重新判断确实会误判
+});
+
+it('只从 DSH .credentials.yaml 顶层 refs 解析 DEEPSEEK_API_KEY，兼容引号与注释并忽略其他段', () => {
+  expect(parseDshDeepSeekKey([
+    'version: 1',
+    'records:',
+    '  DEEPSEEK_API_KEY: wrong-section',
+    'refs:',
+    '  COMMANDCODE_API_KEY: other',
+    '  DEEPSEEK_API_KEY: fake-dsh-key # inline note',
+  ].join('\n'))).toBe('fake-dsh-key');
+  expect(parseDshDeepSeekKey('refs:\n  DEEPSEEK_API_KEY: "fake-quoted-key"\n')).toBe('fake-quoted-key');
+  expect(parseDshDeepSeekKey("refs:\n  DEEPSEEK_API_KEY: 'fake-single-key'\n")).toBe('fake-single-key');
+  expect(parseDshDeepSeekKey('refs:\n  DEEPSEEK_API_KEY: null\n')).toBeNull();
+  expect(parseDshDeepSeekKey('refs:\n  COMMANDCODE_API_KEY: other\n')).toBeNull();
+});
+
+it('readDshDeepSeekKey 从 DSH 目录只读读取 refs.DEEPSEEK_API_KEY，文件不存在时安全返回 null', () => {
+  const dir = join(tmpdir(), `td-dsh-key-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  mkdirSync(dir, { recursive: true });
+  try {
+    expect(readDshDeepSeekKey(dir)).toBeNull();
+    writeFileSync(join(dir, '.credentials.yaml'), 'version: 1\nrefs:\n  DEEPSEEK_API_KEY: fake-from-dsh\n', 'utf8');
+    expect(readDshDeepSeekKey(dir)).toBe('fake-from-dsh');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

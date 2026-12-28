@@ -2,8 +2,8 @@
 // 规则：src/core/ 里任何文件都不许 import 'electron'；网络、时间、文件位置都靠注入，方便测试。
 // 第 01 轮方案：projects/token-dock/PLAN.md 2.2、2.3。
 
-/** 会产生 token 用量记录的工具（第一期只导入 claude、codex；antigravity 第二期；zed = Zed 编辑器自带 Agent 的对话）。 */
-export type Tool = 'claude' | 'codex' | 'antigravity' | 'zed';
+/** 会产生 token 用量记录的工具（claude、codex、antigravity、zed、dsh = DeepSeek Harness）。 */
+export type Tool = 'claude' | 'codex' | 'antigravity' | 'zed' | 'dsh';
 
 /** 有额度的三家（小条上画双圈的）。 */
 export type QuotaProvider = 'claude' | 'codex' | 'gemini';
@@ -31,6 +31,8 @@ export interface UsageEvent {
   cacheRead: number;
   output: number;
   reasoning: number;
+  /** 可选计费/接入通道标识（如 DSH 的 commandcode、Zed 的 zed.dev / deepseek）；日志里没写通道时为 null/省略。 */
+  channel?: string | null;
 }
 
 /** 会话的元数据（不含任何对话内容）。 */

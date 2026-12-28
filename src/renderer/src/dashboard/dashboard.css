@@ -78,6 +78,7 @@
 
 /* 占比 */
 .dshare { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
+.dshare .dsec-h { min-height: 32px; } /* 右列标题带切换按钮，左列跟着一样高，两列的行才对齐 */
 .srow { display: grid; grid-template-columns: minmax(0, 150px) 1fr 64px 64px 52px; align-items: center; gap: 10px; height: 28px; font-size: var(--fs-m); }
 .srow .sname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srow .sbar { height: 4px; border-radius: 2px; background: rgba(0, 0, 0, 0.28); overflow: hidden; }

@@ -353,6 +353,7 @@ describe('模型匹配、费用和设置行', () => {
       'anthropic/claude-test-2026-11-25': bareRates,
       'openai/gpt-5.5': bareRates,
       'gpt-5.6-luna': { input_cost_per_token: 2e-7, output_cost_per_token: 1.2e-6, cache_read_input_token_cost: 2e-8 },
+      'deepseek/deepseek-v4-flash': { input_cost_per_token: 3e-7, output_cost_per_token: 1.2e-6, cache_read_input_token_cost: 6e-9, max_input_tokens: 1_000_000 },
       'deepseek/deepseek-r1': bareRates,
       'deepseek/deepseek-chat': bareRates,
       'codex-read-only': { ...bareRates, cache_read_input_token_cost: 1e-7 },
@@ -371,6 +372,8 @@ describe('模型匹配、费用和设置行', () => {
     ['antigravity', 'gemini-4-hydrogen-tiered-high', null],
     ['codex', 'codex-auto-review', null],
     ['codex', 'gpt-reserve', 'gpt-5.6-luna'],
+    ['dsh', 'deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4-flash'],
+    ['claude', 'deepseek-v4.1-flash', 'deepseek/deepseek-v4-flash'],
     ['codex', 'lookup-model', 'lookup-model'],
     ['codex', 'lookup-model-20261125-low-tiered-high', 'openai/lookup-model-20261125-low'],
     ['claude', 'lookup-model-2026-11-25-preview', 'lookup-model'],
@@ -456,7 +459,7 @@ describe('模型匹配、费用和设置行', () => {
   });
 
   it('Claude Code 和 Zed 的同厂商同名模型合并用量，手填后仍只有一行并重新排序', () => {
-    const model = 'deepseek-v4.1-flash';
+    const model = 'deepseek-v4.9-unpriced';
     const used: { tool: Tool; model: string; tokens: number }[] = [
       { tool: 'claude', model, tokens: 20 },
       { tool: 'zed', model, tokens: 30 },

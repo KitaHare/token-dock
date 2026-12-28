@@ -74,6 +74,7 @@ if (dataDirOverride) process.env['TOKENDOCK_DATA_DIR'] = dataDir;
 initLog(join(dataDir, 'app.log'));
 const claudeHome = process.env['CLAUDE_CONFIG_DIR'] || join(home, '.claude');
 const codexHome = process.env['CODEX_HOME'] || join(home, '.codex');
+const dshHome = process.env['DSH_HOME'] ? resolve(process.env['DSH_HOME']) : join(home, '.dsh');
 const paths: CorePaths = {
   db: join(dataDir, 'tokendock.db'),
   claudeProjects: join(claudeHome, 'projects'),
@@ -86,6 +87,7 @@ const paths: CorePaths = {
   antigravityAcpConversations: join(home, '.gemini', 'antigravity-acp', 'conversations'),
   antigravitySummaries: join(home, '.gemini', 'antigravity', 'conversation_summaries.db'),
   zedThreads: zedThreadsFile(),
+  dshSessions: join(dshHome, 'sessions'),
   pricingCache: join(dataDir, 'pricing-cache.json'),
   codexSessionIndex: join(codexHome, 'session_index.jsonl'),
 };
@@ -425,7 +427,7 @@ const EDGES: readonly ResizeEdge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'
 function cleanTrends(v: unknown): TrendsQuery | null {
   const q = v as Record<string, unknown> | null;
   if (!q || typeof q !== 'object') return null;
-  if (!oneOf(q.groupBy, ['tool', 'model'] as const) || !oneOf(q.chart, ['bars', 'line'] as const)
+  if (!oneOf(q.groupBy, ['tool', 'harness', 'model'] as const) || !oneOf(q.chart, ['bars', 'line'] as const)
     || !oneOf(q.range, ['7d', '30d', '90d', '1y', 'all', 'custom'] as const)) return null;
   if (q.range === 'custom') {
     const custom = sanitizeCustomRange(q.from, q.to);

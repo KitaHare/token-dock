@@ -23,7 +23,7 @@ export interface Pricing extends PricingLookup {
   load(): Promise<void>;
   syncIfDue(force?: boolean): Promise<{ changed: boolean }>;
   setOverride(model: string, rates: PriceRates | null): void;
-  state(used: { tool: Tool; model: string; tokens: number }[]): PricingState;
+  state(used: { tool: Tool; model: string; tokens: number; channels?: string[] }[]): PricingState;
 }
 
 /** 第二期的统计（派活单 06），已经绑好用量库和价格。 */
@@ -31,7 +31,7 @@ export interface Analytics {
   overview(): OverviewData;
   trends(query: TrendsQuery): TrendsData;
   share(range: ShareRange, custom?: CustomDateRange): ShareData;
-  usedModels(): { tool: Tool; model: string; tokens: number }[];
+  usedModels(): { tool: Tool; model: string; tokens: number; channels?: string[] }[];
   sessions(tool: Tool, now: number): { total: number; list: ActiveSession[] };
 }
 
@@ -50,6 +50,8 @@ export interface HostDeps {
   codexTitles?: { sync(): Promise<number> };
   /** Zed 自带 Agent 的对话库（threads.db）。 */
   zed?: { poll(): Promise<{ activityChanged: boolean }> };
+  /** DeepSeek Harness（DSH）的会话日志（~/.dsh/sessions）。 */
+  dsh?: { poll(): Promise<{ activityChanged: boolean }> };
   resets?: Pick<ResetCreditService, 'tick' | 'latest'>;
   /** 价格表或手填单价变了（主进程转告仪表盘、设置重查）。 */
   pricingChanged?: () => void;
@@ -61,6 +63,7 @@ export interface HostDeps {
 export const ANTIGRAVITY_EVERY_MS = 5_000;
 export const CODEX_TITLES_EVERY_MS = 30_000;
 export const ZED_EVERY_MS = 15_000;
+export const DSH_EVERY_MS = 5_000;
 const PLAN_CHECK_EVERY_MS = 60_000;
 const SLOW_CHECK_EVERY_MS = 60_000;
 const DAY_MS = 24 * 60 * 60_000;
@@ -110,12 +113,14 @@ export class CoreHost {
   private lastAntigravity = 0;
   private lastCodexTitles = 0;
   private lastZed = 0;
+  private lastDsh = 0;
   private lastPlanCheck = -Infinity;
   private lastSlowCheck = -Infinity;
   private nextSnapshotTransitionAt = Infinity;
   private antigravityReading: Promise<void> | null = null;
   private codexTitlesReading: Promise<void> | null = null;
   private zedReading: Promise<void> | null = null;
+  private dshReading: Promise<void> | null = null;
   private sessions: Partial<Record<Tool, { total: number; list: ActiveSession[] }>> = {};
   private lastMetricsAt = -Infinity;
   private paused = false;
@@ -159,6 +164,7 @@ export class CoreHost {
       void this.readAntigravity();
       void this.readCodexTitles();
       void this.readZed();
+      void this.readDsh();
       if (!this.paused) this.timer ??= setInterval(() => void this.tick(), TICK_MS);
       this.backfillDone = this.backfill();
     });
@@ -226,7 +232,7 @@ export class CoreHost {
   /** 立即刷新：读新日志 + 查所有显示的家（含 DeepSeek）。ok=false 表示有的这次没读到。 */
   async refreshNow(): Promise<boolean> {
     await Promise.all([
-      this.poll(), this.refreshQuota(this.shownProviders()), this.readAntigravity(true), this.readCodexTitles(), this.readZed(), this.deps.resets?.tick(true),
+      this.poll(), this.refreshQuota(this.shownProviders()), this.readAntigravity(true), this.readCodexTitles(), this.readZed(), this.readDsh(), this.deps.resets?.tick(true),
     ]);
     this.computeMetrics();
     this.emit();
@@ -249,6 +255,7 @@ export class CoreHost {
     if (now - this.lastAntigravity >= ANTIGRAVITY_EVERY_MS) void this.readAntigravity();
     if (now - this.lastCodexTitles >= CODEX_TITLES_EVERY_MS) void this.readCodexTitles();
     if (now - this.lastZed >= ZED_EVERY_MS) void this.readZed();
+    if (now - this.lastDsh >= DSH_EVERY_MS) void this.readDsh();
     if (now - this.lastSlowCheck >= SLOW_CHECK_EVERY_MS) {
       this.lastSlowCheck = now;
       void this.syncPricing(false);
@@ -316,6 +323,21 @@ export class CoreHost {
     }, (err: unknown) => this.deps.log(`读 Zed 对话出错：${errorName(err)}`))
       .finally(() => { this.zedReading = null; });
     return this.zedReading;
+  }
+
+  private readDsh(): Promise<void> {
+    const { dsh } = this.deps;
+    if (!this.fastDone || !dsh) return Promise.resolve();
+    if (this.dshReading) return this.dshReading;
+    this.lastDsh = this.now();
+    this.dshReading = dsh.poll().then(({ activityChanged }) => {
+      if (activityChanged) {
+        this.computeMetrics();
+        this.emit();
+      }
+    }, (err: unknown) => this.deps.log(`读 DSH 会话出错：${errorName(err)}`))
+      .finally(() => { this.dshReading = null; });
+    return this.dshReading;
   }
 
   /** 价格表到点就下载（R-011）；换了新表：重算费用、出数、通知仪表盘和设置。 */
@@ -432,6 +454,7 @@ export class CoreHost {
         claude: analytics.sessions('claude', now),
         codex: analytics.sessions('codex', now),
         antigravity: geminiSessions && geminiIncluded ? analytics.sessions('antigravity', now) : undefined,
+        dsh: analytics.sessions('dsh', now),
       };
     } catch (err) {
       this.deps.log(`统计出错：${errorName(err)}`);

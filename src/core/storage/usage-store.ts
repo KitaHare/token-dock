@@ -40,6 +40,17 @@ interface UsageBucket extends UsageModel, TokenCounts {
   events: number;
 }
 
+export interface UsageChannelRow extends UsageModel, TokenCounts {
+  channel: string;
+  longContext: 0 | 1;
+  events: number;
+}
+
+export interface UsageNullChannelRow extends UsageModel, TokenCounts {
+  longContext: 0 | 1;
+  events: number;
+}
+
 const inputTokens = '(uncachedInput + cacheWrite5m + cacheWrite1h + cacheRead)';
 
 function usageRange(geminiIncluded: boolean, fullHistory = false): string {
@@ -49,7 +60,7 @@ function usageRange(geminiIncluded: boolean, fullHistory = false): string {
   return `FROM usage_events${scan} WHERE ts >= :from AND ts < :to${filter}`;
 }
 
-const tools: Tool[] = ['claude', 'codex', 'antigravity', 'zed'];
+const tools: Tool[] = ['claude', 'codex', 'antigravity', 'zed', 'dsh'];
 const tokenColumns = ['uncachedInput', 'cacheWrite5m', 'cacheWrite1h', 'cacheRead', 'output', 'reasoning'] as const;
 const billableTokenSums = tokenColumns.filter((column) => column !== 'reasoning')
   .map((column) => `SUM(${column}) AS ${column}`).join(', ');
@@ -60,7 +71,7 @@ const maxTokens = tokenColumns.map((column) => `${column} = MAX(${column}, ?)`).
 const schema = `
   CREATE TABLE usage_events (
     tool TEXT NOT NULL, key TEXT NOT NULL, sessionId TEXT NOT NULL, ts INTEGER NOT NULL,
-    model TEXT NOT NULL, ${tokenDefinitions}, PRIMARY KEY (tool, key)
+    model TEXT NOT NULL, ${tokenDefinitions}, channel TEXT, PRIMARY KEY (tool, key)
   ) STRICT, WITHOUT ROWID;
   CREATE INDEX usage_events_ts ON usage_events(ts);
 
@@ -145,6 +156,8 @@ const sessionMerge = ['title', 'lastModel', 'contextTokens', 'contextLimit'].map
  */
 /** 扫全部历史用的覆盖索引（概览、全部柱状；30 万行时分组快三成）。 */
 const modelTsIndex = 'CREATE INDEX IF NOT EXISTS usage_events_model_ts ON usage_events(tool, model, ts, uncachedInput, cacheWrite5m, cacheWrite1h, cacheRead, output);';
+/** 外接通道专用部分覆盖索引（仅索引 channel 非空的行，不影响主路径性能与旧版 v4 兼容）。 */
+const channelTsIndex = 'CREATE INDEX IF NOT EXISTS usage_events_channel_ts ON usage_events(channel, tool, model, ts, uncachedInput, cacheWrite5m, cacheWrite1h, cacheRead, output) WHERE channel IS NOT NULL;';
 
 const schemaV4 = `
   CREATE INDEX IF NOT EXISTS usage_events_tool_ts ON usage_events(tool, ts);
@@ -192,11 +205,11 @@ export class UsageStore implements QuotaStore {
   private constructor(private readonly db: DatabaseSync) {
     this.statements = {
       insertEvent: db.prepare(`
-        INSERT INTO usage_events (tool, ${eventColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO usage_events (tool, ${eventColumns}, channel) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (tool, key) DO NOTHING
       `),
       mergeEvent: db.prepare(`
-        UPDATE usage_events SET ts = MIN(ts, ?), ${maxTokens} WHERE tool = ? AND key = ?
+        UPDATE usage_events SET ts = MIN(ts, ?), ${maxTokens}, channel = COALESCE(usage_events.channel, ?) WHERE tool = ? AND key = ?
       `),
       writeSession: db.prepare(`
         INSERT INTO sessions
@@ -282,6 +295,9 @@ export class UsageStore implements QuotaStore {
       if (version !== 4) throw new Error(`Unsupported usage database version: ${version}`);
       // 第 4 版发布前后加的覆盖索引：开发时建的第 4 版库没有它，查全部历史时 INDEXED BY 会报错，所以每次打开都补
       db.exec(modelTsIndex);
+      const eventColumnsSet = new Set(db.prepare('PRAGMA table_info(usage_events)').all().map((c) => (c as { name: string }).name));
+      if (!eventColumnsSet.has('channel')) db.exec('ALTER TABLE usage_events ADD COLUMN channel TEXT;');
+      db.exec(channelTsIndex);
       db.exec('CREATE INDEX IF NOT EXISTS sessions_parent ON sessions (tool, parentSessionId)');
       // Antigravity 的内部别名并到基础模型上（读入时已经换名），之前按别名存下的用量每次打开都补改一遍，旧版本也能照常打开
       const renameAlias = db.prepare("UPDATE usage_events SET model = ? WHERE tool = 'antigravity' AND model = ?");
@@ -366,11 +382,12 @@ export class UsageStore implements QuotaStore {
     let inserted = 0;
     for (const event of events) {
       const counts = tokenColumns.map((column) => event[column]);
+      const channel = event.channel ?? null;
       const { changes } = this.statements.insertEvent.run(
-        event.tool, event.key, event.sessionId, event.ts, event.model, ...counts,
+        event.tool, event.key, event.sessionId, event.ts, event.model, ...counts, channel,
       );
       if (changes === 0) {
-        this.statements.mergeEvent.run(event.ts, ...counts, event.tool, event.key);
+        this.statements.mergeEvent.run(event.ts, ...counts, channel, event.tool, event.key);
       } else {
         inserted++;
         onInsert?.(event);
@@ -515,6 +532,66 @@ export class UsageStore implements QuotaStore {
       FROM usage_events INDEXED BY usage_events_model_ts
       GROUP BY tool, model ORDER BY tokens DESC, tool, model
     `).all() as unknown as (UsageModel & { tokens: number })[];
+  }
+
+  /** 查所有带外接通道标记的 (tool, model, channel) 组合（走部分覆盖索引，零开销）。 */
+  modelChannels(): { tool: Tool; model: string; channel: string }[] {
+    return this.db.prepare(`
+      SELECT DISTINCT tool, model, channel
+      FROM usage_events INDEXED BY usage_events_channel_ts
+      WHERE channel IS NOT NULL
+      ORDER BY tool, model, channel
+    `).all() as unknown as { tool: Tool; model: string; channel: string }[];
+  }
+
+  /** 按外接通道（channel 非空）汇总范围用量，走部分覆盖索引，不影响大库主路径性能。 */
+  usageByChannel(
+    scope: UsageScope,
+    thresholds: readonly (UsageModel & { threshold: number })[],
+  ): UsageChannelRow[] {
+    const params: Record<string, number | string> = { from: scope.from, to: scope.to };
+    const filter = scope.geminiIncluded ? '' : " AND tool != 'antigravity'";
+    let longExpr = '0';
+    if (thresholds.length > 0) {
+      const whens = thresholds.map(({ tool, model, threshold }, i) => {
+        params[`t${i}`] = tool;
+        params[`m${i}`] = model;
+        params[`th${i}`] = threshold;
+        return `WHEN tool = :t${i} AND model = :m${i} THEN (${inputTokens} > :th${i})`;
+      });
+      longExpr = `CASE ${whens.join(' ')} ELSE 0 END`;
+    }
+    return this.db.prepare(`
+      SELECT channel, tool, model, ${longExpr} AS longContext, ${billableTokenSums}, COUNT(*) AS events
+      FROM usage_events INDEXED BY usage_events_channel_ts
+      WHERE channel IS NOT NULL AND ts >= :from AND ts < :to${filter}
+      GROUP BY channel, tool, model, longContext
+    `).all(params) as unknown as UsageChannelRow[];
+  }
+
+  /** 仅当某个工具在区间内同时存在带通道与未带通道事件时，补查其未带通道部分。 */
+  usageNullChannelForTool(
+    scope: UsageScope,
+    tool: Tool,
+    thresholds: readonly (UsageModel & { threshold: number })[],
+  ): UsageNullChannelRow[] {
+    const params: Record<string, number | string> = { from: scope.from, to: scope.to, tool };
+    const toolThresholds = thresholds.filter((item) => item.tool === tool);
+    let longExpr = '0';
+    if (toolThresholds.length > 0) {
+      const whens = toolThresholds.map(({ model, threshold }, i) => {
+        params[`m${i}`] = model;
+        params[`th${i}`] = threshold;
+        return `WHEN model = :m${i} THEN (${inputTokens} > :th${i})`;
+      });
+      longExpr = `CASE ${whens.join(' ')} ELSE 0 END`;
+    }
+    return this.db.prepare(`
+      SELECT tool, model, ${longExpr} AS longContext, ${billableTokenSums}, COUNT(*) AS events
+      FROM usage_events
+      WHERE tool = :tool AND channel IS NULL AND ts >= :from AND ts < :to
+      GROUP BY model, longContext
+    `).all(params) as unknown as UsageNullChannelRow[];
   }
 
   /** 调用方按本地日历给出边界，SQLite 按相邻边界和单次请求的长上下文档位求和。 */

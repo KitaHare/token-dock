@@ -7,7 +7,7 @@ import { defaultCustomRange } from '@shared/date-range';
 import { formatTokens, formatUsd, formatUsdShort } from '@shared/format';
 import { DateRangeBar } from './DateRangeBar';
 import { Seg } from './Seg';
-import { formatCustomRangeLabel, md, modelLabel, localDay, type ShowTip } from './shared';
+import { formatCustomRangeLabel, md, localDay, seriesLabel, type ShowTip } from './shared';
 import { TOOL_NAMES, itemColor } from './palette';
 import { familyCost, groupByFamily, tierOf } from './grouping';
 import { arcOutside, arcPath, donutAngles, pctText } from './donut';
@@ -60,7 +60,7 @@ export function Share({ data, dataAt, state, query, onQuery, tiers, onTip, feeNo
   const view = useMemo(() => {
     if (!current) return null;
     const val = (x: ShareItem) => (metric === 'tokens' ? x.tokens : x.costUsd ?? 0);
-    const all = groupBy === 'tool' ? current.byTool : current.byModel;
+    const all = groupBy === 'tool' ? current.byTool : groupBy === 'harness' ? (current.byHarness ?? []) : current.byModel;
     // 费用口径下没单价的、这段时间费用为 0 的不画进圆环和列表（第 8 节默认做法），表头就地说明
     const items = all.filter((x) => (metric === 'tokens' ? x.tokens > 0 : x.costUsd !== null && x.costUsd > 0));
     const total = items.reduce((s, x) => s + val(x), 0);
@@ -103,7 +103,7 @@ export function Share({ data, dataAt, state, query, onQuery, tiers, onTip, feeNo
   const bar = (
     <>
       <div className="tbar">
-        <Seg label="分组" value={groupBy} options={[['tool', '按工具'], ['model', '按模型']]} onChange={(g) => change({ ...query, groupBy: g })} />
+        <Seg label="分组" value={groupBy} options={[['tool', '按厂商'], ['harness', '按客户端'], ['model', '按模型']]} onChange={(g) => change({ ...query, groupBy: g })} />
         <Seg label="占比按" value={metric} options={[['tokens', 'token'], ['cost', '费用']]} onChange={(m) => change({ ...query, metric: m })} />
         <span className="grow" />
         <Seg label="时间范围" value={range} options={[['1d', '1 天'], ['7d', '7 天'], ['30d', '30 天'], ['90d', '90 天'], ['1y', '1 年'], ['all', '全部'], ['custom', '自定义']]} onChange={selectRange} />
@@ -149,7 +149,7 @@ export function Share({ data, dataAt, state, query, onQuery, tiers, onTip, feeNo
 
   const { ordered, angles, val, total } = view;
   const single = ordered.length === 1;
-  const name = (it: ShareItem) => (groupBy === 'tool' ? TOOL_NAMES[it.tool] : modelLabel(it.id));
+  const name = (it: ShareItem) => seriesLabel(it, groupBy);
   const pct = (it: ShareItem) => pctText(total > 0 ? (100 * val(it)) / total : 0);
   const label = (it: ShareItem) => `${name(it)}，${formatTokens(it.tokens)} token，费用 ${formatUsd(it.costUsd)}，占${metric === 'tokens' ? ' token ' : '费用'}${pct(it)}`;
 

@@ -1,5 +1,5 @@
 // 按家成块（R-039、R-041）：柱子、图例、圆环、列表共用的显示顺序。
-import type { UsageToolId } from '@shared/contracts';
+import type { TrendGroupBy, UsageToolId } from '@shared/contracts';
 
 /** 级别表里查一个模型：只认自有键（模型名叫 constructor、toString 时不取到原型上的东西；审查第 1 轮第 2 条）。 */
 export function tierOf<T>(tiers: Readonly<Record<string, T>>, id: string): T | undefined {
@@ -23,10 +23,15 @@ export interface FamilyGroup<T> {
  */
 export function groupByFamily<T extends { id: string; tool: UsageToolId; tokens: number }>(
   items: readonly T[],
-  groupBy: 'tool' | 'model',
+  groupBy: TrendGroupBy,
   tiers: Readonly<Record<string, { tool: UsageToolId; rank: number }>>,
   value: (item: T) => number,
 ): FamilyGroup<T>[] {
+  if (groupBy === 'harness') {
+    if (items.length === 0) return [];
+    const sorted = [...items].sort((a, b) => value(b) - value(a) || b.tokens - a.tokens || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return [{ tool: sorted[0]!.tool, total: sorted.reduce((s, x) => s + value(x), 0), items: sorted }];
+  }
   const fams = new Map<UsageToolId, T[]>();
   for (const it of items) {
     const f = groupBy === 'tool' ? it.tool : (tierOf(tiers, it.id)?.tool ?? it.tool);

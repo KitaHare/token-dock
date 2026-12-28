@@ -71,7 +71,7 @@ function sanitizeDashboardPrefs(value: unknown): DashboardPrefs {
   const overviewHeat = r.overviewHeat === 'cost' ? 'cost' : 'tokens';
 
   const tr = (r.trends && typeof r.trends === 'object' ? r.trends : {}) as Record<string, unknown>;
-  const tGroupBy = tr.groupBy === 'model' ? 'model' : 'tool';
+  const tGroupBy = tr.groupBy === 'model' || tr.groupBy === 'harness' ? tr.groupBy : 'tool';
   const tChart = tr.chart === 'line' ? 'line' : 'bars';
   // 恢复的自定义区间结束日期不晚于本机今天（换时区、跨天后打开）
   const today = formatLocalDate(new Date());
@@ -83,7 +83,7 @@ function sanitizeDashboardPrefs(value: unknown): DashboardPrefs {
   const tRange: TrendRange = tRawRange === 'custom' && !tCustom ? d.trends.range : tRawRange;
 
   const sh = (r.share && typeof r.share === 'object' ? r.share : {}) as Record<string, unknown>;
-  const sGroupBy = sh.groupBy === 'model' ? 'model' : 'tool';
+  const sGroupBy = sh.groupBy === 'model' || sh.groupBy === 'harness' ? sh.groupBy : 'tool';
   const sMetric = sh.metric === 'cost' ? 'cost' : 'tokens';
   const sCustom = clampCustom(sh.from, sh.to);
   const sRawRange = typeof sh.range === 'string' && (SHARE_RANGES as readonly string[]).includes(sh.range)

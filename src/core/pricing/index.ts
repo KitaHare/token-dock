@@ -30,10 +30,13 @@ const SUFFIXES = [
   /-(?:n|low|medium|high|minimal|thinking|preview|latest)$/,
   /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/,
 ];
-// OpenAI Codex 的 Luna Reserve 兜底通道（GPT-5.6 Reserve）底层为 GPT-5.6 Luna；
-// 仅在价格表无直接条目时兜底查价，保留原模型名统计，若上游后续收录或用户手填覆盖仍优先。
+// 仅在价格表无直接条目时兜底查价，保留原模型名统计，若上游后续收录或用户手填覆盖仍优先：
+// - gpt-reserve：Codex 的 Luna Reserve 兜底通道（GPT-5.6 Reserve），底层为 GPT-5.6 Luna
+// - deepseek-v4.1-flash：与 DeepSeek V4 Flash 同档公开定价（LiteLLM 尚未收录 deepseek/deepseek-v4.1-flash）
 const PRICE_ALIASES: Readonly<Record<string, string>> = {
   'gpt-reserve': 'gpt-5.6-luna',
+  'deepseek/deepseek-v4.1-flash': 'deepseek/deepseek-v4-flash',
+  'deepseek-v4.1-flash': 'deepseek/deepseek-v4-flash',
 };
 
 async function replaceCache(cacheFile: string, contents: string): Promise<void> {
@@ -107,14 +110,18 @@ export class PricingService implements PricingLookup {
     else this.overrides.set(model, { ...rates });
   }
 
-  state(used: { tool: Tool; model: string; tokens: number }[]): PricingState {
+  state(used: { tool: Tool; model: string; tokens: number; channels?: string[] }[]): PricingState {
     const grouped = new Map<string, ModelPriceRow>();
-    for (const { tool, model, tokens } of used) {
+    for (const { tool, model, tokens, channels } of used) {
       const vendor = usageToolId(tool, model);
       const key = `${vendor}:${model}`;
       const row = grouped.get(key);
       if (row) {
         row.tokens += tokens;
+        if (channels && channels.length > 0) {
+          const merged = new Set([...(row.channels ?? []), ...channels]);
+          row.channels = [...merged].sort();
+        }
         continue;
       }
 
@@ -122,6 +129,7 @@ export class PricingService implements PricingLookup {
       const resolved = this.applyOverride(model, catalogPrice);
       const base = resolved?.price.base;
       const tier = resolved?.price.longContext;
+      const sortedChannels = channels && channels.length > 0 ? [...new Set(channels)].sort() : undefined;
       grouped.set(key, {
         tool: vendor,
         model,
@@ -144,6 +152,7 @@ export class PricingService implements PricingLookup {
           },
         } : null,
         hasCatalogPrice: resolved?.source === 'override' && catalogPrice !== null,
+        ...(sortedChannels ? { channels: sortedChannels } : {}),
       });
     }
     const rows = [...grouped.values()];

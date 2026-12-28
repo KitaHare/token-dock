@@ -11,15 +11,15 @@ const now = Date.parse('2026-11-25T10:00:00Z');
 const H = 3600_000;
 const metrics: DockMetrics = {
   todayTokens: 185_700_000,
-  todayByTool: { claude: 41_200_000, codex: 144_500_000, antigravity: 0, zed: 0 },
-  monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 0, zed: 0 },
-  activeSessions: { total: 3, byTool: { claude: 1, codex: 2, antigravity: 0, zed: 0 } },
+  todayByTool: { claude: 41_200_000, codex: 144_500_000, antigravity: 0, zed: 0, dsh: 0 },
+  monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 0, zed: 0, dsh: 0 },
+  activeSessions: { total: 3, byTool: { claude: 1, codex: 2, antigravity: 0, zed: 0, dsh: 0 } },
   tokensPerSecond: 98,
   todayCost: { usd: null, unpricedModels: [], unknownTokens: 0 },
-  todayCostByTool: { claude: null, codex: null, antigravity: null, zed: null },
-  monthCostByTool: { claude: null, codex: null, antigravity: null, zed: null },
-  todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [] },
-  monthUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [] },
+  todayCostByTool: { claude: null, codex: null, antigravity: null, zed: null, dsh: null },
+  monthCostByTool: { claude: null, codex: null, antigravity: null, zed: null, dsh: null },
+  todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [] },
+  monthUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [] },
 };
 const quota = (provider: 'claude' | 'codex' | 'gemini', seenAt: number, five = 12, week = 39) => ({
   provider, plan: provider === 'codex' ? 'Plus' : null, seenAt,
@@ -91,7 +91,7 @@ describe('小条数据拼装', () => {
       now, settings: DEFAULT_SETTINGS, states: states(), backfillPercent: null, geminiSessionsIncluded: true, sessions,
       metrics: {
         ...metrics,
-        activeSessions: { total: 12, byTool: { claude: 6, codex: 3, antigravity: 3, zed: 0 } },
+        activeSessions: { total: 12, byTool: { claude: 6, codex: 3, antigravity: 3, zed: 0, dsh: 0 } },
       },
     });
 
@@ -104,6 +104,25 @@ describe('小条数据拼装', () => {
     ]);
   });
 
+  it('DSH 活跃会话进入「活跃会话」总览（harness=dsh, provider=null），不混入 DeepSeek 官方余额卡片', () => {
+    const dshSession: ActiveSession = {
+      sessionId: 'dsh-1', title: 'DSH 调 Kimi', startedAt: new Date(now - 60_000).toISOString(),
+      modelsCount: 1, primaryModel: 'moonshot/kimi-k2', subagents: 0,
+      lastActiveAt: new Date(now - 5_000).toISOString(), isRunning: true,
+      totalTokens: 50_000, contextPercent: null, tokensPerSecond: 42,
+    };
+    const snap = buildSnapshot({
+      now, settings: DEFAULT_SETTINGS, states: states(), backfillPercent: null, geminiSessionsIncluded: true,
+      sessions: { dsh: { total: 1, list: [dshSession] } },
+      metrics: { ...metrics, activeSessions: { total: 1, byTool: { claude: 0, codex: 0, antigravity: 0, zed: 0, dsh: 1 } } },
+    });
+    expect(snap.running?.total).toBe(1);
+    expect(snap.running?.list).toEqual([{ ...dshSession, harness: 'dsh', provider: null }]);
+    expect(card(snap, 'deepseek').activeSessions).toBe(0);
+    expect(card(snap, 'deepseek').sessions).toEqual([]);
+    expect(card(snap, 'deepseek').today.tokens).toBeNull();
+  });
+
   it('E-1 正好 8 个会话全列出；9 个只列前 8 个、总数 9', () => {
     function running(count: number) {
       const list = Array.from({ length: count }, (_, i): ActiveSession => ({
@@ -114,7 +133,7 @@ describe('小条数据拼装', () => {
       return buildSnapshot({
         now, settings: DEFAULT_SETTINGS, states: states(), backfillPercent: null, geminiSessionsIncluded: true,
         sessions: { claude: { total: count, list } },
-        metrics: { ...metrics, activeSessions: { total: count, byTool: { claude: count, codex: 0, antigravity: 0, zed: 0 } } },
+        metrics: { ...metrics, activeSessions: { total: count, byTool: { claude: count, codex: 0, antigravity: 0, zed: 0, dsh: 0 } } },
       }).running;
     }
     expect(running(8)).toMatchObject({ total: 8 });

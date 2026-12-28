@@ -2,6 +2,8 @@
 // 第二期的字段都已接上数据；某一家没有的，值为 null / 空数组。
 
 export type ProviderId = 'claude' | 'codex' | 'gemini' | 'deepseek';
+/** 产生用量和活跃会话的 Agent 客户端 / Harness。 */
+export type HarnessId = 'claude' | 'codex' | 'antigravity' | 'zed' | 'dsh';
 export type DockOrientation = 'right' | 'top';
 export type DockEdge = 'left' | 'right' | 'top' | 'bottom';
 export type DockLayerMode = 'topmost' | 'appbar' | 'autohide';
@@ -48,8 +50,8 @@ export interface ActiveSession {
   tokensPerSecond: number;
 }
 
-/** 小条「会话」悬停卡里的一行：带上是哪一家的会话。 */
-export type RunningSession = ActiveSession & { provider: ProviderId };
+/** 小条「会话」悬停卡里的一行：带上是哪个客户端（harness）以及对应的额度槽（若有）。 */
+export type RunningSession = ActiveSession & { harness: HarnessId; provider: ProviderId | null };
 
 /** 重置卡（R-021，第 05 轮）。expiresAt 是可用的卡的过期时间（ISO），早的在前。 */
 export interface ResetCredits {
@@ -225,11 +227,11 @@ export interface InitialState {
 // 方案 plan/04-dashboard/PLAN.md 2.2、2.3。日期一律是本机时区的「YYYY-MM-DD」。
 
 /**
- * 仪表盘里「按工具」按模型厂商分：claude = Claude，codex = GPT，gemini = Gemini（Antigravity），deepseek = DeepSeek，other = 其他。
- * Zed 自带 Agent 的用量按模型名归到对应厂商（core/analytics/vendor.ts）。
+ * 仪表盘里「按厂商」按模型厂商分：claude = Claude，codex = GPT，gemini = Gemini（Antigravity），deepseek = DeepSeek，other = 其他。
+ * Zed / DSH 的用量按模型名归到对应厂商（core/analytics/vendor.ts）。
  */
 export type UsageToolId = 'claude' | 'codex' | 'gemini' | 'deepseek' | 'other';
-export type TrendGroupBy = 'tool' | 'model';
+export type TrendGroupBy = 'tool' | 'harness' | 'model';
 export type TrendChartType = 'bars' | 'line';
 export type TrendRange = '7d' | '30d' | '90d' | '1y' | 'all' | 'custom';
 
@@ -271,6 +273,10 @@ export interface OverviewData {
   /** 按 token 从多到少，全部列出（界面自己合「其他 N 个」）。 */
   byModel: BreakdownItem[];
   byTool: BreakdownItem[];
+  /** 按 Agent 客户端（Harness）汇总的占比。 */
+  byHarness: BreakdownItem[];
+  /** 按接入/计费通道汇总的占比（外接通道如 commandcode、zed.dev，日志里没写通道的按客户端归为「默认」）。 */
+  byChannel: BreakdownItem[];
   /** 全部历史用过的每个模型（键同 byModel 的 id，未知模型为 'unknown'）的级别（R-042）。 */
   modelTiers: Record<string, ModelTier>;
   /** Q-001 退路：Gemini 没计入时 included = false，reason 是给用户看的中文。 */
@@ -343,6 +349,8 @@ export interface ShareData {
   totalCost: CostSummary;
   /** 这段时间有用量的项，按 token 从多到少（同 breakdownItems 排序）；显示顺序由前端定。 */
   byTool: ShareItem[];
+  byHarness: ShareItem[];
+  byChannel: ShareItem[];
   byModel: ShareItem[];
   gemini: { included: boolean; reason: string | null };
 }
@@ -361,6 +369,8 @@ export interface ModelPriceRow {
   longContext: { threshold: number; per1M: { input: number; output: number; cacheRead: number | null } } | null;
   /** 手填过、而价格表里也有这个模型时为 true（编辑区显示「恢复 LiteLLM 的单价」，否则「删掉手填的单价」）。 */
   hasCatalogPrice: boolean;
+  /** 这个模型出现过的外接通道（如 commandcode、zed.dev），用于提示该模型走过第三方/外接 API。 */
+  channels?: string[];
 }
 
 export interface PricingState {

@@ -86,8 +86,15 @@ function modelName(value: unknown): string {
   return modelNamePattern.test(name) ? name : 'zed-unknown';
 }
 
-/** 解出一个对话的模型和用量；解不开的返回 null（跳过这一行）。 */
-export function readThread(dataType: string, data: Uint8Array): { model: string; usage: ThreadUsage } | null {
+/** 提取 Zed 对话里记录的接入通道/服务提供方（如 zed.dev、deepseek 等），不合法则忽略。 */
+function channelName(value: unknown): string | null {
+  const m = value !== null && typeof value === 'object' ? value as Record<string, unknown> : {};
+  const provider = typeof m['provider'] === 'string' ? m['provider'].trim() : '';
+  return provider && modelNamePattern.test(provider) ? provider : null;
+}
+
+/** 解出一个对话的模型、接入通道和用量；解不开的返回 null（跳过这一行）。 */
+export function readThread(dataType: string, data: Uint8Array): { model: string; channel: string | null; usage: ThreadUsage } | null {
   let text: string;
   try {
     if (dataType === 'zstd') text = zstdDecompressSync(data).toString('utf8');
@@ -116,7 +123,7 @@ export function readThread(dataType: string, data: Uint8Array): { model: string;
     }
     usage = sum;
   }
-  return { model: modelName(thread['model']), usage };
+  return { model: modelName(thread['model']), channel: channelName(thread['model']), usage };
 }
 
 export class ZedThreadsIngest {
@@ -205,7 +212,7 @@ export class ZedThreadsIngest {
         if (total(delta) > 0) {
           const event: UsageEvent = {
             tool: 'zed', key: `${prefix}${recorded.total}`, sessionId, ts: updatedAt, model: thread.model,
-            ...delta, cacheWrite1h: 0, reasoning: 0,
+            ...delta, cacheWrite1h: 0, reasoning: 0, channel: thread.channel,
           };
           result.inserted += store.upsertEvents([event]);
           lastEventTs = Math.max(lastEventTs ?? -Infinity, updatedAt);

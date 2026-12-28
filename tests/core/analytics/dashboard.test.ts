@@ -140,7 +140,8 @@ it('空库显示零费用和零消息，仍有空热力图和请求范围的空�
   expect(overview.modelTiers).toEqual({});
   expect(getShare(deps(), 'all')).toEqual({
     range: 'all', generatedAt: overview.generatedAt, from: '2026-11-25', gemini: overview.gemini,
-    totalTokens: 0, totalCost: { usd: 0, unpricedModels: [], unknownTokens: 0 }, byTool: [], byModel: [],
+    totalTokens: 0, totalCost: { usd: 0, unpricedModels: [], unknownTokens: 0 },
+    byTool: [], byHarness: [], byChannel: [], byModel: [],
   });
   const trend = sharedTrend(deps(), { range: '7d', groupBy: 'tool' });
   expect(trend.series).toEqual([]);
@@ -463,8 +464,59 @@ it('费用合计为正时免费项占 0%，返回的明细只含聚合字段', (
     range: '1d', generatedAt: new Date(options.now()).toISOString(), from: '2026-11-25', gemini: options.gemini,
     totalTokens: 100, totalCost: { usd: 60, unpricedModels: [], unknownTokens: 0 },
     byTool: [{ id: 'claude', ...paid }, { id: 'deepseek', ...free }],
+    byHarness: [{ id: 'claude', ...paid }, { id: 'zed', ...free }],
+    byChannel: [{ id: 'direct:claude', ...paid }, { id: 'direct:zed', ...free }],
     byModel: [{ id: 'claude-alpha', ...paid }, { id: 'deepseek-v4-flash', ...free }],
   });
+});
+
+it('解耦维度：同一客户端跑多厂商模型、同一工具混用官方和外接通道时，按客户端/按通道/按厂商均精确分摊', () => {
+  store.upsertEvents([
+    event('cc', november(25), 'claude-opus-4-6', 100, { tool: 'claude' }),
+    event('dsh-ds', november(25), 'deepseek/deepseek-v4.1-flash', 200, { tool: 'dsh', channel: 'commandcode' }),
+    event('dsh-kimi', november(25), 'moonshot/kimi-k2', 50, { tool: 'dsh', channel: 'commandcode' }),
+    event('dsh-direct', november(25), 'deepseek/deepseek-v4.1-flash', 50, { tool: 'dsh' }),
+  ]);
+  const options = deps(fakePricing({ cost: (_tool, _model, counts) => billableTokens(counts) }));
+  const overview = getOverview(options);
+  expect(overview.byTool.map(({ id, tokens }) => [id, tokens])).toEqual([
+    ['deepseek', 250],
+    ['claude', 100],
+    ['other', 50],
+  ]);
+  expect(overview.byHarness.map(({ id, tokens }) => [id, tokens])).toEqual([
+    ['dsh', 300],
+    ['claude', 100],
+  ]);
+  expect(overview.byChannel.map(({ id, tokens }) => [id, tokens])).toEqual([
+    ['commandcode', 250],
+    ['direct:claude', 100],
+    ['direct:dsh', 50],
+  ]);
+
+  const trends = sharedTrend(options, { range: '7d', groupBy: 'harness' });
+  expect(trends.series.map(({ id, tokens }) => [id, tokens])).toEqual([
+    ['dsh', 300],
+    ['claude', 100],
+  ]);
+  expect(trends.bars.at(-1)?.bySeries).toEqual({ dsh: 300, claude: 100 });
+
+  const share = getShare(options, '1d');
+  expect(share.byHarness.map(({ id, tokens }) => [id, tokens])).toEqual([
+    ['dsh', 300],
+    ['claude', 100],
+  ]);
+  expect(share.byChannel.map(({ id, tokens }) => [id, tokens])).toEqual([
+    ['commandcode', 250],
+    ['direct:claude', 100],
+    ['direct:dsh', 50],
+  ]);
+
+  expect(usedModels(store)).toEqual([
+    { tool: 'dsh', model: 'deepseek/deepseek-v4.1-flash', tokens: 250, channels: ['commandcode'] },
+    { tool: 'claude', model: 'claude-opus-4-6', tokens: 100 },
+    { tool: 'dsh', model: 'moonshot/kimi-k2', tokens: 50, channels: ['commandcode'] },
+  ]);
 });
 
 it('概览按全部历史排位，手填单价生效后重新排，未知模型始终没单价', () => {
