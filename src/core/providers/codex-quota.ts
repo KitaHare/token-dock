@@ -24,12 +24,14 @@ function recentDateFolders(now: number): Set<string> {
 // 同一路径被等长的新文件替换时，大小不变但文件身份（ino）和修改时间会变，一起比（审查第 1 轮第 13 条）。
 const tailCache = new Map<string, { key: string; latest: QuotaReading | null }>();
 
-async function latestInFile({ path, compressed }: CodexRollout): Promise<QuotaReading | null> {
+async function latestInFile({ path, compressed }: CodexRollout, newerThan = -Infinity): Promise<QuotaReading | null> {
   await using file = await open(path, 'r');
   const { size, ino, mtimeMs } = await file.stat();
   const key = `${size}:${ino}:${mtimeMs}`;
   const cached = tailCache.get(path);
   if (cached && cached.key === key) return cached.latest;
+  // 压缩文件写完就不再变，里面的记录都不晚于修改时间：已经有更新的读数就不用解压
+  if (compressed && mtimeMs <= newerThan) return null;
 
   let latest: QuotaReading | null = null;
   const consider = (line: string) => {
@@ -58,14 +60,20 @@ async function latestInFile({ path, compressed }: CodexRollout): Promise<QuotaRe
     }
     if (fragments.length > 0) take(Buffer.alloc(0));
   } else {
-    // 起点可能在半行中间。JSON 解析会跳过不完整的行。
-    for (const line of (await readTail(file, size)).split('\n')) consider(line);
+    // 只解析带额度的行。起点可能在半行中间，JSON 解析会跳过不完整的行。
+    const tail = await readTail(file, size);
+    for (let found = tail.indexOf(RATE_LIMITS); found !== -1;) {
+      const newline = tail.indexOf(10, found);
+      const end = newline === -1 ? tail.length : newline;
+      consider(tail.toString('utf8', tail.lastIndexOf(10, found) + 1, end));
+      found = tail.indexOf(RATE_LIMITS, end);
+    }
   }
   tailCache.set(path, { key, latest });
   return latest;
 }
 
-async function readTail(file: Awaited<ReturnType<typeof open>>, size: number): Promise<string> {
+async function readTail(file: Awaited<ReturnType<typeof open>>, size: number): Promise<Buffer> {
   const length = Math.min(TAIL_BYTES, size);
   const start = size - length;
   const buffer = Buffer.alloc(length);
@@ -75,7 +83,7 @@ async function readTail(file: Awaited<ReturnType<typeof open>>, size: number): P
     if (bytesRead === 0) break;
     offset += bytesRead;
   }
-  return buffer.toString('utf8', 0, offset);
+  return buffer.subarray(0, offset);
 }
 
 function planName(value: unknown): string | null {
@@ -134,12 +142,15 @@ export async function readCodexQuota(codexRoots: string[], now: number, known?: 
   const recentFolders = recentDateFolders(now);
   const rollouts: KnownRollout[] = known
     ?? (await Promise.all(codexRoots.map((root) => findCodexRollouts(root)))).flat().map((rollout) => ({ ...rollout, knownMtimeMs: null }));
-  for (const rollout of rollouts) {
+  // 先读普通日志：正在用的会话都在这里，读到了新的额度，多半就不用解压旧会话。
+  // 普通日志的修改时间会滞后（见 tailCache 的说明），不能拿来跳过
+  const plainFirst = [...rollouts].sort((a, b) => Number(a.compressed ?? false) - Number(b.compressed ?? false));
+  for (const rollout of plainFirst) {
     try {
       if (!(rollout.dateFolder !== null && recentFolders.has(rollout.dateFolder))
         && (rollout.knownMtimeMs ?? (await stat(rollout.path)).mtimeMs) < cutoff) continue;
 
-      const reading = await latestInFile(rollout);
+      const reading = await latestInFile(rollout, latest?.seenAt);
       if (reading && (!latest || reading.seenAt > latest.seenAt)) latest = reading;
     } catch {
       // 文件可能在扫描时被移到归档目录，继续读其他文件。

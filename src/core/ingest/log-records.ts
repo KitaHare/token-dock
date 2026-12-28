@@ -1,4 +1,5 @@
 import { basename } from 'node:path';
+import { MIN_EVENT_TS } from '../event-time';
 import type { FileCursor, UsageStore } from '../storage/usage-store';
 import type { SessionInfo, UsageEvent } from '../types';
 import { rolloutName } from './codex-rollouts';
@@ -28,7 +29,7 @@ function string(value: unknown): string | null {
 function timestamp(value: unknown): number | null {
   if (typeof value !== 'string') return null;
   const ts = Date.parse(value);
-  return Number.isFinite(ts) ? ts : null;
+  return ts >= MIN_EVENT_TS ? ts : null;
 }
 
 function tokens(value: unknown): number | null {

@@ -74,6 +74,8 @@ export class IngestEngine {
   private coldCheckDueAt = -Infinity;
   private readonly index: LogFileIndex;
   private codexMtimes: Map<string, number> | null = null;
+  /** 已经读到文件尾、最后一行还没写完的文件：记下当时的大小、修改时间和位置，没变就不再读。 */
+  private readonly unfinished = new Map<string, string>();
 
   constructor(private readonly options: IngestOptions) {
     this.index = new LogFileIndex(options.roots);
@@ -231,6 +233,8 @@ export class IngestEngine {
       }
       const start = cursor?.offset ?? 0;
       if (cursor && start === size && cursor.size === size && cursor.mtimeMs === mtimeMs) return;
+      // 会话被强行结束时最后一行可能永远写不完，不然每次轮询都要重读这半行、再写一次库
+      if (cursor && this.unfinished.get(path) === `${size}:${mtimeMs}:${start}`) return;
 
       // 已读到的位置：普通文件是文件里的字节位置；压缩文件没读完时记 0，读完记文件大小
       let offset = start;
@@ -287,6 +291,8 @@ export class IngestEngine {
       }
       // Only checkpoint through a complete newline. The trailing fragments stay on disk.
       if (savedOffset !== offset) flush();
+      if (offset < size) this.unfinished.set(path, `${size}:${mtimeMs}:${offset}`);
+      else this.unfinished.delete(path);
     } finally {
       await file.close();
     }

@@ -194,12 +194,23 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
   }, [fetchOverview]);
   useEffect(() => { void fetchTrends(query); }, [fetchTrends, query]);
   useEffect(() => { if (shareOpened) void fetchShare(shareQuery.range, shareFrom, shareTo); }, [fetchShare, shareOpened, shareQuery.range, shareFrom, shareTo]);
-  // 开着时每分钟重查；价格表或手填单价变了也重查
+  // 开着时每分钟重查；价格表或手填单价变了也重查。最小化时没人看，先欠着，还原时补查一次
   useEffect(() => {
-    const every = setInterval(() => void fetchAll(), 60_000);
+    let owed = false;
+    const update = () => {
+      owed = document.hidden;
+      if (!owed) void fetchAll();
+    };
+    const onVisible = () => {
+      if (document.hidden) return;
+      setNow(Date.now());
+      if (owed) update();
+    };
+    const every = setInterval(update, 60_000);
     const tick = setInterval(() => setNow(Date.now()), 30_000);
-    const off = api.onPricingChanged(() => void fetchAll());
-    return () => { clearInterval(every); clearInterval(tick); off(); };
+    const off = api.onPricingChanged(update);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(every); clearInterval(tick); off(); document.removeEventListener('visibilitychange', onVisible); };
   }, [fetchAll]);
 
   // 趋势、百分比里出现级别表没有的新模型：补发一次概览拿新的级别表；同一组缺的最多补一次，还缺就先用本家最浅色

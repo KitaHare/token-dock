@@ -12,6 +12,7 @@ import type { Stats } from 'node:fs';
 import { open, readdir, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
+import { MIN_EVENT_TS } from '../event-time';
 import type { FileCursor, UsageStore } from '../storage/usage-store';
 import type { UsageEvent } from '../types';
 import { sanitizeTitle } from './title';
@@ -45,7 +46,6 @@ const HEAD_BYTES = 4096;
 const ZSTD_MAGIC = 0xfd2fb528;
 const SKIPPABLE_MAGIC_MIN = 0x184d2a50;
 const SKIPPABLE_MAGIC_MAX = 0x184d2a5f;
-const MIN_TS = 946_684_800_000; // 2000-01-01 UTC
 const MAX_TS = 8_640_000_000_000_000;
 
 function count(value: unknown): number {
@@ -53,12 +53,12 @@ function count(value: unknown): number {
 }
 
 function validTs(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value) && value >= MIN_TS && value <= MAX_TS) {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= MIN_EVENT_TS && value <= MAX_TS) {
     return Math.trunc(value);
   }
   if (typeof value === 'string') {
     const ms = Date.parse(value);
-    if (Number.isFinite(ms) && ms >= MIN_TS && ms <= MAX_TS) return ms;
+    if (Number.isFinite(ms) && ms >= MIN_EVENT_TS && ms <= MAX_TS) return ms;
   }
   return null;
 }

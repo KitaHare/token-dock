@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { zstdCompressSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getDockMetrics } from '../../../src/core/analytics/dock-metrics';
+import { getActiveSessions } from '../../../src/core/analytics/sessions';
 import { COLD_CHECK_INTERVAL_MS, IngestEngine, type IngestRoots } from '../../../src/core/ingest/engine';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import {
@@ -334,6 +335,56 @@ describe('IngestEngine', () => {
     expect(await engine.pollActive()).toMatchObject({ filesRead: 1, eventsInserted: 1 });
     expect(store.sumByTool(0, now).claude).toMatchObject({ total: 105, events: 3 });
   });
+
+  it('最后一行没写完、文件也不再变时，不再反复重读和写库；补完后照常读入', async () => {
+    const file = claudeFile('killed');
+    const half = JSON.stringify(claudeReply(ts + 1, 'killed', 'msg-half'));
+    writeLog(file, jsonl(claudeReply(ts, 'killed', 'msg-whole')) + half.slice(0, 60));
+    expect(await engine.pollActive()).toMatchObject({ filesRead: 1, eventsInserted: 1 });
+    for (let i = 0; i < 3; i += 1) expect(await engine.pollActive()).toMatchObject({ filesRead: 0, bytesRead: 0 });
+
+    // 重启后不知道上次读到了文件尾，只多读一次
+    const restarted = createEngine(store);
+    expect((await restarted.pollActive()).filesRead).toBe(1);
+    expect((await restarted.pollActive()).filesRead).toBe(0);
+
+    appendFileSync(file, `${half.slice(60)}\n`);
+    expect(await engine.pollActive()).toMatchObject({ filesRead: 1, eventsInserted: 1 });
+  });
+
+  it('时间早于 2000 年的坏记录不入库', async () => {
+    writeLog(claudeFile('bad-clock'), jsonl(claudeReply(1_000, 'bad-clock', 'msg-1970'), claudeReply(ts, 'bad-clock', 'msg-good')));
+    writeLog(codexFile('bad-clock'), jsonl(
+      codexMeta(1_000, 'bad-clock'), codexTurn(1_000, 'gpt-fixture'),
+      codexRecord(1_000, 'bad-clock', 'resp-1970', { input_tokens: 5, output_tokens: 5 }),
+    ));
+    expect((await engine.pollActive()).eventsInserted).toBe(1);
+    expect(store.firstUsageTs(true)).toBe(ts);
+  });
+
+  it.each([['先读上级', ['a-main', 'b-agent', 'c-nested', 'd-deep']], ['先读下级', ['d-main', 'c-agent', 'b-nested', 'a-deep']]] as const)(
+    'Codex 子代理再开的子代理也归到主会话（%s）', async (_name, [main, agent, nested, deep]) => {
+      const usage = { input_tokens: 10, output_tokens: 5 };
+      for (const [id, parent] of [[main, null], [agent, main], [nested, agent], [deep, nested]] as const) {
+        writeLog(codexFile(id), jsonl(codexMeta(ts, id, parent), codexTurn(ts, 'gpt-fixture'), codexRecord(ts, id, `resp-${id}`, usage)));
+      }
+      await engine.pollActive();
+      expect(Object.fromEntries(store.sessionsActiveSince(0).map((s) => [s.sessionId, s.parentSessionId])))
+        .toEqual({ [main]: null, [agent]: main, [nested]: main, [deep]: main });
+      expect(getActiveSessions(store, null, 'codex', now)).toMatchObject({
+        total: 1, list: [{ sessionId: main, subagents: 3, totalTokens: 60 }],
+      });
+
+      // 旧版本存的是直接上级：开库时挪到主会话
+      store.close();
+      const db = new DatabaseSync(databaseFile);
+      db.prepare('UPDATE sessions SET parentSessionId = ? WHERE sessionId = ?').run(agent, nested);
+      db.prepare('UPDATE sessions SET parentSessionId = ? WHERE sessionId = ?').run(nested, deep);
+      db.close();
+      store = UsageStore.open(databaseFile);
+      expect(getActiveSessions(store, null, 'codex', now)).toMatchObject({ total: 1, list: [{ totalTokens: 60 }] });
+    },
+  );
 
   it('轮询补齐只有半行的新文件，且并行历史回填只计一次', async () => {
     const path = claudeFile('first-usage');

@@ -55,10 +55,9 @@ export function getDockMetrics(
   const { now, todayStart, monthStart } = t;
   const pricing = opts?.pricing ?? null;
   const geminiIncluded = opts?.geminiIncluded ?? true;
-  const boundaries = [...new Set([todayStart, monthStart])].sort((a, b) => a - b).concat(now);
-  const usage = priceUsageBuckets(store, boundaries, pricing, geminiIncluded);
-  const todayRows = usage.filter(({ bucket }) => boundaries[bucket]! >= todayStart);
-  const monthRows = usage.filter(({ bucket }) => boundaries[bucket]! >= monthStart);
+  const todayRows = priceUsageBuckets(store, [todayStart, now], pricing, geminiIncluded);
+  // 本月 1 日到昨天的部分很少再变，不必每 3 秒把整个月重算一遍
+  const monthRows = [...priceUsageBuckets(store, [monthStart, todayStart], pricing, geminiIncluded, false, true), ...todayRows];
   const today = summarizeUsage(todayRows);
   const todayTools = byTool(todayRows, pricing !== null);
   const monthTools = byTool(monthRows, pricing !== null);

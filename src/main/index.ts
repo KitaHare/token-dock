@@ -14,6 +14,7 @@ import { initLog, log } from './log';
 import { downloadFile, fetchLatestRelease } from './net/update-transport';
 import { deepSeekKeyInjectedAtStartup } from './win32/registry';
 import { SettingsStore } from './settings-store';
+import { RestartBackoff } from './restart-backoff';
 import { trayIcon } from './tray-icon';
 import { readCheckRecord } from './update/check-record';
 import { openReleasePage } from './update/open-release-page';
@@ -102,7 +103,9 @@ let scheduler: UpdateScheduler | undefined;
 // ---------- 数据核心进程 ----------
 
 let core: UtilityProcess | null = null;
-let coreRestarts = 0;
+/** 意外退出后先隔 2～10 秒重启，连着 5 次还不行就每 5 分钟试一次。 */
+const coreBackoff = new RestartBackoff([2_000, 4_000, 6_000, 8_000, 10_000]);
+let coreRestartTimer: ReturnType<typeof setTimeout> | null = null;
 let refreshSeq = 0;
 const pendingRefresh = new Map<number, (r: { ok: boolean }) => void>();
 let querySeq = 0;
@@ -114,7 +117,10 @@ function toCore(msg: ToCore): void {
 }
 
 function startCore(): void {
-  if (quitting) return;
+  if (coreRestartTimer) clearTimeout(coreRestartTimer);
+  coreRestartTimer = null;
+  if (quitting || core) return;
+  coreBackoff.started();
   const child = utilityProcess.fork(join(__dirname, 'core-host.js'), [], { serviceName: 'TokenDock 数据核心' });
   core = child;
   child.on('message', (msg: FromCore) => {
@@ -146,10 +152,7 @@ function startCore(): void {
     pendingQuery.clear();
     if (quitting) return;
     log(`数据核心退出了（代码 ${code}）`);
-    if (coreRestarts < 5) {
-      coreRestarts++;
-      setTimeout(startCore, 2000 * coreRestarts);
-    }
+    coreRestartTimer = setTimeout(startCore, coreBackoff.nextDelay());
   });
   child.postMessage({ type: 'init', settings: store.get(), paths, deepseekKeyInjected, appVersion: app.getVersion() } satisfies ToCore);
   if (systemSuspended || screenLocked) child.postMessage({ type: 'power', active: false } satisfies ToCore);
@@ -205,7 +208,13 @@ function watchPower(): void {
   if (locked) powerMonitor.emit('lock-screen');
 }
 
+/** 正等着重启时，用户点了刷新或打开了仪表盘：不等了，马上拉起来。 */
+function wakeCore(): void {
+  if (coreRestartTimer) startCore();
+}
+
 function refreshNow(): Promise<{ ok: boolean }> {
+  wakeCore();
   if (!core) return Promise.resolve({ ok: false });
   const id = ++refreshSeq;
   return new Promise((resolve) => {
@@ -219,6 +228,7 @@ function refreshNow(): Promise<{ ok: boolean }> {
 
 /** 仪表盘、价格页的查询：带序号发给数据核心，30 秒没回就算失败（界面显示「暂时读不到统计数据」）。 */
 function queryCore<T extends CoreQueryResult>(query: CoreQuery): Promise<T> {
+  wakeCore();
   if (!core) return Promise.reject(new Error('数据核心没在运行'));
   const id = ++querySeq;
   return new Promise<T>((resolve, reject) => {

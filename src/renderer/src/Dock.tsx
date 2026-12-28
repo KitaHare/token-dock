@@ -309,10 +309,11 @@ export function Dock({ snapshot, settings, hoverId, updateAvailable }: {
   const today = snapshot?.todayTokens ?? null;
   const backfill = snapshot?.backfill ?? null;
   const cost = snapshot?.todayCostUsd ?? null;
-  const who = snapshot?.geminiIncluded === false ? 'Claude、GPT' : 'Claude、GPT、Gemini';
+  // 各家客户端都算在内（含 DSH、Zed），不逐个列名字
+  const without = snapshot?.geminiIncluded === false ? '（不含 Gemini）' : '';
   const todayTitle = today === null
     ? '正在读取今日用量'
-    : `今日 ${who} 合计 ${formatTokens(today)} token${cost !== null ? `，按 API 单价折算约 ${formatUsd(cost)}${unpricedNote(snapshot?.todayUnpricedModels) ? `，${unpricedNote(snapshot?.todayUnpricedModels)}` : ''}` : '，当前模型缺少单价，无法估算费用'}`
+    : `今日合计 ${formatTokens(today)} token${without}${cost !== null ? `，按 API 单价折算约 ${formatUsd(cost)}${unpricedNote(snapshot?.todayUnpricedModels) ? `，${unpricedNote(snapshot?.todayUnpricedModels)}` : ''}` : '，当前模型缺少单价，无法估算费用'}`
       + (backfill ? `；历史记录导入中 ${backfill.percent}%` : '');
   const sessions = snapshot?.runningSessions ?? null;
   const tps = snapshot?.tokensPerSecond ?? null;
