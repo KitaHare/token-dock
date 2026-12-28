@@ -1,13 +1,30 @@
-import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { appendFile, mkdir, truncate, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { decodeZstdFrames, DshSessionsIngest, nextZstdFrameEnd } from '../../../src/core/ingest/dsh';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DshSessionsIngest, nextZstdFrameEnd } from '../../../src/core/ingest/dsh';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import { makeTempDirectory, removeTempDirectory } from '../../fixtures/usage/fixtures';
 
 function frame(lines: unknown[]): Buffer {
   return zstdCompressSync(Buffer.from(lines.map((l) => JSON.stringify(l)).join('\n') + '\n', 'utf8'));
+}
+
+const ts = Date.UTC(2026, 11, 26);
+
+function message(n: number) {
+  return {
+    type: 'assistant/message', time: ts + n,
+    data: { message: { id: 'msg-' + n }, model: 'model-' + n, usage: { inputTokens: 70 } },
+  };
+}
+
+function skippable(length: number): Buffer {
+  const bytes = Buffer.alloc(length);
+  bytes.writeUInt32LE(0x184d2a50, 0);
+  bytes.writeUInt32LE(length - 8, 4);
+  return bytes;
 }
 
 describe('DSH 会话日志导入（多帧 zstd + 增量续读）', () => {
@@ -20,6 +37,7 @@ describe('DSH 会话日志导入（多帧 zstd + 增量续读）', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     store.close();
     removeTempDirectory(dir);
   });
@@ -36,7 +54,10 @@ describe('DSH 会话日志导入（多帧 zstd + 增量续读）', () => {
     const file = join(sessionFolder, 'session.v4.jsonl.zstd');
 
     const t0 = Date.UTC(2026, 11, 26, 10, 0, 0);
-    const f1 = frame([{ type: 'session', version: 4, id: 'session-root-1', createdAt: t0 }]);
+    const f1 = Buffer.concat([skippable(5000), frame([
+      { type: 'session', version: 4, id: 'session-root-1', createdAt: t0 },
+      { type: 'request/context', data: { contextWindow: 5000 } },
+    ])]);
     const f2 = frame([
       { type: 'session/title', seq: 2, time: t0 + 1000, data: { title: '分析 DSH 架构' } },
       {
@@ -57,6 +78,12 @@ describe('DSH 会话日志导入（多帧 zstd + 增量续读）', () => {
     const ingest = new DshSessionsIngest({ store, dir: sessionsDir, log: (l) => logs.push(l) });
     expect(await ingest.poll()).toEqual({ inserted: 1, activityChanged: true });
     expect(logs).toEqual(['DSH：新记 1 笔用量']);
+    const cursor = store.getCursor(file)!;
+    expect(cursor.offset).toBeGreaterThan(4096);
+    expect(cursor.offset).toBe(f1.length + f2.length);
+    // 仅在游标里改变上下文上限，若重读 f1，哪怕保留了会话状态也会被覆盖回 5000。
+    expect(store.rootSessionDetails('dsh', 'session-root-1').contextLimit).toBe(5000);
+    store.setCursor({ ...cursor, state: JSON.stringify({ ...JSON.parse(cursor.state!), contextLimit: 123456 }) });
 
     // 未变化时不重复写入
     expect(await ingest.poll()).toEqual({ inserted: 0, activityChanged: false });
@@ -89,6 +116,9 @@ describe('DSH 会话日志导入（多帧 zstd + 增量续读）', () => {
 
     // 完整帧 f3 被导入，半帧 f4 留在游标后面等待写完
     expect(await ingest.poll()).toEqual({ inserted: 1, activityChanged: true });
+    expect(store.getCursor(file)?.offset).toBe(cursor.offset + f3.length);
+    expect(store.rootSessionDetails('dsh', 'session-root-1').contextLimit).toBe(123456);
+    expect(logs).toEqual(['DSH：新记 1 笔用量', 'DSH：新记 1 笔用量']);
     expect(store.sumByTool(0, t0 + 60_000).dsh).toEqual({
       uncachedInput: 1_500,
       cacheWrite5m: 40,
@@ -103,6 +133,7 @@ describe('DSH 会话日志导入（多帧 zstd + 增量续读）', () => {
     // 补齐 f4 的剩余字节，下轮立刻补读且不重复记前面
     await appendFile(file, f4.subarray(split));
     expect(await ingest.poll()).toEqual({ inserted: 1, activityChanged: true });
+    expect(store.getCursor(file)?.offset).toBe(cursor.offset + f3.length + f4.length);
     expect(store.sumByTool(0, t0 + 60_000).dsh).toEqual({
       uncachedInput: 1_600,
       cacheWrite5m: 40,
@@ -125,6 +156,305 @@ describe('DSH 会话日志导入（多帧 zstd + 增量续读）', () => {
     expect(store.modelChannels()).toEqual([
       { tool: 'dsh', model: 'deepseek/deepseek-v4.1-flash', channel: 'commandcode' },
     ]);
+  });
+
+  it.each(['等五分钟', '文件变化'])('一个文件写库失败不影响下一个，%s 后才重试，日志只有错误类型', async (retry) => {
+    const first = join(dir, 'session.v1.jsonl.zstd');
+    const second = join(dir, 'session.v2.jsonl.zstd');
+    await writeFile(first, frame([message(1)]));
+    await writeFile(second, frame([message(2)]));
+    const logs: string[] = [];
+    const ingest = new DshSessionsIngest({ store, dir, log: (line) => logs.push(line) });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(ts);
+    const setCursor = store.setCursor.bind(store);
+    vi.spyOn(store, 'setCursor').mockImplementationOnce((cursor) => {
+      setCursor(cursor);
+      throw new RangeError(first + ' private-content');
+    });
+
+    expect(await ingest.poll()).toEqual({ inserted: 1, activityChanged: true });
+    expect(store.getCursor(first)).toBeNull();
+    expect(store.getCursor(second)?.offset).toBe(frame([message(2)]).length);
+    expect(store.sumByTool(0, ts + 100).dsh).toMatchObject({ events: 1, total: 70 });
+    expect(logs).toEqual(['DSH：RangeError', 'DSH：新记 1 笔用量']);
+    now.mockReturnValue(ts + 299_999);
+    expect(await ingest.poll()).toEqual({ inserted: 0, activityChanged: false });
+    expect(store.getCursor(first)).toBeNull();
+
+    if (retry === '文件变化') await appendFile(first, frame([message(3)]));
+    else now.mockReturnValue(ts + 300_000);
+    const additional = retry === '文件变化' ? 2 : 1;
+    expect((await ingest.poll()).inserted).toBe(additional);
+    expect(store.sumByTool(0, ts + 100).dsh.events).toBe(1 + additional);
+    expect(logs).toHaveLength(3);
+  });
+
+  it.each(['压缩字节', '解压字节', '未压缩行'])('按%s分段，第二段回滚不影响第一段的用量、会话和游标', async (mode) => {
+    const plain = mode === '未压缩行';
+    const file = join(dir, plain ? 'session.jsonl' : 'session.jsonl.zst');
+    const chunks = [1, 2, 3].map((n) => {
+      const text = Buffer.from(JSON.stringify(message(n)) + '\n');
+      return plain ? text : zstdCompressSync(text);
+    });
+    const bytes = Buffer.concat(chunks);
+    await writeFile(file, bytes);
+    const limits = mode === '压缩字节' ? { compressedBytes: chunks[0]!.length }
+      : { decodedBytes: Buffer.byteLength(JSON.stringify(message(1))) + 1 };
+    const logs: string[] = [];
+    const ingest = new DshSessionsIngest({ store, dir, limits, log: (line) => logs.push(line) });
+    const setCursor = store.setCursor.bind(store);
+    vi.spyOn(store, 'setCursor').mockImplementationOnce(setCursor).mockImplementationOnce((cursor) => {
+      setCursor(cursor);
+      throw new Error('synthetic failure');
+    });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(ts);
+    expect(await ingest.poll()).toEqual({ inserted: 1, activityChanged: true });
+    const cursor = store.getCursor(file)!;
+    expect(cursor.offset).toBe(chunks[0]!.length);
+    expect(cursor.lastEventTs).toBe(ts + 1);
+    expect(JSON.parse(cursor.state!).tailHash).toBe(createHash('sha256').update(chunks[0]!).digest('hex'));
+    const id = store.activeSessionRoots('dsh', ts)[0]!.sessionId;
+    expect(store.rootSessionDetails('dsh', id).lastModel).toBe('model-1');
+    expect(store.sumByTool(0, ts + 100).dsh).toMatchObject({ events: 1, total: 70 });
+    expect(logs).toEqual(['DSH：Error', 'DSH：新记 1 笔用量']);
+    expect((await ingest.poll()).inserted).toBe(0);
+    now.mockReturnValue(ts + 300_000);
+    expect((await ingest.poll()).inserted).toBe(2);
+    expect(store.rootSessionDetails('dsh', id).lastModel).toBe('model-3');
+    expect(store.sumByTool(0, ts + 100).dsh).toMatchObject({ events: 3, total: 210 });
+    expect(store.getCursor(file)?.offset).toBe(bytes.length);
+  });
+
+  it.each(['坏魔数', '半帧', '未完成的块', '非法块', '解压失败', '无校验和的 raw 块'])('中间有%s仍能恢复后续帧，继续增量追加', async (kind) => {
+    const file = join(dir, 'session.jsonl.zstd');
+    const a = frame([message(1)]);
+    const b = frame([message(2)]);
+    const c = frame([message(3)]);
+    const damaged = frame([message(99)]);
+    const header = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x01];
+    const bad = kind === '半帧' ? damaged.subarray(0, Math.floor(damaged.length / 2))
+      : kind === '未完成的块' ? Buffer.from([...header, 1, 0x80, 0])
+      : kind === '非法块' ? Buffer.from([...header, 7, 0, 0])
+      : kind === '解压失败' ? Buffer.from([...header, 13, 0, 0, 0])
+      : kind === '无校验和的 raw 块' ? zstdCompressSync(Buffer.from('{"a":123456789}')).subarray(0, 11)
+      : Buffer.from([1, 2, 3, 4]);
+    const logs: string[] = [];
+    const ingest = new DshSessionsIngest({ store, dir, log: (line) => logs.push(line) });
+    await writeFile(file, Buffer.concat([a, bad, b]));
+    expect((await ingest.poll()).inserted).toBe(2);
+    expect(store.getCursor(file)?.offset).toBe(a.length + bad.length + b.length);
+    await appendFile(file, c);
+    expect((await ingest.poll()).inserted).toBe(1);
+    expect(store.sumByTool(0, ts + 100).dsh).toMatchObject({ events: 3, total: 210 });
+    expect(logs).toEqual(['DSH：ZstdFrameError', 'DSH：新记 2 笔用量', 'DSH：新记 1 笔用量']);
+  });
+
+  it.each([1, 2, 3])('raw 块只缺最后 %i 字节，下一帧的魔数跨过错误的帧尾仍可恢复', async (missing) => {
+    const file = join(dir, 'session.jsonl.zstd');
+    const short = zstdCompressSync(Buffer.from('{"a":123456789}')).subarray(0, -missing);
+    const bytes = Buffer.concat([frame([message(1)]), short, frame([message(2)])]);
+    const logs: string[] = [];
+    await writeFile(file, bytes);
+    const ingest = new DshSessionsIngest({ store, dir, log: (line) => logs.push(line) });
+    expect((await ingest.poll()).inserted).toBe(2);
+    expect(store.getCursor(file)?.offset).toBe(bytes.length);
+    expect(logs).toEqual(['DSH：ZstdFrameError', 'DSH：新记 2 笔用量']);
+  });
+
+  it('限制每轮搜索量，跨轮接着查找，只接受以 { 开始或空的候选帧，坏处只报一次', async () => {
+    const file = join(dir, 'session.jsonl.zstd');
+    const logs: string[] = [];
+    const ingest = new DshSessionsIngest({ store, dir, limits: { searchBytes: 64 }, log: (line) => logs.push(line) });
+    const falseMatch = zstdCompressSync(Buffer.from(' \n' + JSON.stringify(message(99)) + '\n'));
+    const contents = Buffer.concat([
+      frame([message(1)]), Buffer.alloc(140), falseMatch, zstdCompressSync(Buffer.alloc(0)), frame([message(2)]),
+    ]);
+    await writeFile(file, contents);
+    expect((await ingest.poll()).inserted).toBe(1);
+    for (let i = 0; i < 5; i++) await ingest.poll();
+    expect(store.getCursor(file)?.offset).toBe(contents.length);
+    expect(store.sumByTool(0, ts + 100).dsh).toMatchObject({ events: 2, total: 140 });
+    expect(logs).toEqual(['DSH：ZstdFrameError', 'DSH：新记 1 笔用量', 'DSH：新记 1 笔用量']);
+  });
+
+  it('坏数据里有伪半帧且文件每轮都在追加，受限搜索仍能前进', async () => {
+    const file = join(dir, 'session.jsonl.zstd');
+    const logs: string[] = [];
+    const ingest = new DshSessionsIngest({ store, dir, limits: { searchBytes: 16 }, log: (line) => logs.push(line) });
+    const fake = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x20, 1, 1, 0x80, 0]);
+    await writeFile(file, Buffer.concat([frame([message(1)]), Buffer.alloc(4), fake, Buffer.alloc(40), frame([message(2)])]));
+    expect((await ingest.poll()).inserted).toBe(1);
+    for (let n = 3; n <= 7; n++) {
+      await appendFile(file, frame([message(n)]));
+      await ingest.poll();
+    }
+    expect(store.sumByTool(0, ts + 100).dsh).toMatchObject({ events: 7, total: 490 });
+    expect(logs.filter((line) => line.includes('ZstdFrameError'))).toHaveLength(1);
+  });
+
+  it.each([[0, 0], [400, 0], [400, 9]])('尾部 %i 字节坏数据记过后被改写（前面仍坏 %i 字节），新帧不漏', async (junk, still) => {
+    const file = join(dir, 'session.jsonl.zstd');
+    const [a, b, c] = [1, 2, 3].map((n) => frame([message(n)])) as [Buffer, Buffer, Buffer];
+    const ingest = new DshSessionsIngest({ store, dir });
+    await writeFile(file, Buffer.concat([skippable(5000), a, Buffer.alloc(junk || b.length)]));
+    await ingest.poll();
+    await writeFile(file, Buffer.concat([skippable(5000), a, Buffer.alloc(still), b, c, skippable(500)]));
+    await ingest.poll();
+    expect(store.sumByTool(0, ts + 100).dsh).toMatchObject({ events: 3, total: 210 });
+  });
+
+  it('垃圾之后的半帧等补齐，不因文件变化重复报同一处损坏', async () => {
+    const file = join(dir, 'session.jsonl.zstd');
+    const logs: string[] = [];
+    const ingest = new DshSessionsIngest({ store, dir, log: (line) => logs.push(line) });
+    const b = frame([message(2)]);
+    await writeFile(file, Buffer.concat([frame([message(1)]), Buffer.alloc(5), b.subarray(0, 2)]));
+    expect((await ingest.poll()).inserted).toBe(1);
+    await appendFile(file, b.subarray(2, 10));
+    expect((await ingest.poll()).inserted).toBe(0);
+    await appendFile(file, b.subarray(10));
+    expect((await ingest.poll()).inserted).toBe(1);
+    expect(logs).toEqual(['DSH：ZstdFrameError', 'DSH：新记 1 笔用量', 'DSH：新记 1 笔用量']);
+  });
+
+  it.each(['等长替换', '替换后变长', '截断后重新长大'])('超过 9 KB 且头部不变，%s 后重读并重置会话状态', async (kind) => {
+    const file = join(dir, 'session.jsonl.zstd');
+    const common = Buffer.concat([skippable(10_000), frame([message(1)])]);
+    const old = frame([{ type: 'request/context', data: { contextWindow: 5000 } }, message(2)]);
+    const before = Buffer.concat([common, old, skippable(512 - old.length)]);
+    const next = frame([message(3)]);
+    const tail = Buffer.concat([next, skippable((kind === '等长替换' ? 512 : 700) - next.length)]);
+    const after = Buffer.concat([common, tail]);
+    expect(before.length).toBeGreaterThan(9 * 1024);
+    expect(before.subarray(0, 4096)).toEqual(after.subarray(0, 4096));
+    expect(after.length === before.length).toBe(kind === '等长替换');
+    await writeFile(file, before);
+    await utimes(file, new Date(ts), new Date(ts));
+    const ingest = new DshSessionsIngest({ store, dir });
+    expect((await ingest.poll()).inserted).toBe(2);
+    const saved = JSON.parse(store.getCursor(file)!.state!);
+    expect(saved.tailHash).toBe(createHash('sha256').update(before.subarray(-4096)).digest('hex'));
+    expect(saved.contextLimit).toBe(5000);
+
+    if (kind === '截断后重新长大') {
+      await truncate(file, common.length);
+      await appendFile(file, tail);
+    } else {
+      await writeFile(file, after);
+    }
+    await utimes(file, new Date(ts + 5000), new Date(ts + 5000));
+    expect((await ingest.poll()).inserted).toBe(1);
+    expect(store.sumByTool(0, ts + 100).dsh).toMatchObject({ events: 3, total: 210 });
+    expect(store.getCursor(file)?.offset).toBe(after.length);
+    expect(JSON.parse(store.getCursor(file)!.state!).contextLimit).toBeNull();
+  });
+
+  it('游标缺少指纹时即使文件信息没变也从头读；只改开头也能发现', async () => {
+    const file = join(dir, 'session.jsonl.zstd');
+    const makeFile = (n: number) => {
+      const first = frame([message(n)]);
+      return Buffer.concat([first, skippable(10_000 - first.length), frame([message(3)])]);
+    };
+    await writeFile(file, makeFile(1));
+    await utimes(file, new Date(ts), new Date(ts));
+    const ingest = new DshSessionsIngest({ store, dir });
+    expect((await ingest.poll()).inserted).toBe(2);
+    const cursor = store.getCursor(file)!;
+    const { tailHash, ...old } = JSON.parse(cursor.state!);
+    store.setCursor({ ...cursor, state: JSON.stringify(old) });
+    expect((await ingest.poll()).inserted).toBe(0);
+    expect(JSON.parse(store.getCursor(file)!.state!).tailHash).toBe(tailHash);
+    await writeFile(file, makeFile(2));
+    await utimes(file, new Date(ts + 5000), new Date(ts + 5000));
+    expect((await ingest.poll()).inserted).toBe(1);
+    expect(store.sumByTool(0, ts + 100).dsh).toMatchObject({ events: 3, total: 210 });
+  });
+
+  it('完整帧里的半行跨两轮、跨 UTF-8 字符，只重读半行所在帧，游标不含正文', async () => {
+    const file = join(dir, 'session.jsonl.zstd');
+    const logs: string[] = [];
+    const ingest = new DshSessionsIngest({ store, dir, limits: { compressedBytes: 1 }, log: (line) => logs.push(line) });
+    const start = frame([{ type: 'session', id: 'split', createdAt: ts }]);
+    const bytes = Buffer.from(JSON.stringify({ content: 'private-content界', ...message(2) }) + '\n');
+    const cut = bytes.indexOf('界') + 1;
+    const first = zstdCompressSync(Buffer.concat([Buffer.from(JSON.stringify(message(1)) + '\n'), bytes.subarray(0, cut)]));
+    const second = zstdCompressSync(Buffer.concat([bytes.subarray(cut), Buffer.from(JSON.stringify(message(3)) + '\n')]));
+    await writeFile(file, Buffer.concat([start, first]));
+    expect((await ingest.poll()).inserted).toBe(1);
+    const cursor = store.getCursor(file)!;
+    expect(cursor.offset).toBe(start.length);
+    expect(cursor.state).not.toContain('private-content');
+    expect(cursor.state).not.toContain('assistant/message');
+    expect(JSON.parse(cursor.state!).lastModel).toBeNull();
+    expect(store.rootSessionDetails('dsh', 'split').lastModel).toBe('model-1');
+    // 文件未变时不应再提交相同的半行。
+    const trap = vi.spyOn(store, 'setCursor').mockImplementation(() => { throw new Error('unexpected reread'); });
+    expect(await ingest.poll()).toEqual({ inserted: 0, activityChanged: false });
+    trap.mockRestore();
+    expect(logs).toEqual(['DSH：新记 1 笔用量']);
+
+    await appendFile(file, second);
+    expect((await ingest.poll()).inserted).toBe(2);
+    expect(store.sumByTool(0, ts + 100).dsh).toMatchObject({ events: 3, total: 210 });
+    expect(store.getCursor(file)?.offset).toBe(start.length + first.length + second.length);
+    expect(store.getCursor(file)?.state).not.toContain('private-content');
+    expect((await ingest.poll()).inserted).toBe(0);
+  });
+
+  it.each(['.jsonl.zstd', '.jsonl'])('%s 尾部没有换行，完整 JSON 仍入库，未完的行等补齐再读', async (ext) => {
+    const file = join(dir, 'session' + ext);
+    const encode = (text: string) => ext === '.jsonl' ? Buffer.from(text) : zstdCompressSync(Buffer.from(text));
+    const ingest = new DshSessionsIngest({ store, dir });
+    const first = encode(JSON.stringify(message(1)));
+    await writeFile(file, first);
+    expect((await ingest.poll()).inserted).toBe(1);
+    expect(store.getCursor(file)?.offset).toBe(first.length);
+    const text = JSON.stringify(message(2));
+    const rest = encode('\n' + text.slice(0, 23));
+    await appendFile(file, rest);
+    expect((await ingest.poll()).inserted).toBe(0);
+    expect(store.getCursor(file)?.offset).toBe(first.length + (ext === '.jsonl' ? 1 : 0));
+    const last = encode(text.slice(23));
+    await appendFile(file, last);
+    expect((await ingest.poll()).inserted).toBe(1);
+    expect(store.getCursor(file)?.offset).toBe(first.length + rest.length + last.length);
+    expect(store.sumByTool(0, ts + 100).dsh).toMatchObject({ events: 2, total: 140 });
+  });
+
+  it.each(['.jsonl.zstd', '.jsonl'])('%s 超长行跨段后丢弃至换行，恰好到上限的下一行正常入库', async (ext) => {
+    const file = join(dir, 'session' + ext);
+    const encode = (text: string) => ext === '.jsonl' ? Buffer.from(text) : zstdCompressSync(Buffer.from(text));
+    const good = JSON.stringify(message(1));
+    const bytes = Buffer.concat([encode(' '.repeat(good.length)), encode(JSON.stringify(message(9)) + '\n' + good + '\n')]);
+    await writeFile(file, bytes);
+    const ingest = new DshSessionsIngest({ store, dir, limits: { lineBytes: Buffer.byteLength(good), decodedBytes: 60 } });
+    expect((await ingest.poll()).inserted).toBe(1);
+    expect(store.sumByKeyPrefix('dsh', 'dsh:msg-1:').total).toBe(70);
+    expect(store.sumByTool(0, ts + 100).dsh.events).toBe(1);
+    expect(store.getCursor(file)?.offset).toBe(bytes.length);
+  });
+
+  it('单帧跨读取窗口，紧随其后的下一帧不漏记', async () => {
+    const file = join(dir, 'session.jsonl.zstd');
+    const big = frame([{ content: randomBytes(1100 * 1024).toString('base64') }, message(1)]);
+    expect(big.length).toBeGreaterThan(1024 * 1024);
+    const bytes = Buffer.concat([big, frame([message(2)])]);
+    await writeFile(file, bytes);
+    const ingest = new DshSessionsIngest({ store, dir });
+    expect((await ingest.poll()).inserted).toBe(2);
+    expect(store.getCursor(file)?.offset).toBe(bytes.length);
+  });
+
+  it('单帧输出超过上限时跳过，后面的帧继续导入', async () => {
+    const file = join(dir, 'session.jsonl.zstd');
+    const bytes = Buffer.concat([frame([message(1)]), frame([message(9), { note: 'x'.repeat(500) }]), frame([message(2)])]);
+    await writeFile(file, bytes);
+    const logs: string[] = [];
+    const ingest = new DshSessionsIngest({ store, dir, limits: { frameBytes: 200, searchBytes: 1 }, log: (line) => logs.push(line) });
+    expect((await ingest.poll()).inserted).toBe(2);
+    expect(store.sumByTool(0, ts + 100).dsh).toMatchObject({ events: 2, total: 140 });
+    expect(store.getCursor(file)?.offset).toBe(bytes.length);
+    expect(logs).toEqual(['DSH：ZstdFrameError', 'DSH：新记 2 笔用量']);
   });
 
   it('兼容未压缩 .jsonl 并把子代理会话归并到父会话', async () => {
@@ -208,14 +538,13 @@ describe('DSH 会话日志导入（多帧 zstd + 增量续读）', () => {
     expect(store.activeSessionRoots('dsh', t0).map(({ sessionId }) => sessionId)).toEqual(['z-root']);
   });
 
-  it('skippable 帧与坏魔数处理安全', () => {
-    const skippable = Buffer.alloc(12);
-    skippable.writeUInt32LE(0x184d2a50, 0);
-    skippable.writeUInt32LE(4, 4);
-    const data = frame([{ ok: true }]);
-    const combined = Buffer.concat([skippable, data]);
+  it('skippable 帧与坏魔数处理安全', async () => {
+    const combined = Buffer.concat([skippable(12), frame([message(1)])]);
     expect(nextZstdFrameEnd(combined, 0)).toBe(12);
-    expect(decodeZstdFrames(combined)).toEqual({ consumed: combined.length, text: '{"ok":true}\n' });
+    const file = join(dir, 'session.jsonl.zstd');
+    await writeFile(file, combined);
+    expect((await new DshSessionsIngest({ store, dir }).poll()).inserted).toBe(1);
+    expect(store.getCursor(file)?.offset).toBe(combined.length);
     expect(nextZstdFrameEnd(Buffer.from([1, 2, 3, 4]), 0)).toBe(-2);
   });
 });

@@ -38,33 +38,49 @@ export function pickDeepSeekKey(read: () => RegistryRead, processEnv: string | u
   return envInjected ? env : null;
 }
 
-/** 从 DSH 的 .credentials.yaml 文本中只提取顶层 refs 下的 DEEPSEEK_API_KEY（不依赖第三方 YAML 解析器）。 */
+/** 只接受单行标量。注释前必须有分隔空白，引号内的空白保留到最后一起校验。 */
+function parseKeyValue(raw: string): string | null {
+  const match = raw.match(/^[ \t]*(?:"((?:[^"\\]|\\["\\])*)"|'((?:[^']|'')*)'|([^"' \t]+))(?:[ \t]+#.*)?[ \t]*$/);
+  if (!match || match[3]?.startsWith('#')) return null;
+  const value = match[1] !== undefined ? match[1].replace(/\\(["\\])/g, '$1')
+    : match[2] !== undefined ? match[2].replace(/''/g, "'")
+    : match[3]!;
+  if (!/^[!-~]{1,512}$/.test(value) || /^(?:null|~)$/i.test(value) || /^[|>&*!{\[@\x60%]/.test(value)) return null;
+  return value;
+}
+
+/** refs 的第一个字段确定直接子字段缩进，跳过更深的嵌套映射和块文本。 */
 export function parseDshDeepSeekKey(yaml: string): string | null {
   let inRefs = false;
-  for (const rawLine of yaml.split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const indent = rawLine.length - rawLine.trimStart().length;
+  let seenRefs = false;
+  let childIndent: number | undefined;
+  let keyLine = false;
+  let key: string | null = null;
+  for (const rawLine of yaml.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const line = rawLine.trimStart();
+    if (!line || line.startsWith('#')) continue;
+    const indent = rawLine.length - line.length;
     if (indent === 0) {
-      inRefs = /^refs\s*:\s*(?:#.*)?$/.test(trimmed);
+      inRefs = /^refs[ \t]*:[ \t]*(?:#.*)?$/.test(line);
+      if (inRefs && seenRefs) return null;
+      if (inRefs) seenRefs = true;
       continue;
     }
     if (!inRefs) continue;
-    const match = trimmed.match(/^DEEPSEEK_API_KEY\s*:\s*(.*)$/);
-    if (!match) continue;
-    let value = match[1]!.trim();
-    if (!value) return null;
-    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
-      value = value.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim();
-    } else if (value.startsWith("'") && value.endsWith("'") && value.length >= 2) {
-      value = value.slice(1, -1).replace(/''/g, "'").trim();
-    } else {
-      value = value.replace(/\s+#.*$/, '').trim();
+    childIndent ??= indent;
+    if (indent < childIndent || !rawLine.startsWith(' '.repeat(childIndent))) return null;
+    if (indent > childIndent) {
+      if (keyLine) return null; // 目标值有续行，不能只取第一行
+      continue;
     }
-    if (!value || value === 'null' || value === '~') return null;
-    return value;
+    const match = line.match(/^DEEPSEEK_API_KEY[ \t]*:(.*)$/);
+    keyLine = match !== null;
+    if (!match) continue;
+    if (key !== null) return null;
+    key = parseKeyValue(match[1]!);
+    if (key === null) return null;
   }
-  return null;
+  return key;
 }
 
 /**

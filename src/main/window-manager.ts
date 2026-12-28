@@ -321,14 +321,20 @@ export class WindowManager {
     }, this.edgeBackoff.nextDelay());
   }
 
+  private setCardWindow(win: BrowserWindow | null): void {
+    this.card = win;
+    this.ready.card = false;
+    this.cardReport = null;
+    this.cardShownRect = null;
+    this.cardSnapshotDirty = false;
+    this.cardPointerInside = false;
+  }
+
   private ensureCard(): BrowserWindow {
     this.clearCardIdleTimer();
     if (this.card && !this.card.isDestroyed()) return this.card;
     const win = this.makeGlassWindow('card', false);
-    this.card = win;
-    this.ready.card = false;
-    this.cardReport = null;
-    this.cardSnapshotDirty = false;
+    this.setCardWindow(win);
     win.once('ready-to-show', () => {
       if (this.card !== win || win.isDestroyed()) return;
       this.ready.card = true;
@@ -337,12 +343,12 @@ export class WindowManager {
     });
     if (IS_MAC) this.configureMacOverlay(win, 'modal-panel');
     win.on('closed', () => {
-      if (this.card !== win) return;
-      this.card = null;
-      this.ready.card = false;
-      this.cardReport = null;
-      this.cardShownRect = null;
-      this.cardSnapshotDirty = false;
+      // 回收和退出会先清掉引用，旧窗口迟到的 closed 也不能收起新卡。
+      if (this.card !== win || this.disposed) return;
+      this.clearCardIdleTimer();
+      this.setCardWindow(null);
+      this.hideHover();
+      if (this.autohideTimer) this.autohideTick();
     });
     return win;
   }
@@ -365,11 +371,7 @@ export class WindowManager {
   private destroyCard(): void {
     this.clearCardIdleTimer();
     const win = this.card;
-    this.card = null;
-    this.ready.card = false;
-    this.cardReport = null;
-    this.cardShownRect = null;
-    this.cardSnapshotDirty = false;
+    this.setCardWindow(null);
     if (win && !win.isDestroyed()) win.destroy?.();
   }
 

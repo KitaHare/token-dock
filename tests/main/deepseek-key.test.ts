@@ -74,6 +74,48 @@ it('只从 DSH .credentials.yaml 顶层 refs 解析 DEEPSEEK_API_KEY，兼容引
   expect(parseDshDeepSeekKey('refs:\n  COMMANDCODE_API_KEY: other\n')).toBeNull();
 });
 
+it.each(['nested:', 'note: |', 'note: >'])('忽略 refs 下 %s 里的同名行，只认直接子字段', (field) => {
+  const yaml = [
+    'refs: # synthetic',
+    '  # 忽略空行和注释',
+    '',
+    '    ' + field,
+    '      DEEPSEEK_API_KEY: wrong',
+  ].join('\n');
+  expect(parseDshDeepSeekKey(yaml)).toBeNull();
+  expect(parseDshDeepSeekKey(yaml + '\n    DEEPSEEK_API_KEY: fake-direct\n')).toBe('fake-direct');
+});
+
+it('忽略嵌套 refs 和其他段，直接字段重复或缩进不明确时拒绝读取', () => {
+  const entry = '  DEEPSEEK_API_KEY: fake-direct';
+  expect(parseDshDeepSeekKey('other:\n  refs:\n    DEEPSEEK_API_KEY: wrong')).toBeNull();
+  expect(parseDshDeepSeekKey('refs:\n  other: value\nrecords:\n' + entry)).toBeNull();
+  expect(parseDshDeepSeekKey('refs:\n    other: value\n' + entry)).toBeNull();
+  expect(parseDshDeepSeekKey('refs:\n' + entry + '\n    continuation')).toBeNull();
+  expect(parseDshDeepSeekKey('refs:\n' + entry + '\n  note: |\n    DEEPSEEK_API_KEY: wrong')).toBe('fake-direct');
+  expect(parseDshDeepSeekKey(['refs:', entry, '  other: value', entry].join('\n'))).toBeNull();
+  expect(parseDshDeepSeekKey(['refs:', entry, 'refs:', entry].join('\n'))).toBeNull();
+});
+
+it('标量后的注释不进 Key，保留值里的 # 和引号转义，最长 512 个字符', () => {
+  const parse = (value: string) => parseDshDeepSeekKey('refs:\r\n  DEEPSEEK_API_KEY: ' + value + '\r\n');
+  expect(parse('fake#value # 注释')).toBe('fake#value');
+  expect(parse('"fake#value" # 注释')).toBe('fake#value');
+  expect(parse("'fake-value' # 注释")).toBe('fake-value');
+  expect(parse("'fake''quoted'")).toBe("fake'quoted");
+  expect(parse('"fake\\"quoted"')).toBe('fake"quoted');
+  expect(parse('a'.repeat(512))).toBe('a'.repeat(512));
+});
+
+it.each([
+  '', '   ', '""', "''", '# private-note', '#note', 'null', 'NULL', '~', '"null"', "'~'",
+  '|', '>-', '&anchor', '*alias', '!tag', '{a:b}', '[a]', '@var', '\x60var', '%directive',
+  '"open', "'open", 'close"', "close'", '"mixed\'', '"value" extra', '"value"#note',
+  'abc def', 'abc\tdef', '" abc"', "'abc '", 'abc\x01', 'abc\x7f', 'abcé', '密钥', 'a'.repeat(513),
+])('DSH 凭据拒绝空值、特殊结构和非法标量（样例 %#）', (value) => {
+  expect(parseDshDeepSeekKey('refs:\n  DEEPSEEK_API_KEY: ' + value)).toBeNull();
+});
+
 it('readDshDeepSeekKey 从 DSH 目录只读读取 refs.DEEPSEEK_API_KEY，文件不存在时安全返回 null', () => {
   const dir = join(tmpdir(), `td-dsh-key-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   mkdirSync(dir, { recursive: true });
