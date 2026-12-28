@@ -359,7 +359,7 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
         <Info className="icon" aria-hidden="true" />
         <span>费用为估算{unpriced.length > 0 ? ` · ${unpriced.length} 个模型缺单价` : ''}</span>
         <span className="feepop" id="fee-pop" role="tooltip">
-          按 LiteLLM 公开 API 单价折算，不代表订阅实际支出。
+          按公开 API 单价折算，不代表订阅实际支出。
           {unknownTokens > 0 && <>含 {formatTokens(unknownTokens)} token 未记录模型名称，已计入用量但未计入费用。</>}
           {unpriced.length > 0 && <>未计入 {unpriced.length} 个无单价模型（{unpriced.join('、')}）。<button className="linkbtn" onClick={() => api.openSettings('pricing')}>前往设置补充单价</button></>}
         </span>
@@ -382,7 +382,7 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
       </div>
     );
   } else if (empty) {
-    body = <div className="dempty"><b>暂无用量记录</b><span>使用 Claude Code、Codex、Antigravity 或 DSH 后将在此展示统计数据。</span></div>;
+    body = <div className="dempty"><b>暂无用量记录</b><span>使用 Claude Code、Codex、Antigravity、Zed、DSH 或 Grok Build 后将在此展示统计数据。</span></div>;
   } else {
     const banner = !gemini.included && (
       <div className="dnote"><CircleAlert className="icon" aria-hidden="true" /><span><b>暂未计入 Gemini 的 token</b>　{gemini.reason ?? 'Antigravity 记录格式尚未核实，暂不计入统计。'}Gemini 额度仍正常显示于悬浮栏。</span></div>

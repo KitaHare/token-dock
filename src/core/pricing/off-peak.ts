@@ -10,7 +10,7 @@ const PEAK_HOURS_UTC = [1, 2, 3, 6, 7, 8, 9];
 
 /** 价格表条目是不是 DeepSeek 现在这一代按时段计价的模型（更早的 chat、r1、v3 停用时还没分时段）。 */
 export function hasOffPeakRate(matchedKey: string): boolean {
-  return /^(?:deepseek\/)?deepseek-(?:flash|pro|v4)/.test(matchedKey);
+  return /^(?:deepseek\/)?deepseek-(?:v4[^/]*|(?:flash|pro)(?:[-.][^/]*)?)$/.test(matchedKey);
 }
 
 /** SQL 条件：ts（UTC 毫秒）落在低谷时段。1970-01-01 是周四，所以按天数加 4 再对 7 取余，0 是周日。 */

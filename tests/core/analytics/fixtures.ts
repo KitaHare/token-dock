@@ -1,4 +1,4 @@
-import type { PricePeriod, PricingLookup, TokenCounts, UsageEvent } from '../../../src/core/types';
+import type { PriceRule, PricingLookup, TokenCounts, UsageEvent } from '../../../src/core/types';
 
 export function event(key: string, ts: number, model: string, input: number, rest: Partial<UsageEvent> = {}): UsageEvent {
   return {
@@ -13,14 +13,14 @@ export function billableTokens(counts: TokenCounts): number {
 }
 
 /** 只有长上下文阶梯的模型。 */
-export function withThreshold(threshold: number | null): PricePeriod[] {
-  return [{ until: null, threshold, offPeak: false }];
+export function withThreshold(threshold: number | null): PriceRule {
+  return { threshold, offPeak: false };
 }
 
 export function fakePricing(overrides: Partial<PricingLookup> = {}): PricingLookup {
   return {
     resolve: () => null,
-    periods: () => [{ until: null, threshold: null, offPeak: false }],
+    split: () => withThreshold(null),
     cost: (_model, counts) => billableTokens(counts),
     contextLimit: () => null,
     ...overrides,

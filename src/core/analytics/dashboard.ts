@@ -40,13 +40,12 @@ interface BreakdownTotals extends UsageTotals {
   toolTokens: Map<UsageToolId, number>;
 }
 
-/** 单价分几档的模型：换过价、有长上下文阶梯、分高峰低谷。 */
+/** 只列出有长上下文阶梯或分高峰低谷的模型。 */
 function priceSplits(pricing: PricingLookup | null, models: readonly { tool: Tool; model: string }[]): PriceSplit[] {
   if (pricing === null) return [];
   return models.flatMap(({ tool, model }) => {
-    const periods = pricing.periods(model);
-    const flat = periods.length === 1 && periods[0]!.threshold === null && !periods[0]!.offPeak;
-    return flat ? [] : [{ tool, model, periods }];
+    const rule = pricing.split(model);
+    return rule.threshold === null && !rule.offPeak ? [] : [{ tool, model, ...rule }];
   });
 }
 

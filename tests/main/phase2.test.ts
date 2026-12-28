@@ -157,8 +157,8 @@ describe('数据核心的查询和价格（第二期）', () => {
     };
     const state: PricingState = { source: 'litellm', lastSyncedAt: null, lastError: null, syncing: false, catalogSize: 7179, rows: [] };
     const pricing = {
-      load: vi.fn(async () => {}), syncIfDue: vi.fn(async () => ({ changed: false })), setOverride: vi.fn(), clearPriceChanges: vi.fn(), state: vi.fn(() => state),
-      resolve: () => null, periods: () => [{ until: null, threshold: null, offPeak: false }], cost: () => null, contextLimit: () => null,
+      load: vi.fn(async () => {}), syncIfDue: vi.fn(async () => ({ changed: false })), setOverride: vi.fn(), state: vi.fn(() => state),
+      resolve: () => null, split: () => ({ threshold: null, offPeak: false }), cost: () => null, contextLimit: () => null,
     } satisfies Pricing;
     const analytics = {
       overview: vi.fn(() => ({ totalTokens: 1 }) as never), trends: vi.fn(() => ({ granularity: 'day' }) as never),
@@ -219,10 +219,9 @@ describe('数据核心的查询和价格（第二期）', () => {
     let rate = 1e-6;
     const pricing = {
       load: vi.fn(async () => {}), syncIfDue: vi.fn(async () => ({ changed: false })),
-      clearPriceChanges: vi.fn(),
       setOverride: vi.fn((_model: string, r: { input: number } | null) => { if (r) rate = r.input; }),
       state: vi.fn((): PricingState => ({ source: 'litellm', lastSyncedAt: null, lastError: null, syncing: false, catalogSize: 0, rows: [] })),
-      resolve: () => null, periods: () => [{ until: null, threshold: null, offPeak: false }], contextLimit: () => null,
+      resolve: () => null, split: () => ({ threshold: null, offPeak: false }), contextLimit: () => null,
       cost: (_model: string, c: { uncachedInput: number }) => c.uncachedInput * rate,
     } satisfies Pricing;
     const analytics = { overview: vi.fn(), trends: vi.fn(), share: vi.fn(), usedModels: vi.fn(() => []), sessions: vi.fn(() => ({ total: 0, list: [] })) } as unknown as Analytics;

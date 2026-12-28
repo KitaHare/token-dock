@@ -105,11 +105,11 @@ it('先按每个请求的输入分档，再按组加总五类 token 并使用当
   ]);
   const cost = vi.fn<PricingLookup['cost']>((model, counts, { longContext: long }) =>
     model === 'unlisted' ? null : billableTokens(counts) * (long ? 3 : 1));
-  const options = deps(fakePricing({ periods: (model) => withThreshold(model === 'tiered' ? 100 : null), cost }));
+  const options = deps(fakePricing({ split: (model) => withThreshold(model === 'tiered' ? 100 : null), cost }));
   expect(getOverview(options).totalCost).toEqual({ usd: 1940, unpricedModels: ['unlisted'], unknownTokens: 0 });
   expect(cost.mock.calls.filter((call) => call[0] === 'tiered')).toEqual([
-    ['tiered', { uncachedInput: 100, cacheWrite5m: 6, cacheWrite1h: 4, cacheRead: 8, output: 1012 }, { period: 0, longContext: false, offPeak: false }],
-    ['tiered', { uncachedInput: 211, cacheWrite5m: 12, cacheWrite1h: 3, cacheRead: 5, output: 39 }, { period: 0, longContext: true, offPeak: false }],
+    ['tiered', { uncachedInput: 100, cacheWrite5m: 6, cacheWrite1h: 4, cacheRead: 8, output: 1012 }, { longContext: false, offPeak: false }],
+    ['tiered', { uncachedInput: 211, cacheWrite5m: 12, cacheWrite1h: 3, cacheRead: 5, output: 39 }, { longContext: true, offPeak: false }],
   ]);
   expect(getShare(options, '7d')).toMatchObject({
     totalTokens: 1511, totalCost: { usd: 1940, unpricedModels: ['unlisted'] },
@@ -631,24 +631,23 @@ it('自定义日期区间支持单日、多日与超 90 天按周汇总，并拒
   expect(() => getTrends(options, { groupBy: 'tool', chart: 'bars', range: 'custom', from: '2026-02-30', to: '2026-03-01' })).toThrow();
 });
 
-it('调过价、分高峰低谷的模型，概览、趋势、百分比、按通道算出的费用一致', () => {
-  const until = Date.UTC(2026, 10, 24);
+it('长上下文和高峰低谷叠加时，概览、趋势、百分比、按通道算出的费用一致', () => {
   // 2026-11-23 是周一、24 是周二；按 UTC 取时刻，和本机时区无关
   const at = (day: number, hour: number) => Date.UTC(2026, 10, day, hour);
   const rows: [string, number, number, number][] = [
-    // 键、时间、token、应得单价（旧价 1、新价 10，低谷减半）
-    ['old-off', at(22, 12), 100, 0.5],
-    ['old-peak', at(23, 7), 10, 1],
-    ['new-peak', at(24, 7), 20, 10],
-    ['new-off', at(24, 5), 40, 5],
+    // 键、时间、token、应得单价（普通 1、长上下文 10，低谷减半）
+    ['long-off', at(22, 12), 100, 5],
+    ['peak', at(23, 7), 10, 1],
+    ['long-peak', at(24, 7), 60, 10],
+    ['off', at(24, 5), 40, 0.5],
   ];
   store.upsertEvents(rows.flatMap(([key, ts, tokens]) => [
     event(key, ts, 'deepseek-x', tokens, { tool: 'dsh' }),
     event(`${key}-relay`, ts, 'deepseek-x', tokens, { tool: 'dsh', channel: 'relay' }),
   ]));
   const pricing = fakePricing({
-    periods: () => [{ until, threshold: null, offPeak: true }, { until: null, threshold: null, offPeak: true }],
-    cost: (_model, counts, { period, offPeak }) => billableTokens(counts) * (period === 0 ? 1 : 10) * (offPeak ? 0.5 : 1),
+    split: () => ({ threshold: 50, offPeak: true }),
+    cost: (_model, counts, { longContext, offPeak }) => billableTokens(counts) * (longContext ? 10 : 1) * (offPeak ? 0.5 : 1),
   });
   const half = rows.reduce((sum, [, , tokens, rate]) => sum + tokens * rate, 0);
   const options = deps(pricing);

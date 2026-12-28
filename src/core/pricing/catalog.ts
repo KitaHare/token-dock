@@ -190,7 +190,7 @@ export function readCachedCatalog(raw: unknown): PriceCatalog | null {
   return entries.length === 0 ? null : makeCatalog(entries, raw.fetchedAt);
 }
 
-/** 补充表里的条目名前加上它，和 LiteLLM 的区分开：以后 LiteLLM 收录了，换过去是更正，不算调价。 */
+/** 补充表里的条目名前加上它，和 LiteLLM 的区分开。 */
 export const EXTRA_KEY_PREFIX = 'models.dev/';
 
 /** 用补充表补上价格表里没有的模型；同名的以价格表为准。 */

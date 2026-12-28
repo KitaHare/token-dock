@@ -27,7 +27,7 @@ export const VENDORS = [
     color: '#10a37f', oklch: [0.637, 0.124, 169.5], hueDrift: -30,
   },
   {
-    id: 'gemini', name: 'Gemini', model: /gemini|gemma/, providers: ['google', 'gemini'], pricePrefix: 'gemini/',
+    id: 'gemini', name: 'Gemini', model: /gemini|gemma|^(?:nano-banana|genie|learnlm|lyria|deep-research)/, providers: ['google', 'gemini'], pricePrefix: 'gemini/',
     color: '#9b72f2', oklch: [0.651, 0.185, 295.6], hueDrift: 16,
   },
   {
@@ -40,15 +40,15 @@ export const VENDORS = [
   },
   {
     id: 'kimi', name: 'Kimi', model: /kimi|moonshot/, providers: ['moonshot', 'moonshotai'], pricePrefix: 'moonshot/',
-    color: '#e64f9c', oklch: [0.655, 0.2, 352.6], hueDrift: -16,
+    color: '#c9ccd1', oklch: [0.844, 0.008, 260.7], hueDrift: 0,
   },
   {
     id: 'qwen', name: '通义千问', model: /qwen|qwq|qvq/, providers: ['qwen', 'dashscope', 'alibaba'], pricePrefix: 'dashscope/',
-    color: '#c44ad0', oklch: [0.624, 0.22, 324.3], hueDrift: 14,
+    color: '#2446c8', oklch: [0.461, 0.205, 266.4], hueDrift: 14,
   },
   {
     id: 'minimax', name: 'MiniMax', model: /minimax/, providers: ['minimax', 'minimaxai'], pricePrefix: 'minimax/',
-    color: '#e1383a', oklch: [0.601, 0.205, 25.4], hueDrift: -16,
+    color: '#e64f9c', oklch: [0.655, 0.2, 352.6], hueDrift: -16,
   },
   {
     id: 'hunyuan', name: '腾讯混元', model: /hunyuan|^hy\d/, providers: ['tencent', 'hunyuan'], pricePrefix: 'tencent/',

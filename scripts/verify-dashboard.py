@@ -14,9 +14,12 @@
 - Zed 自带 Agent：Zed 数据目录下 threads/threads.db 只读打开，每个对话一笔（见 zed_events），读 zstd 压缩的行要 Python 3.14+。
 - 总 token = 未缓存输入 + 缓存写 + 缓存读 + 输出（推理已含在输出里，不另加）。
 - 厂商：先看模型名（去掉前面的提供方、不分大小写），认不出再看提供方；都认不出时 Codex 的算 GPT、Antigravity 的算 Gemini、Grok Build 的算 Grok，其余算其他。
-- 单价只看模型名，和客户端、通道无关：手填（没有长上下文阶梯、不分时段）→ 去掉提供方的名字 → 加这一家的官方前缀（认不出厂商的用原名，不加）→ 依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试；配不上就没单价。
+- 全部用量按最新单价重算，和客户端、通道无关。手填单价优先，不分长上下文或时段。
+  查表时，带本厂官方前缀的先试完整名。再试去掉提供方的名字、加官方前缀的名字，依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试。
+  Claude 还会把版本号里的点改成横线重试。官方完整名命中补充表时，只让位给 LiteLLM 中未去后缀的同名裸名（含 Claude 换横线的写法）。
+  仍无则用裸名及依次去后缀的名字查别名，按同样顺序查别名指向的模型。最后保留提供方试小写完整原名及依次去后缀的名字。认不出厂商时不补前缀。
 - LiteLLM 没有这个名字的条目时，用仓库里的补充表 extra-prices.json（取自 models.dev），条目名前加 models.dev/，来源算内置表。
-- 调过价的模型：库里 price_changes 记的 until 之前的用量按旧价。DeepSeek 现役模型从 UTC 2026-08-16 16:00 起分时段，
+- 只有配到 DeepSeek 现役模型官方条目（deepseek/ 或不带提供方）才从 UTC 2026-08-16 16:00 起分时段，
   UTC 周一到周五 1–4 点、6–10 点按价格表，其余时间减半（中国法定节假日没另算）。
   缺的单价：缓存读 → 输入；缓存写 → 输入；1 小时缓存写 → 缓存写。输入侧超过 *_above_<N>k_tokens 门槛的那次请求整次用阶梯价。
 - 柱状和折线共用分桶：7 / 30 / 90 天按本机时区的日历日，1 年和全部按周，周一开头。
@@ -49,10 +52,10 @@ HOME = os.path.expanduser('~')
 FALLBACK = {'codex': 'codex', 'antigravity': 'gemini', 'grok': 'grok'}
 # 厂商、模型名里的特征、提供方、价格表里的官方前缀
 VENDORS = [
-    ('deepseek', r'deepseek', {'deepseek'}, 'deepseek/'),
     ('claude', r'claude', {'anthropic'}, 'anthropic/'),
-    ('gemini', r'gem(?:ini|ma)', {'google', 'gemini'}, 'gemini/'),
     ('codex', r'(?:^|[-_.])(?:chat)?gpt|(?:^|[-_.])codex|^o[0-9]', {'openai'}, 'openai/'),
+    ('gemini', r'gem(?:ini|ma)|^(?:nano-banana|genie|learnlm|lyria|deep-research)', {'google', 'gemini'}, 'gemini/'),
+    ('deepseek', r'deepseek', {'deepseek'}, 'deepseek/'),
     ('glm', r'(?:^|[-_.])(?:chat)?glm', {'zai', 'z-ai', 'zai-org', 'zhipu', 'zhipuai', 'bigmodel'}, 'zai/'),
     ('kimi', r'kimi|moonshot', {'moonshot', 'moonshotai'}, 'moonshot/'),
     ('qwen', r'qwen|q[wv]q', {'qwen', 'dashscope', 'alibaba'}, 'dashscope/'),
@@ -62,15 +65,17 @@ VENDORS = [
     ('mimo', r'(?:^|[-_.])mimo', {'xiaomi', 'xiaomi_mimo', 'xiaomimimo'}, 'xiaomi_mimo/'),
     ('grok', r'grok', {'xai', 'x-ai'}, 'xai/'),
     ('meta', r'llama|^muse-', {'meta', 'meta-llama', 'meta_llama', 'meta-models'}, 'meta/'),
-    ('mistral', r'(?:mi|co|dev|magi|mini)stral|mixtral|pixtral', {'mistral', 'mistralai'}, 'mistral/'),
+    ('mistral', r'(?:mi|code|dev|magi|mini)stral|mixtral|pixtral', {'mistral', 'mistralai'}, 'mistral/'),
 ]
 PREFIX = {name: prefix for name, _, _, prefix in VENDORS}
 OFF_PEAK_FROM = 1786896000000  # 2026-08-16 16:00 UTC
 
 
 def model_vendor(model):
-    """只看模型名的厂商，认不出是 None。"""
+    """先看模型名，认不出再按厂商表顺序看提供方。"""
     *providers, name = model.lower().split('/')
+    if 'deepseek' in name:
+        return 'deepseek'
     for vendor_id, pattern, _, _ in VENDORS:
         if re.search(pattern, name):
             return vendor_id
@@ -559,15 +564,14 @@ EXTRA = 'models.dev/'
 
 class Prices:
     """价格表统一成每个条目 {input, output, cacheRead, cacheWrite, cacheWrite1h, long}（美元 / token）；
-    long = {threshold, input, output, cacheRead, cacheWrite} 或 None。手填单价按模型名覆盖，没有长上下文阶梯。past 是调过价的模型以前的单价，见 past_prices。"""
+    long = {threshold, input, output, cacheRead, cacheWrite} 或 None。手填单价按模型名覆盖，没有长上下文阶梯。"""
 
-    def __init__(self, entries, overrides=None, past=None):
+    def __init__(self, entries, overrides=None):
         self.cat = entries
         self.lower = {}
         for k in entries:
             self.lower.setdefault(k.lower(), k)
         self.over = overrides or {}
-        self.past = past or {}
         self._key = {}
 
     @staticmethod
@@ -646,45 +650,77 @@ class Prices:
         return self
 
     def key(self, model):
-        """价格表里配到的条目名（不看手填，只看模型名）：名字本身 → 加官方前缀 → 依次去掉列出的后缀再试；仍无则查兜底价格别名。"""
+        """先查原名和别名的官方价，最后保留原提供方查价。手填单价另由 entry 处理。"""
         if model not in self._key:
-            def lookup(initial):
-                brand = model_vendor(initial)
-                name = initial.lower() if brand is None else initial.lower().split('/')[-1]
-                tries = [name]
+            def variants(name):
+                yield name
                 for suffix in SUFFIXES:
-                    tries.append(re.sub(suffix, '', tries[-1]))
-                for n in tries:
-                    for full in [n] if brand is None else [n, PREFIX[brand] + n]:
-                        if full in self.lower:
-                            return self.lower[full]
+                    shorter = re.sub(suffix, '', name)
+                    if shorter != name:
+                        name = shorter
+                        yield name
+
+            def lookup(initial):
+                full = initial.lower()
+                brand = model_vendor(initial)
+                prefix = PREFIX.get(brand)
+                if not prefix:
+                    return None
+                official = self.lower.get(full) if full.startswith(prefix) else None
+                if official is not None and not official.startswith(EXTRA):
+                    return official
+
+                name = full.rsplit('/', 1)[-1]
+                spellings = [name]
+                if brand == 'claude':
+                    dashed = re.sub(r'(?<=[0-9])\.(?=[0-9])', '-', name)
+                    if dashed != name:
+                        spellings.append(dashed)
+                if official is not None:
+                    for spelling in spellings:
+                        key = self.lower.get(spelling)
+                        if key is not None and not key.startswith(EXTRA):
+                            return key
+                    return official
+                for spelling in spellings:
+                    for variant in variants(spelling):
+                        for candidate in (variant, prefix + variant):
+                            key = self.lower.get(candidate)
+                            if key is not None:
+                                return key
                 return None
 
-            alias = PRICE_ALIASES.get(model.lower().split('/')[-1])
-            self._key[model] = lookup(model) or (lookup(alias) if alias else None)
+            key = lookup(model)
+            if key is None:
+                for name in variants(model.lower().rsplit('/', 1)[-1]):
+                    if name in PRICE_ALIASES:
+                        key = lookup(PRICE_ALIASES[name])
+                        break
+            if key is None:
+                key = next((self.lower[name] for name in variants(model.lower()) if name in self.lower), None)
+            self._key[model] = key
         return self._key[model]
 
-    def entry(self, model, ts=None):
-        """手填优先（没有长上下文阶梯），再看 ts 那时的旧价，再看价格表；ts 不给就是现价。"""
+    def entry(self, model):
+        """手填优先（没有长上下文阶梯），否则用当前价格表。"""
         if model in self.over:
             return dict(self.over[model], long=None)
-        k = self.key(model)
-        if k is None:
-            return None
-        return next((old for until, old in self.past.get(model, ()) if ts is not None and ts < until), self.cat[k])
+        return self.cat.get(self.key(model))
 
     def half(self, model, ts):
         """这次用量是不是按低谷半价。"""
         k = self.key(model)
-        return model not in self.over and k is not None and re.match(r'(deepseek/)?deepseek-(flash|pro|v4)', k) is not None and is_off_peak(ts)
+        if model in self.over or k is None:
+            return False
+        return re.fullmatch(r'(?:deepseek/)?deepseek-(?:v4[^/]*|(?:flash|pro)(?:[-.][^/]*)?)', k) is not None and is_off_peak(ts)
 
-    def tier(self, model, ts=None):
-        e = self.entry(model, ts)
+    def tier(self, model):
+        e = self.entry(model)
         return None if e is None or not e['long'] else e['long']['threshold']
 
     def rates(self, model, long, ts=None):
         """(输入, 输出, 缓存读, 缓存写, 1 小时缓存写)，每 token 美元；没单价返回 None。"""
-        e = self.entry(model, ts)
+        e = self.entry(model)
         if e is None:
             return None
         if long and e['long']:
@@ -699,7 +735,7 @@ class Prices:
         return tuple(x * scale for x in (inp, out, rd, w, w1))
 
     def is_long(self, ev):
-        t = self.tier(ev.model, ev.ts)
+        t = self.tier(ev.model)
         return t is not None and ev.input_side > t
 
     def cost(self, ev):
@@ -708,29 +744,6 @@ class Prices:
             return None
         inp, out, rd, w, w1 = r
         return ev.unc * inp + ev.w5 * w + ev.w1 * w1 + ev.rd * rd + ev.out * out
-
-
-def past_prices(changes):
-    """[(模型, until, 单价)] → {模型: [(until, 归一后的单价)]}，从早到晚。单价是 TokenDock 存的 {base, longContext: {threshold, rates}}。"""
-    out = defaultdict(list)
-    for model, until, price in sorted(changes, key=lambda row: row[:2]):
-        long = price['longContext']
-        out[model].append((until, dict(price['base'], long=long and dict(long['rates'], threshold=long['threshold']))))
-    return dict(out)
-
-
-def read_price_changes(db_path):
-    """库里记下的旧单价；旧版本的库没有这张表。"""
-    if not os.path.exists(db_path):
-        return {}
-    con = sqlite3.connect('file:' + urllib.request.pathname2url(db_path) + '?mode=ro', uri=True)
-    try:
-        if not con.execute("SELECT 1 FROM sqlite_schema WHERE name = 'price_changes'").fetchone():
-            return {}
-        rows = con.execute('SELECT model, until, price FROM price_changes').fetchall()
-    finally:
-        con.close()
-    return past_prices((m, until, json.loads(price)) for m, until, price in rows)
 
 
 def read_overrides(db_path):
@@ -1065,13 +1078,6 @@ def price_row_errors(pricing, prices, events, lo_cut):
             p = row['per1M']
             ok = p is not None and all(abs(p[f] - e[f] * 1e6) < 1e-9 for f in ('input', 'output'))
             ok = ok and (row['longContext'] or {}).get('threshold') == prices.tier(model)
-            # 只核对旧导出没有的字段时跳过
-            if 'priceChange' in row:
-                old = None if model in prices.over else (prices.past.get(model) or [None])[-1]
-                got = row['priceChange']
-                ok = ok and (got is None) == (old is None)
-                if ok and old:
-                    ok = parse_ts(got['until']) == old[0] and all(abs(got['per1M'][f] - old[1][f] * 1e6) < 1e-9 for f in ('input', 'output'))
         if not ok:
             bad.append({'tool': vendor, 'model': model, 'TokenDock': [row['source'], row['matchedKey']], '核对': [want_source, want_key]})
     for (vendor, model), bounds in totals.items():
@@ -1081,7 +1087,7 @@ def price_row_errors(pricing, prices, events, lo_cut):
 
 
 def hand_cost(prices, events, model):
-    """手算一个模型的费用：先按长上下文、低谷、调价前后分别汇总用量，再乘各自的单价。"""
+    """手算一个模型的费用：先按长上下文和高峰低谷分别汇总用量，再乘各自的单价。"""
     sums = {}
     for e in events:
         if e.model != model:
@@ -1122,11 +1128,9 @@ def main():
     if snap is not None:
         cache_file = os.path.join(os.path.dirname(os.path.abspath(args.data)), snap['cacheFile']) if snap.get('cacheFile') else bundled
         overrides = {o['model']: {f: o[f] for f in ('input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h')} for o in snap.get('overrides', [])}
-        past = past_prices((o['model'], o['until'], o['price']) for o in snap.get('changes', []))
     elif args.data_dir:
         cache_file = os.path.join(args.data_dir, 'pricing-cache.json') if source == 'litellm' else bundled
         overrides = read_overrides(os.path.join(args.data_dir, 'tokendock.db'))
-        past = read_price_changes(os.path.join(args.data_dir, 'tokendock.db'))
     else:
         sys.exit('导出文件里没有价格副本：用 --data-dir 指定 TokenDock 的数据目录')
     with open(cache_file, encoding='utf-8') as f:
@@ -1134,7 +1138,7 @@ def main():
     with open(os.path.join(os.path.dirname(bundled), 'extra-prices.json'), encoding='utf-8') as f:
         extra = Prices.from_cache(json.load(f))
     size = len(catalog)
-    prices = Prices(catalog, overrides, past).add_extra(extra)
+    prices = Prices(catalog, overrides).add_extra(extra)
     print(f'价格表：{"下载的缓存" if source == "litellm" else "内置表"} {size} 个模型，手填 {len(overrides)} 个')
     ov_app = data['overview']
     gen = int(dt.datetime.fromisoformat(ov_app['generatedAt'].replace('Z', '+00:00')).timestamp() * 1000)
@@ -1372,6 +1376,18 @@ def self_test():
     expect('Claude Code 里的 DeepSeek 用量归 DeepSeek', tool_id(Ev('claude', 'deepseek-v4-flash', 0, 10, 0, 0, 0, 0)), 'deepseek')
 
     raw = {
+        'vertex_ai/gemini-3-pro-preview': {'input_cost_per_token': 2e-6, 'output_cost_per_token': 12e-6},
+        'vertex_ai/claude-3-5-sonnet': {'input_cost_per_token': 3e-6, 'output_cost_per_token': 15e-6},
+        'vertex_ai/meta/llama-3.1-405b-instruct-maas': {'input_cost_per_token': 5e-6, 'output_cost_per_token': 16e-6},
+        'vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas': {'input_cost_per_token': 3e-7, 'output_cost_per_token': 1.2e-6},
+        'gemini/nano-banana-pro-preview': {'input_cost_per_token': 2e-6, 'output_cost_per_token': 12e-6},
+        'gemini/genie-4': {'input_cost_per_token': 1.5e-6, 'output_cost_per_token': 9e-6},
+        'claude-fable-5-2': {'input_cost_per_token': 8e-6, 'output_cost_per_token': 40e-6},
+        'openrouter/anthropic/claude-fable-5.2': {'input_cost_per_token': 9e-6, 'output_cost_per_token': 45e-6},
+        'gemini/gemini-exp-1206': {'input_cost_per_token': 0, 'output_cost_per_token': 0},
+        'gemini-exp-1206': {'input_cost_per_token': 3e-7, 'output_cost_per_token': 2.5e-6},
+        'mistral/codestral-latest': {'input_cost_per_token': 3e-7, 'output_cost_per_token': 9e-7},
+        'reseller/gpt-reserve': {'input_cost_per_token': 5e-7, 'output_cost_per_token': 1.5e-6},
         'claude-x': {'input_cost_per_token': 4e-6, 'output_cost_per_token': 2e-5, 'cache_read_input_token_cost': 2e-7, 'cache_creation_input_token_cost': 5e-6, 'cache_creation_input_token_cost_above_1hr': 8e-6},
         'gpt-x': {'input_cost_per_token': 2e-6, 'output_cost_per_token': 1e-5, 'cache_read_input_token_cost': 1e-7,
                   'input_cost_per_token_above_272k_tokens': 4e-6, 'output_cost_per_token_above_272k_tokens': 1.5e-5},
@@ -1384,6 +1400,10 @@ def self_test():
         'gemini/gemini-4-helium': {'alias_of': 'gemini/gemini-helium'},
         'gpt-5.6-luna': {'input_cost_per_token': 2e-7, 'output_cost_per_token': 1.2e-6, 'cache_read_input_token_cost': 2e-8},
         'deepseek/deepseek-v4-flash': {'input_cost_per_token': 3e-7, 'output_cost_per_token': 1.2e-6, 'cache_read_input_token_cost': 6e-9},
+        'dashscope/deepseek-v4.1-flash': {'input_cost_per_token': 3e-7, 'output_cost_per_token': 1.2e-6},
+        'tencent/deepseek-v4.1-flash-1017': {'input_cost_per_token': 3e-7, 'output_cost_per_token': 1.2e-6},
+        'tencent/deepseek-v4-pro-202606': {'input_cost_per_token': 1.32e-6, 'output_cost_per_token': 3.96e-6},
+        'deepseek-proxy/deepseek-v4-pro-202606': {'input_cost_per_token': 1.32e-6, 'output_cost_per_token': 3.96e-6},
         'alias-cycle-a': {'alias_of': 'alias-cycle-b'},
         'alias-cycle-b': {'alias_of': 'alias-cycle-a'},
         'alias-missing': {'alias_of': 'no-such-model'},
@@ -1391,6 +1411,29 @@ def self_test():
         'sample_spec': {'input_cost_per_token': 1, 'output_cost_per_token': 1},
     }
     p = Prices(Prices.from_raw(raw))
+    for name, key, inp, out in [
+        ('vertex_ai/gemini-3-pro-preview', 'vertex_ai/gemini-3-pro-preview', 2e-6, 12e-6),
+        ('vertex_ai/gemini-3-pro-preview-high', 'vertex_ai/gemini-3-pro-preview', 2e-6, 12e-6),
+        ('vertex_ai/claude-3-5-sonnet', 'vertex_ai/claude-3-5-sonnet', 3e-6, 15e-6),
+        ('vertex_ai/claude-3-5-sonnet-20241022', 'vertex_ai/claude-3-5-sonnet', 3e-6, 15e-6),
+        ('vertex_ai/meta/llama-3.1-405b-instruct-maas', 'vertex_ai/meta/llama-3.1-405b-instruct-maas', 5e-6, 16e-6),
+        ('vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas', 'vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas', 3e-7, 1.2e-6),
+        ('nano-banana-pro-preview', 'gemini/nano-banana-pro-preview', 2e-6, 12e-6),
+        ('genie-4', 'gemini/genie-4', 1.5e-6, 9e-6),
+        ('openrouter/anthropic/claude-fable-5.2', 'claude-fable-5-2', 8e-6, 40e-6),
+        ('gemini/gemini-exp-1206', 'gemini/gemini-exp-1206', 0, 0),
+        ('codestral-latest', 'mistral/codestral-latest', 3e-7, 9e-7),
+    ]:
+        rates = p.rates(name, False)
+        expect('查价 ' + name, (p.key(name), rates and rates[:2]), (key, (inp, out)))
+    expect('去后缀和别名都先于第三方完整名',
+           [p.key(m) for m in ('openai/gemini-y', 'Claude-Fable-5.2-preview', 'RESELLER/GPT-RESERVE')],
+           ['gemini/gemini-y', 'claude-fable-5-2', 'gpt-5.6-luna'])
+    for model in ('openai/google/genie-4', 'deepseek/google/genie-4'):
+        expect(model + ' 按模型名归 Gemini', (model_vendor(model), p.key(model)), ('gemini', 'gemini/genie-4'))
+    expect('只有模型名里的 deepseek 优先，提供方按厂商表顺序匹配',
+           [model_vendor(m) for m in ('google/gemini-deepseek', 'deepseek/google/some-model', 'openai/google/some-model')],
+           ['deepseek', 'gemini', 'codex'])
     expect('LiteLLM alias_of 继承目标单价，循环/悬空/sample_spec 别名被跳过',
            (p.key('gemini-4-helium'), round(p.cost(Ev('antigravity', 'gemini-4-helium', 0, 1000, 0, 0, 1000, 1000)), 12),
             'alias-cycle-a' in p.cat, 'alias-missing' in p.cat, 'alias-sample' in p.cat),
@@ -1431,16 +1474,42 @@ def self_test():
     pt.add_extra({k: dict(input=9e-6, output=9e-6, cacheRead=None, cacheWrite=None, cacheWrite1h=None, long=None) for k in ('minimax/minimax-a', 'minimax/MiniMax-B')})
     expect('分段单价：第一段是基础价，超过 32K 按第二段', [round(pt.cost(Ev('zed', 'qwen-t', 0, n, 0, 0, 0, 0)), 9) for n in (32_000, 40_000)], [0.032, 0.08])
     expect('补充表只补缺的，价格表有的不动', [pt.key('minimax-a'), pt.key('minimax/minimax-b')], ['minimax/MiniMax-A', 'models.dev/minimax/MiniMax-B'])
+    mini = Prices(Prices.from_raw({'MiniMax-M4': {'input_cost_per_token': 2e-6, 'output_cost_per_token': 4e-6}}))
+    mini.add_extra({'minimax/MiniMax-M4': dict(input=8e-7, output=3.1e-6, cacheRead=None, cacheWrite=None, cacheWrite1h=None, long=None)})
+    expect('LiteLLM 裸名优先于带官方前缀的补充价',
+           (mini.key('minimax/MiniMax-M4'), mini.rates('minimax/MiniMax-M4', False)[0]), ('MiniMax-M4', 2e-6))
+    base = {'input_cost_per_token': 1e-6, 'output_cost_per_token': 2e-6}
+    exact = Prices(Prices.from_raw({'dashscope/qwen3-max': base, 'claude-test-5.2': base, 'claude-test-5-2-preview': base}))
+    exact.add_extra({k: dict(input=5e-6, output=9e-6, cacheRead=None, cacheWrite=None, cacheWrite1h=None, long=None)
+                     for k in ('dashscope/qwen3-max-thinking', 'anthropic/claude-test-5.2-preview')})
+    for model in ('dashscope/qwen3-max-thinking', 'qwen3-max-thinking', 'openrouter/qwen/qwen3-max-thinking'):
+        expect(model + ' 精确补充价优先于去后缀后的基础价',
+               (exact.key(model), exact.rates(model, False)[0]), ('models.dev/dashscope/qwen3-max-thinking', 5e-6))
+    expect('Claude 版本号换横线后的同名裸名仍优先于补充价', exact.key('anthropic/claude-test-5.2-preview'), 'claude-test-5-2-preview')
 
-    # 高峰低谷：2026-12-21 是周一；调价：until 之前按旧价
+    # 高峰低谷：2026-12-21 是周一
     def ds(*when):
         ts = int(dt.datetime(*when, tzinfo=dt.timezone.utc).timestamp() * 1000)
         return Ev('dsh', 'deepseek/deepseek-v4.1-flash', ts, 1_000_000, 0, 0, 0, 0)
     peak_times = [(2026, 12, 21, 1), (2026, 12, 21, 3, 59), (2026, 12, 21, 4), (2026, 12, 21, 6), (2026, 12, 21, 10), (2026, 12, 26, 6), (2026, 8, 16, 15, 59)]
     expect('DeepSeek 高峰按价格表、低谷减半，分时段以前都按价格表', [round(p.cost(ds(*t)), 9) for t in peak_times], [0.3, 0.3, 0.15, 0.3, 0.15, 0.15, 0.3])
-    old = {'base': {'input': 1e-6, 'output': 1e-6, 'cacheRead': None, 'cacheWrite': None, 'cacheWrite1h': None}, 'longContext': None, 'maxInputTokens': None}
-    pc = Prices(Prices.from_raw(raw), {}, past_prices([('gpt-x', 1000, old)]))
-    expect('调价以前的用量按旧价', [round(pc.cost(Ev('codex', 'gpt-x', ts, 300_000, 0, 0, 0, 0)), 9) for ts in (999, 1000)], [0.3, 1.2])
+    peak, low = ds(2026, 12, 21, 1).ts, ds(2026, 12, 21, 4).ts
+    for relay in ('dashscope/deepseek-v4.1-flash', 'tencent/deepseek-v4.1-flash-1017',
+                  'dashscope/deepseek-v4.1-flash-high', 'dashscope/deepseek-v4.1-flash-thinking',
+                  'tencent/deepseek-v4.1-flash-1017-high', 'deepseek-v4.1-flash-high'):
+        expect(relay + ' 优先按别名配到官方 Flash，低谷减半',
+               (p.key(relay), p.rates(relay, False, low)[0]), ('deepseek/deepseek-v4-flash', 1.5e-7))
+    for model, low_rate in [
+        ('deepseek/deepseek-prover-v2', 1e-6), ('deepseek-flashlight', 1e-6),
+        ('deepseek-flash', 5e-7), ('deepseek/deepseek-flash-latest', 5e-7),
+        ('deepseek-pro.1', 5e-7), ('deepseek-v4-pro', 5e-7),
+    ]:
+        single = Prices(Prices.from_raw({model: base}))
+        expect(model + ' 的高峰和低谷单价',
+               (single.key(model), single.rates(model, False, peak)[0], single.rates(model, False, low)[0]), (model, 1e-6, low_rate))
+    for hosted in ('tencent/deepseek-v4-pro-202606', 'deepseek-proxy/deepseek-v4-pro-202606'):
+        expect(hosted + ' 只有第三方托管价时使用完整条目，高峰和低谷单价相同',
+               (p.key(hosted), p.rates(hosted, False, peak)[0], p.rates(hosted, False, low)[0]), (hosted, 1.32e-6, 1.32e-6))
     expect('厂商只看模型名，认不出才看提供方和客户端', [tool_id(Ev(t, m, 0, 0, 0, 0, 0, 0)) for t, m in (
         ('codex', 'claude-x'), ('zed', 'openai-compatible/Qwen3-Max'), ('zed', 'x-ai/some'), ('codex', 'internal'), ('antigravity', 'internal'), ('claude', 'internal'))],
         ['claude', 'qwen', 'grok', 'codex', 'gemini', 'other'])

@@ -1,10 +1,16 @@
 import { mkdir, mkdtempDisposable, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { getOverview } from '../../../src/core/analytics/dashboard';
+import { getDockMetrics } from '../../../src/core/analytics/dock-metrics';
 import { NetError, type GuardedHttp } from '../../../src/core/net/guarded-fetch';
 import { LITELLM_URL, PricingService, type PricingServiceDeps } from '../../../src/core/pricing';
-import type { PriceChange, PriceOverride, PriceRates, PriceTier, TokenCounts, Tool } from '../../../src/core/types';
+import * as catalog from '../../../src/core/pricing/catalog';
+import { UsageStore } from '../../../src/core/storage/usage-store';
+import type { PriceOverride, PriceRates, PriceTier, TokenCounts, Tool } from '../../../src/core/types';
+import { event } from '../analytics/fixtures';
 import sample from '../../fixtures/litellm-sample.json';
 
 const HOUR = 60 * 60 * 1000;
@@ -23,7 +29,7 @@ const counts: TokenCounts = {
   uncachedInput: 10_000, cacheWrite5m: 1_000, cacheWrite1h: 2_000, cacheRead: 50_000, output: 2_000,
 };
 
-const BASE: PriceTier = { period: 0, longContext: false, offPeak: false };
+const BASE: PriceTier = { longContext: false, offPeak: false };
 const LONG: PriceTier = { ...BASE, longContext: true };
 
 function fullTable(): Record<string, unknown> {
@@ -37,8 +43,6 @@ function ok(body: unknown) {
 function setup(cacheFile: string) {
   let now = START;
   const overrides = new Map<string, PriceOverride>();
-  const used: string[] = [];
-  const changes: PriceChange[] = [];
   const request = vi.fn<GuardedHttp['request']>();
   const log = vi.fn<(line: string) => void>();
   const deps: PricingServiceDeps = {
@@ -52,13 +56,9 @@ function setup(cacheFile: string) {
         if (rates === null) overrides.delete(model);
         else overrides.set(model, { model, rates: { ...rates }, updatedAt });
       },
-      usedModelNames: () => used,
-      listPriceChanges: () => [...changes],
-      addPriceChange: (change) => { changes.push(change); },
-      clearPriceChanges: (model) => { changes.splice(0, Infinity, ...changes.filter((change) => change.model !== model)); },
     },
   };
-  return { deps, request, log, used, changes, service: new PricingService(deps), advance: (ms: number) => { now += ms; } };
+  return { deps, request, log, service: new PricingService(deps), advance: (ms: number) => { now += ms; } };
 }
 
 let cacheFile: string;
@@ -93,6 +93,24 @@ describe('启动加载', () => {
     expect(state).toMatchObject({ source: 'bundled', lastSyncedAt: null, lastError: null, syncing: false });
     expect(state.rows.map((row) => row.source)).toEqual(used.map(() => 'bundled'));
     expect(harness.request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['vertex_ai/gemini-3-pro-preview', 'vertex_ai/gemini-3-pro-preview', 2e-6, 12e-6],
+    ['vertex_ai/gemini-3-pro-preview-high', 'vertex_ai/gemini-3-pro-preview', 2e-6, 12e-6],
+    ['vertex_ai/claude-3-5-sonnet', 'vertex_ai/claude-3-5-sonnet', 3e-6, 15e-6],
+    ['vertex_ai/claude-3-5-sonnet-20241022', 'vertex_ai/claude-3-5-sonnet', 3e-6, 15e-6],
+    ['vertex_ai/meta/llama-3.1-405b-instruct-maas', 'vertex_ai/meta/llama-3.1-405b-instruct-maas', 5e-6, 16e-6],
+    ['vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas', 'vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas', 3e-7, 1.2e-6],
+    ['nano-banana-pro-preview', 'gemini/nano-banana-pro-preview', 2e-6, 12e-6],
+    ['genie-4', 'gemini/genie-4', 1.5e-6, 9e-6],
+    ['openrouter/anthropic/claude-fable-5.2', 'claude-fable-5-2', 8e-6, 40e-6],
+    ['gemini/gemini-exp-1206', 'gemini/gemini-exp-1206', 0, 0],
+    ['gemini-exp-1206', 'gemini-exp-1206', 3e-7, 2.5e-6],
+    ['codestral-latest', 'mistral/codestral-latest', 3e-7, 9e-7],
+  ] as const)('内置表按模型名 %s 配到 %s 的单价', async (model, matchedKey, input, output) => {
+    await service.load();
+    expect(service.resolve(model)).toMatchObject({ matchedKey, source: 'bundled', price: { base: { input, output } } });
   });
 
   it('加载合法缓存并使用其中的价格和时间', async () => {
@@ -261,12 +279,11 @@ describe('价格表更新', () => {
     expect(service.resolve('qwen-both')?.price.base.input).toBe(bareRates.input_cost_per_token);
   });
 
-  it('LiteLLM 没有的官方价用补充表；LiteLLM 收录以后改用它的，不算调价', async () => {
+  it('LiteLLM 没有的官方价用补充表，收录以后改用 LiteLLM 单价', async () => {
     const extra = { matchedKey: 'models.dev/minimax/MiniMax-M4', source: 'bundled', price: { base: { input: 8e-7, output: 3.1e-6 } } };
     await service.load();
     expect(service.resolve('minimax/minimax-m4')).toMatchObject(extra);
 
-    harness.used.push('minimax/minimax-m4');
     harness.request.mockResolvedValue(ok(fullTable()));
     await service.syncIfDue();
     expect(service.resolve('minimax/minimax-m4')).toMatchObject(extra);
@@ -276,8 +293,29 @@ describe('价格表更新', () => {
 
     harness.request.mockResolvedValue(ok({ ...fullTable(), 'minimax/MiniMax-M4': bareRates }));
     await service.syncIfDue(true);
-    expect(service.resolve('minimax/minimax-m4')).toMatchObject({ matchedKey: 'minimax/MiniMax-M4', source: 'litellm' });
-    expect(harness.changes).toEqual([]);
+    expect(service.resolve('minimax/minimax-m4')).toMatchObject({
+      matchedKey: 'minimax/MiniMax-M4', source: 'litellm', price: { base: { input: 1e-6, output: 2e-6 } },
+    });
+  });
+
+  it('带后缀的补充价只让位给 LiteLLM 中未去后缀的同名裸名', async () => {
+    const price = { ...minimalPrice, input: 5e-6, maxInputTokens: null, longContext: null };
+    const addExtra = catalog.withExtraPrices;
+    const spy = vi.spyOn(catalog, 'withExtraPrices').mockImplementationOnce((table) => addExtra(table, [
+      ['dashscope/qwen3-max-thinking', price],
+      ['anthropic/claude-test-5.2-preview', price],
+    ]));
+    onTestFinished(() => spy.mockRestore());
+    harness.request.mockResolvedValue(ok({
+      ...fullTable(), 'dashscope/qwen3-max': bareRates, 'claude-test-5.2': bareRates, 'claude-test-5-2-preview': bareRates,
+    }));
+    await expect(service.syncIfDue()).resolves.toEqual({ changed: true });
+    for (const model of ['dashscope/qwen3-max-thinking', 'qwen3-max-thinking', 'openrouter/qwen/qwen3-max-thinking']) {
+      expect(service.resolve(model)).toMatchObject({
+        matchedKey: 'models.dev/dashscope/qwen3-max-thinking', source: 'bundled', price: { base: { input: 5e-6 } },
+      });
+    }
+    expect(service.resolve('anthropic/claude-test-5.2-preview')?.matchedKey).toBe('claude-test-5-2-preview');
   });
 
   it('支持解析 LiteLLM 的 alias_of 别名，并安全跳过循环、悬空和超深引用', async () => {
@@ -397,11 +435,19 @@ describe('模型匹配、费用和设置行', () => {
       ...fullTable(),
       'lookup-model': bareRates,
       'openai/lookup-model': bareRates,
+      'gemini/genie-4': bareRates,
       'openai/gpt-lookup-20261125-low': bareRates,
       'zai/glm-5.4': bareRates,
       'minimax/MiniMax-M3': bareRates,
       'moonshot/kimi-k3': bareRates,
       'reseller/kimi-k9': bareRates,
+      'reseller/kimi-k3': bareRates,
+      'reseller/gpt-reserve': bareRates,
+      'reseller/claude-test-5.2-preview': bareRates,
+      'anthropic/claude-test-5-2': bareRates,
+      'claude-other-5.2': bareRates,
+      'claude-other-5-2': bareRates,
+      'gpt-test-5-2': bareRates,
       'anthropic/lookup-model-2026-11-25': bareRates,
       'anthropic/claude-test-2026-11-25': bareRates,
       'openai/gpt-5.5': bareRates,
@@ -429,6 +475,8 @@ describe('模型匹配、费用和设置行', () => {
     ['claude', 'deepseek-v4.1-flash', 'deepseek/deepseek-v4-flash'],
     ['dsh', 'deepseek/deepseek-v4.1-flash-fast', 'deepseek/deepseek-v4-flash'],
     ['codex', 'lookup-model', 'lookup-model'],
+    ['zed', 'openai/google/genie-4', 'gemini/genie-4'],
+    ['zed', 'deepseek/google/genie-4', 'gemini/genie-4'],
     ['codex', 'gpt-lookup-20261125-low-tiered-high', 'openai/gpt-lookup-20261125-low'],
     ['claude', 'lookup-model-2026-11-25-preview', 'lookup-model'],
     ['claude', 'claude-test-2026-11-25-preview', 'anthropic/claude-test-2026-11-25'],
@@ -446,7 +494,14 @@ describe('模型匹配、费用和设置行', () => {
     ['zed', 'z-ai/glm-5.4', 'zai/glm-5.4'],
     ['dsh', 'minimax/minimax-m3', 'minimax/MiniMax-M3'],
     ['zed', 'openrouter/moonshotai/Kimi-K3', 'moonshot/kimi-k3'],
-    ['zed', 'reseller/kimi-k9', null],
+    ['zed', 'RESELLER/Kimi-K9', 'reseller/kimi-k9'],
+    ['zed', 'reseller/kimi-k8', null],
+    ['zed', 'reseller/kimi-k3', 'moonshot/kimi-k3'],
+    ['zed', 'reseller/gpt-reserve', 'gpt-5.6-luna'],
+    ['zed', 'reseller/gpt-reserve-high', 'gpt-5.6-luna'],
+    ['zed', 'reseller/claude-test-5.2-preview', 'anthropic/claude-test-5-2'],
+    ['zed', 'reseller/claude-other-5.2-preview', 'claude-other-5.2'],
+    ['zed', 'gpt-test-5.2', null],
   ] as const)('%s 的 %s 匹配到 %s', (_tool, model, matchedKey) => {
     const price = service.resolve(model);
     if (matchedKey === null) expect(price).toBeNull();
@@ -478,6 +533,7 @@ describe('模型匹配、费用和设置行', () => {
       matchedKey: 'gpt-reserve',
       source: 'litellm',
     });
+    expect(service.resolve('gpt-reserve-high')?.matchedKey).toBe('gpt-reserve');
   });
 
   it('计算 Claude 的两种缓存写入和 Codex 的缓存读取', () => {
@@ -490,11 +546,12 @@ describe('模型匹配、费用和设置行', () => {
 
   it('全部 token 使用 GPT 长上下文单价，并在所选档内补缺价', () => {
     const longCounts = { ...counts, uncachedInput: 250_000 };
-    expect(service.periods('gpt-6.2-sol')).toEqual([{ until: null, threshold: 272_000, offPeak: false }]);
+    expect(service.split('gpt-6.2-sol')).toEqual({ threshold: 272_000, offPeak: false });
     expect(service.cost('gpt-6.2-sol', longCounts, BASE)).toBeCloseTo(0.5325, 12);
     expect(service.cost('gpt-6.2-sol', longCounts, LONG)).toBeCloseTo(1.055, 12);
     expect(service.cost('codex-tier-without-cache-rates', longCounts, LONG)).toBeCloseTo(1.242, 12);
     expect(service.cost('test-model-0', counts, BASE)).toBeCloseTo(0.067, 12);
+    expect(service.split('codex-auto-review')).toEqual({ threshold: null, offPeak: false });
     expect(service.cost('codex-auto-review', counts, BASE)).toBeNull();
   });
 
@@ -506,7 +563,7 @@ describe('模型匹配、费用和设置行', () => {
     expect(service.resolve('gpt-6.2-sol-low')).toMatchObject({ source: 'litellm' });
     expect(service.resolve('gpt-6.2-sol')).toMatchObject({ source: 'override', matchedKey: null });
     expect(service.cost('gpt-6.2-sol', counts, LONG)).toBeCloseTo(0.188, 12);
-    expect(service.periods('gpt-6.2-sol')).toEqual([{ until: null, threshold: null, offPeak: false }]);
+    expect(service.split('gpt-6.2-sol')).toEqual({ threshold: null, offPeak: false });
     expect(service.contextLimit('gpt-6.2-sol')).toBe(922_000);
 
     const restarted = new PricingService(harness.deps);
@@ -575,14 +632,13 @@ describe('模型匹配、费用和设置行', () => {
 });
 
 describe('DeepSeek 分时段计价', () => {
-  beforeEach(async () => {
-    harness.request.mockResolvedValue(ok({ ...fullTable(), 'deepseek/deepseek-v4-flash': bareRates, 'deepseek/deepseek-r1': bareRates }));
-    await service.syncIfDue();
-  });
-
-  it('低谷减半，只看模型：官方名、别名、带提供方的写法都一样', () => {
+  it('配到 deepseek/ 官方条目时，原名和别名都享受低谷半价', async () => {
+    harness.request.mockResolvedValue(ok({
+      ...fullTable(), 'deepseek/deepseek-v4-flash': bareRates,
+    }));
+    await expect(service.syncIfDue()).resolves.toEqual({ changed: true });
     for (const model of ['deepseek-v4-flash', 'deepseek/deepseek-v4.1-flash', 'openrouter/deepseek/deepseek-v4.1-flash-1214']) {
-      expect(service.periods(model)).toEqual([{ until: null, threshold: null, offPeak: true }]);
+      expect(service.split(model)).toEqual({ threshold: null, offPeak: true });
       const peak = service.cost(model, counts, BASE)!;
       expect(peak).toBeGreaterThan(0);
       expect(service.cost(model, counts, { ...BASE, offPeak: true })).toBeCloseTo(peak / 2, 12);
@@ -590,74 +646,150 @@ describe('DeepSeek 分时段计价', () => {
     expect(service.state([{ tool: 'dsh', model: 'deepseek/deepseek-v4.1-flash', tokens: 1 }]).rows[0]).toMatchObject({ offPeak: true });
   });
 
+  it.each([
+    'dashscope/deepseek-v4.1-flash', 'tencent/deepseek-v4.1-flash-1017',
+    'dashscope/deepseek-v4.1-flash-high', 'dashscope/deepseek-v4.1-flash-thinking',
+    'tencent/deepseek-v4.1-flash-1017-high', 'deepseek-v4.1-flash-high',
+  ])(
+    '内置表中 %s 优先按别名配到官方 Flash，低谷减半', (model) => {
+      expect(service.state([{ tool: 'dsh', model, tokens: 1 }]).rows[0]).toMatchObject({
+        matchedKey: 'deepseek-v4-flash', per1M: { input: 0.3, output: 1.2 }, offPeak: true,
+      });
+      expect(service.split(model).offPeak).toBe(true);
+      const peak = service.cost(model, counts, BASE)!;
+      expect(peak).toBeGreaterThan(0);
+      expect(service.cost(model, counts, { ...BASE, offPeak: true })).toBeCloseTo(peak / 2, 12);
+    },
+  );
+
+  it('只有第三方托管价时使用完整条目，高峰和低谷费用相同', () => {
+    const model = 'tencent/deepseek-v4-pro-202606';
+    expect(service.state([{ tool: 'dsh', model, tokens: 1 }]).rows[0]).toMatchObject({
+      matchedKey: model, per1M: { input: 1.32, output: expect.closeTo(3.96, 12) }, offPeak: false,
+    });
+    expect(service.split(model).offPeak).toBe(false);
+    const peak = service.cost(model, counts, BASE)!;
+    expect(peak).toBeGreaterThan(0);
+    expect(service.cost(model, counts, { ...BASE, offPeak: true })).toBe(peak);
+  });
+
+  it.each([
+    ['deepseek-proxy/deepseek-v4-pro-202606', false],
+    ['deepseek/deepseek-prover-v2', false],
+    ['deepseek-flashlight', false],
+    ['deepseek-flash', true],
+    ['deepseek/deepseek-flash-latest', true],
+    ['deepseek-pro.1', true],
+    ['deepseek-v4-pro', true],
+  ] as const)('%s 的低谷半价标记为 %s', async (model, offPeak) => {
+    harness.request.mockResolvedValue(ok({ ...fullTable(), [model]: { ...bareRates, input_cost_per_token: 1.32e-6 } }));
+    await expect(service.syncIfDue()).resolves.toEqual({ changed: true });
+    expect(service.resolve(model)?.matchedKey).toBe(model);
+    expect(service.split(model).offPeak).toBe(offPeak);
+    const input = { uncachedInput: 1_000_000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 0 };
+    expect(service.cost(model, input, BASE)).toBeCloseTo(1.32, 12);
+    expect(service.cost(model, input, { ...BASE, offPeak: true })).toBeCloseTo(offPeak ? 0.66 : 1.32, 12);
+  });
+
   it('旧模型、其他厂商和手填的单价不分时段', () => {
     for (const model of ['deepseek-r1', 'gpt-6.2-sol', 'no-price']) {
-      expect(service.periods(model)[0]!.offPeak).toBe(false);
+      expect(service.split(model).offPeak).toBe(false);
     }
     service.setOverride('deepseek-v4-flash', minimalPrice);
-    expect(service.periods('deepseek-v4-flash')).toEqual([{ until: null, threshold: null, offPeak: false }]);
+    expect(service.split('deepseek-v4-flash')).toEqual({ threshold: null, offPeak: false });
     expect(service.cost('deepseek-v4-flash', counts, { ...BASE, offPeak: true })).toBe(service.cost('deepseek-v4-flash', counts, BASE));
   });
 });
 
-describe('调价以后旧用量仍按旧价', () => {
-  const rates = (input: number, rest: object = {}) => ({ input_cost_per_token: input, output_cost_per_token: 2e-6, ...rest });
-  const tokens: TokenCounts = { uncachedInput: 1_000_000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 0 };
-  const sync = async (models: Record<string, unknown>) => {
-    harness.request.mockResolvedValue(ok({ ...fullTable(), ...models }));
-    await expect(service.syncIfDue(true)).resolves.toEqual({ changed: true });
-  };
+describe('历史用量按现价重算', () => {
+  const model = counted.model;
+  const dbFile = () => join(dirname(cacheFile), 'usage.db');
 
-  it('同步到新价时记下旧价，到当天 0 点为止；重启后还在，可以改成全部按现价', async () => {
-    harness.used.push('gpt-moved', 'gpt-same');
-    await sync({ 'gpt-moved': rates(1e-6), 'gpt-same': rates(1e-6), 'gpt-unused': rates(1e-6) });
-    expect(harness.changes).toEqual([]); // 内置表换成在线表不算调价
-
-    harness.advance(DAY);
-    await sync({ 'gpt-moved': rates(3e-6), 'gpt-same': rates(1e-6), 'gpt-unused': rates(5e-6) });
-    const until = new Date(START + DAY).setHours(0, 0, 0, 0);
-    expect(harness.changes).toMatchObject([{ model: 'gpt-moved', until }]);
-    expect(harness.log).toHaveBeenCalledWith(expect.stringContaining('gpt-moved'));
-
-    const restarted = new PricingService(harness.deps);
-    await restarted.load();
-    for (const current of [service, restarted]) {
-      expect(current.periods('gpt-moved')).toEqual([
-        { until, threshold: null, offPeak: false }, { until: null, threshold: null, offPeak: false },
-      ]);
-      expect(current.cost('gpt-moved', tokens, BASE)).toBeCloseTo(1, 9);
-      expect(current.cost('gpt-moved', tokens, { ...BASE, period: 1 })).toBeCloseTo(3, 9);
-      expect(current.state([{ tool: 'codex', model: 'gpt-moved', tokens: 1 }]).rows[0]).toMatchObject({
-        per1M: { input: expect.closeTo(3, 9) },
-        priceChange: { until: new Date(until).toISOString(), per1M: { input: expect.closeTo(1, 9) } },
-      });
+  async function withStore(run: (store: UsageStore, pricing: PricingService) => void | Promise<void>) {
+    const store = UsageStore.open(dbFile());
+    try {
+      const pricing = new PricingService({ ...harness.deps, store });
+      await pricing.load();
+      await run(store, pricing);
+    } finally {
+      store.close();
     }
+  }
 
-    // 手填的单价管全部用量
-    service.setOverride('gpt-moved', minimalPrice);
-    expect(service.periods('gpt-moved')).toHaveLength(1);
-    expect(service.cost('gpt-moved', tokens, BASE)).toBeCloseTo(3, 9);
-    expect(service.state([{ tool: 'codex', model: 'gpt-moved', tokens: 1 }]).rows[0]).toMatchObject({ priceChange: null });
-    service.setOverride('gpt-moved', null);
+  it('下载新表后，仪表盘和小条本月合计都按最新单价、门槛重算，重启后费用相同', async () => {
+    const todayStart = new Date(START).setHours(0, 0, 0, 0);
+    const time = { now: START, todayStart, monthStart: new Date(todayStart).setDate(1) };
+    const checkCost = (store: UsageStore, pricing: PricingService, usd: number) => {
+      const overview = getOverview({ store, pricing, now: harness.deps.now, gemini: { included: true, reason: null } });
+      expect(overview.totalTokens).toBe(60_000);
+      expect(overview.totalCost.usd).toBeCloseTo(usd, 12);
+      expect(getDockMetrics(store, time, { pricing, geminiIncluded: true }).monthCostByTool.codex).toBeCloseTo(usd, 12);
+    };
 
-    service.clearPriceChanges('gpt-moved');
-    expect(harness.changes).toEqual([]);
-    expect(service.periods('gpt-moved')).toHaveLength(1);
-    expect(service.cost('gpt-moved', tokens, BASE)).toBeCloseTo(3, 9);
+    await withStore(async (store, pricing) => {
+      store.upsertEvents([
+        event('short', START - 3 * DAY, model, 20_000, { tool: 'codex' }),
+        event('long', START - 2 * DAY, model, 40_000, { tool: 'codex' }),
+      ]);
+      const sync = async (input: number, long: number, thresholdK: number) => {
+        harness.request.mockResolvedValueOnce(ok({
+          ...fullTable(),
+          [model]: {
+            ...bareRates, input_cost_per_token: input,
+            [`input_cost_per_token_above_${thresholdK}k_tokens`]: long,
+            [`output_cost_per_token_above_${thresholdK}k_tokens`]: 5e-6,
+          },
+        }));
+        await expect(pricing.syncIfDue(true)).resolves.toEqual({ changed: true });
+      };
+      await sync(1e-6, 2e-6, 32);
+      checkCost(store, pricing, 0.10);
+      await sync(3e-6, 4e-6, 32);
+      checkCost(store, pricing, 0.22);
+      await sync(3e-6, 4e-6, 64);
+      checkCost(store, pricing, 0.18);
+    });
+    await withStore((store, pricing) => checkCost(store, pricing, 0.18));
+    expect(harness.request).toHaveBeenCalledTimes(3);
   });
 
-  it('只是补全缺的单价、别名换成正式收录、下架，都不算调价', async () => {
-    harness.used.push('gpt-filled', 'gpt-reserve', 'gpt-gone');
-    await sync({ 'gpt-filled': rates(1e-6), 'gpt-5.6-luna': rates(1e-6), 'gpt-gone': rates(1e-6) });
-    await sync({ 'gpt-filled': rates(1e-6, { cache_read_input_token_cost: 1e-7 }), 'gpt-5.6-luna': rates(1e-6), 'gpt-reserve': rates(9e-6) });
-    expect(harness.changes).toEqual([]);
+  it('LiteLLM 只收录裸名后，带官方前缀的历史用量改用新价，重启后仍生效', async () => {
+    const name = 'minimax/MiniMax-M4';
+    const cost = (store: UsageStore, pricing: PricingService) =>
+      getOverview({ store, pricing, now: harness.deps.now, gemini: { included: true, reason: null } }).totalCost.usd;
+    await withStore(async (store, pricing) => {
+      store.upsertEvents([event('minimax', START - DAY, name, 100_000)]);
+      expect(cost(store, pricing)).toBeCloseTo(0.08, 12);
+      harness.request.mockResolvedValueOnce(ok({ ...fullTable(), 'MiniMax-M4': { ...bareRates, input_cost_per_token: 2e-6 } }));
+      await expect(pricing.syncIfDue()).resolves.toEqual({ changed: true });
+      expect(pricing.resolve(name)).toMatchObject({ matchedKey: 'MiniMax-M4', source: 'litellm' });
+      expect(cost(store, pricing)).toBeCloseTo(0.20, 12);
+    });
+    await withStore((store, pricing) => {
+      expect(cost(store, pricing)).toBeCloseTo(0.20, 12);
+    });
   });
 
-  it('旧价存不进去时照常换新表', async () => {
-    harness.used.push('gpt-moved');
-    await sync({ 'gpt-moved': rates(1e-6) });
-    harness.deps.store.addPriceChange = () => { throw new Error('disk'); };
-    await sync({ 'gpt-moved': rates(3e-6) });
-    expect(service.cost('gpt-moved', tokens, BASE)).toBeCloseTo(3, 9);
+  it('已有旧价记录的库能照常打开，按当前价格缓存计费，原表和记录保持不变', async () => {
+    await withStore((store) => {
+      store.upsertEvents([event('before', START - DAY, model, 1_000_000, { tool: 'codex' })]);
+    });
+    const db = new DatabaseSync(dbFile());
+    try {
+      db.exec(`CREATE TABLE price_changes (
+        model TEXT NOT NULL, until INTEGER NOT NULL, price TEXT NOT NULL, PRIMARY KEY (model, until)
+      ) STRICT, WITHOUT ROWID`);
+      const price = JSON.stringify({ base: { ...minimalPrice, input: 1e-6 }, longContext: null, maxInputTokens: null });
+      db.prepare('INSERT INTO price_changes (model, until, price) VALUES (?, ?, ?)').run(model, START, price);
+      await writeFile(cacheFile, JSON.stringify(originalCache));
+      await withStore((store, pricing) => {
+        const overview = getOverview({ store, pricing, now: harness.deps.now, gemini: { included: true, reason: null } });
+        expect(overview.totalTokens).toBe(1_000_000);
+        expect(overview.totalCost.usd).toBeCloseTo(3, 12);
+      });
+      expect(db.prepare('SELECT model, until, price FROM price_changes').all()).toEqual([{ model, until: START, price }]);
+    } finally {
+      db.close();
+    }
   });
 });

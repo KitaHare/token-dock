@@ -149,19 +149,16 @@ export interface TokenCounts {
   output: number;
 }
 
-/** 一个模型用同一套单价的一段时间。 */
-export interface PricePeriod {
-  /** 到什么时候为止（UTC 毫秒，不含）；一直用到现在的是 null。 */
-  until: number | null;
+/** 按当前单价表分档的规则。 */
+export interface PriceRule {
   /** 长上下文阶梯的门槛（token）；没有阶梯就是 null。 */
   threshold: number | null;
   /** 分不分高峰、低谷时段（见 core/pricing/off-peak.ts）。 */
   offPeak: boolean;
 }
 
-/** 一组用量按哪一档单价算：第几段时间、输入侧有没有超过门槛、是不是低谷时段。 */
+/** 一组用量的计价档位。 */
 export interface PriceTier {
-  period: number;
   longContext: boolean;
   offPeak: boolean;
 }
@@ -174,19 +171,12 @@ export interface PriceTier {
 export interface PricingLookup {
   /** 现在的单价；配不上就是 null（这个模型没有单价）。 */
   resolve(model: string): ResolvedPrice | null;
-  /** 从早到晚，至少一段，最后一段的 until 是 null。没有单价、没涨过价的模型都只有一段。 */
-  periods(model: string): readonly PricePeriod[];
+  /** 没有单价或使用手填单价时，不分长上下文和高峰低谷。 */
+  split(model: string): PriceRule;
   /** 一组 token 的费用（美元），这组 token 必须都属于 tier 这一档。没有单价返回 null。 */
   cost(model: string, counts: TokenCounts, tier: PriceTier): number | null;
   /** 上下文上限（max_input_tokens）；查不到是 null。 */
   contextLimit(model: string): number | null;
-}
-
-/** 价格表里变过的单价：until 之前的用量仍按 price 算。 */
-export interface PriceChange {
-  model: string;
-  until: number;
-  price: ModelPrice;
 }
 
 /** 用户手填的单价（覆盖价格表），单位同 PriceRates。 */

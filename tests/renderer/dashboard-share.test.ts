@@ -19,6 +19,12 @@ describe('按模型配色', () => {
     expect(ls[3]).toBeLessThanOrEqual(0.93);
   });
 
+  it('品牌色很深的通义千问从自己的颜色起步，不会抬亮到和 DeepSeek 混在一起', () => {
+    const qwen = lightness(ladderColor('qwen', 0, 3));
+    expect(qwen).toBeCloseTo(0.461, 3);
+    expect(lightness(ladderColor('deepseek', 0, 3)) - qwen).toBeGreaterThan(0.05);
+  });
+
   it('没单价的同位置彩度更低（偏灰）', () => {
     expect(chroma(ladderColor('gemini', 1, 2, false))).toBeLessThan(chroma(ladderColor('gemini', 1, 2, true)));
   });

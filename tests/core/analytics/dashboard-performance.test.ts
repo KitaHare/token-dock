@@ -32,7 +32,7 @@ it('30 万条用量的概览、全部柱状、30 天折线、全部和 1 天百�
     const options: DashboardDeps = {
       store, now: () => now, gemini: { included: true, reason: null },
       pricing: fakePricing({
-        periods: (model) => withThreshold(model === 'model-1' ? 900 : null),
+        split: (model) => withThreshold(model === 'model-1' ? 900 : null),
         cost: (_model, counts, tier) => billableTokens(counts) * (tier.longContext ? 0.000004 : 0.000002),
       }),
     };

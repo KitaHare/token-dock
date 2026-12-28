@@ -27,9 +27,9 @@ export const HARNESS_COLORS: Record<HarnessId, string> = {
   dsh: '#4d6bfe',
   zed: '#38bdf8',
   grok: '#607185',
-  kimi: '#e64f9c',
+  kimi: '#c9ccd1',
   glm: '#0cb6c9',
-  minimax: '#e1383a',
+  minimax: '#e64f9c',
 };
 
 // 日志里没写通道的用量。Claude Code、Codex 可能接了别家的 API（如 CC Switch），日志看不出来，所以写「默认」，不写「官方」
@@ -53,9 +53,9 @@ const DIRECT_CHANNEL_COLORS: Record<string, string> = {
   'direct:dsh': '#4d6bfe',
   'direct:zed': '#38bdf8',
   'direct:grok': '#607185',
-  'direct:kimi': '#e64f9c',
+  'direct:kimi': '#c9ccd1',
   'direct:glm': '#0cb6c9',
-  'direct:minimax': '#e1383a',
+  'direct:minimax': '#e64f9c',
   'zed.dev': '#38bdf8',
 };
 
@@ -83,7 +83,7 @@ export interface TierColorInfo {
 }
 
 /**
- * 色阶上一个位置的颜色：明度跨度 min(0.38, 0.085 × 总步数)，最深 max(0.52, 品牌明度 − 0.3 × 跨度)、最浅不超过 0.93；
+ * 色阶上一个位置的颜色：明度跨度 min(0.38, 0.085 × 总步数)，最深 max(0.52, 品牌明度 − 0.3 × 跨度)（品牌色本身比 0.52 深的，最深就是品牌色）、最浅不超过 0.93；
  * 彩度越浅越淡（最浅 55%），没单价的再乘 0.45（偏灰）；只有 1 个模型的家用品牌色。
  */
 export function ladderColor(tool: UsageToolId, pos: number, steps: number, priced = true): string {
@@ -91,7 +91,7 @@ export function ladderColor(tool: UsageToolId, pos: number, steps: number, price
   const { oklch: [L, C, h], hueDrift } = VENDOR_STYLES[tool];
   const t = Math.min(1, Math.max(0, pos));
   const span = Math.min(0.38, 0.085 * steps);
-  const top = Math.max(0.52, L - span * 0.3);
+  const top = Math.max(Math.min(0.52, L), L - span * 0.3);
   const bottom = Math.min(0.93, top + span);
   const l = top + (bottom - top) * t;
   const c = C * (1 - 0.45 * t) * (priced ? 1 : 0.45);

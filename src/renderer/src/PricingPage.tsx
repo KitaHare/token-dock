@@ -32,11 +32,6 @@ function sourceText(r: ModelPriceRow): string {
   return r.matchedKey && r.matchedKey !== r.model ? `${name}（匹配 ${r.matchedKey}）` : name;
 }
 
-function changeText(change: NonNullable<ModelPriceRow['priceChange']>): string {
-  const day = new Date(change.until);
-  return `${day.getFullYear()}年${day.getMonth() + 1}月${day.getDate()}日前的用量按旧价计算：${priceLine(change.per1M)}`;
-}
-
 const OFF_PEAK_TIP = '所列为高峰价。高峰时段为北京时间周一至周五 9:00–12:00、14:00–18:00，其余时段减半';
 
 function statusText(s: PricingState, now: number): string {
@@ -146,16 +141,6 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
   async function reset(r: ModelPriceRow) {
     if (await override(r.model, null)) endEdit(r.model, r.hasCatalogPrice ? '已恢复默认单价，费用已重算' : '已清除自定义单价，费用已重算');
   }
-  async function useCurrentPrice(r: ModelPriceRow) {
-    setSaveFailed(false);
-    try {
-      setState(await api.clearPriceChanges(r.model));
-      onLive('已全部按现价计算，费用已重算');
-    } catch {
-      onLive(SAVE_FAILED);
-    }
-    focusAfter.current = `[data-pedit="${CSS.escape(r.model)}"]`;
-  }
   async function sync() {
     if (!state || state.syncing) return;
     setState({ ...state, syncing: true });
@@ -194,12 +179,12 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
           <span className="grow"><b className="ptitle">价格表</b><span className="hint">{statusText(state, now)}</span></span>
           <button className="btn small" id="priceSync" disabled={state.syncing} onClick={() => void sync()}>{state.syncing ? '更新中…' : '立即更新'}</button>
         </div>
-        <div className="hint pnote">每日自动从 LiteLLM 公开价格表同步。费用按 API 单价折算，不代表订阅实际支出；GPT 单次输入超过 27.2 万 token 时按长上下文单价计费；DeepSeek 低谷时段按半价计费。模型调价后，之前的用量仍按旧价计算。</div>
+        <div className="hint pnote">每日自动从 LiteLLM 公开价格表同步，缺少的官方单价由内置价格表补充，官方价都没有时用同名的第三方托管价。费用按 API 单价折算，不代表订阅实际支出；GPT 等模型的单次输入超过门槛时，按长上下文单价计费；标有「低谷时段半价」的模型，低谷时段按半价计费。</div>
       </section>
       <section>
         <h2>已使用模型（{state.rows.length}） <span className="hint">单位：美元 / 百万 token</span></h2>
         <ul className="mlist">
-          {state.rows.length === 0 && <li className="mempty">暂无用量记录。使用 Claude Code、Codex、Antigravity 或 DSH 后将在此显示。</li>}
+          {state.rows.length === 0 && <li className="mempty">暂无用量记录。使用 Claude Code、Codex、Antigravity、Zed、DSH 或 Grok Build 后将在此显示。</li>}
           {state.rows.map((r) => {
             const isEditing = editing === `${r.tool}:${r.model}`;
             const longTip = r.longContext && r.source !== 'override'
@@ -226,12 +211,6 @@ export function PricingPage({ onLive }: { onLive: (text: string) => void }) {
                     : <span className="warn"><CircleAlert className="icon" aria-hidden="true" />缺少单价，未计入费用</span>}
                   {btn}
                 </div>
-                {r.priceChange && !isEditing && (
-                  <div className="r2">
-                    <span className="pl">{changeText(r.priceChange)}</span>
-                    <button className="btn small" aria-label={`${r.model} 的全部用量按现价计算`} title="价格表更正错误单价时使用：不再保留旧价，全部用量按现价计算" onClick={() => void useCurrentPrice(r)}>全部按现价</button>
-                  </div>
-                )}
                 {isEditing && (
                   <div
                     className="edit"

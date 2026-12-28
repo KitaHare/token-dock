@@ -6,7 +6,10 @@ describe('按模型名归厂商', () => {
   it.each([
     ['claude', ['claude-opus-5-5', 'anthropic/claude-x', 'us.anthropic.claude-sonnet-5-v1:0']],
     ['codex', ['gpt-5.5', 'openai/o4-mini', 'o3', 'gpt-5.3-codex', 'openai.gpt-oss-120b', 'codex-auto-review', 'gpt-reserve']],
-    ['gemini', ['gemini-3.1-pro-preview', 'google/gemma-3']],
+    ['gemini', [
+      'gemini-3.1-pro-preview', 'google/gemma-3', 'nano-banana-pro-preview', 'relay/Nano-Banana-Latest',
+      'openai/google/genie-4', 'deepseek/google/genie-4', 'learnlm-1.5-pro-experimental', 'lyria-4', 'deep-research-pro-preview-12-2025',
+    ]],
     ['deepseek', ['deepseek/deepseek-v4-flash', 'deepseek-v4-pro', 'deepseek-r1-distill-llama-70b']],
     ['glm', ['glm-5.4', 'z-ai/glm-5.3-flash', 'zai-org/GLM-5']],
     ['kimi', ['kimi-k3.1-pro', 'moonshotai/Kimi-K3', 'moonshot-v1-128k']],
@@ -29,6 +32,8 @@ describe('按模型名归厂商', () => {
     expect(vendorOfModel('ollama/some-model')).toBe('other');
     expect(vendorOfModel('openai-compatible/some-model')).toBe('other');
     expect(vendorOfModel('anthropic/some-model')).toBe('claude');
+    expect(vendorOfModel('deepseek/google/some-model')).toBe('gemini');
+    expect(vendorOfModel('google/gemini-deepseek')).toBe('deepseek');
   });
 
   it('同一个模型不管从哪个客户端来都归同一家；认不出的名字才按客户端', () => {

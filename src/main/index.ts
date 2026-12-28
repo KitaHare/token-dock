@@ -213,7 +213,7 @@ function watchPower(): void {
 /** 手动操作立即唤醒；仪表盘和价格页的读查询共用一次提前唤醒的机会。 */
 function wakeCore(kind: 'refreshNow' | CoreQuery['kind']): void {
   if (!coreRestartTimer) return;
-  const manual = kind === 'refreshNow' || kind === 'syncPricing' || kind === 'setOverride' || kind === 'clearPriceChanges';
+  const manual = kind === 'refreshNow' || kind === 'syncPricing' || kind === 'setOverride';
   if (manual || coreBackoff.allowQueryWake()) startCore();
 }
 
@@ -600,10 +600,6 @@ handle(IPC.setPriceOverride, (_e, model, per1M) => {
   const clean = cleanPer1M(per1M);
   if (typeof model !== 'string' || model.length === 0 || model.length > 80 || clean === undefined) throw new Error('单价参数不对');
   return queryCore({ kind: 'setOverride', model, per1M: clean });
-});
-handle(IPC.clearPriceChanges, (_e, model) => {
-  if (typeof model !== 'string' || model.length === 0 || model.length > 80) throw new Error('模型名不对');
-  return queryCore({ kind: 'clearPriceChanges', model });
 });
 on(IPC.closeSettings, () => wm.closeSettings());
 on(IPC.hoverEnter, (_e, id, rect) => isHoverId(id) && isRect(rect) && wm.hoverEnter(id, rect));
