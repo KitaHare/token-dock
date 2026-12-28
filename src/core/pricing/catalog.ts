@@ -54,6 +54,21 @@ function trimLongContext(price: Record<string, unknown>): StoredPrice['longConte
   };
 }
 
+/**
+ * 通义千问、豆包的单价按输入长度分段写在 tiered_pricing 里，没有普通的单价字段：第一段当基础价，第二段当长上下文价。
+ * 我们只支持一个门槛，分三段以上的，更长的部分也按第二段算（会算少）。
+ */
+function flattenTiers(price: Record<string, unknown>): Record<string, unknown> {
+  if (typeof price.input_cost_per_token === 'number' || !Array.isArray(price.tiered_pricing)) return price;
+  const [first, second] = price.tiered_pricing as unknown[];
+  if (!isRecord(first) || !Array.isArray(first.range) || first.range[0] !== 0) return price;
+  const flat = { ...price, ...first };
+  const threshold: unknown = first.range[1];
+  if (!isRecord(second) || typeof threshold !== 'number' || threshold % 1000 !== 0) return flat;
+  const suffix = `_above_${threshold / 1000}k_tokens`;
+  return { ...flat, ...Object.fromEntries(Object.entries(second).map(([field, rate]) => [field + suffix, rate])) };
+}
+
 const MAX_ALIAS_DEPTH = 8;
 
 /** 解析 LiteLLM 的 alias_of 别名链（如 gemini/gemini-4-helium -> gemini/gemini-helium），防止循环与超深引用。 */
@@ -83,8 +98,9 @@ function trimPrices(raw: unknown): PriceEntries {
   if (!isRecord(raw)) return [];
   const entries: PriceEntries = [];
   for (const model of Object.keys(raw)) {
-    const price = resolveRawEntry(raw, model);
-    if (price === null) continue;
+    const entry = resolveRawEntry(raw, model);
+    if (entry === null) continue;
+    const price = flattenTiers(entry);
     const input = numberOrNull(price.input_cost_per_token);
     const output = numberOrNull(price.output_cost_per_token);
     if (input === null || output === null) continue;
@@ -172,6 +188,22 @@ export function readCachedCatalog(raw: unknown): PriceCatalog | null {
     entries.push([model, price]);
   }
   return entries.length === 0 ? null : makeCatalog(entries, raw.fetchedAt);
+}
+
+/** 补充表里的条目名前加上它，和 LiteLLM 的区分开：以后 LiteLLM 收录了，换过去是更正，不算调价。 */
+export const EXTRA_KEY_PREFIX = 'models.dev/';
+
+/** 用补充表补上价格表里没有的模型；同名的以价格表为准。 */
+export function withExtraPrices(catalog: PriceCatalog, extra: PriceEntries): PriceCatalog {
+  const models = new Map(catalog.models);
+  const names = new Map(catalog.names);
+  for (const [name, price] of makeCatalog(extra, null).models) {
+    if (names.has(name.toLowerCase())) continue;
+    const key = EXTRA_KEY_PREFIX + name;
+    models.set(key, price);
+    names.set(name.toLowerCase(), key);
+  }
+  return { ...catalog, models, names };
 }
 
 export function makePriceFile(entries: PriceEntries, fetchedAt: number | null) {

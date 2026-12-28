@@ -6,8 +6,9 @@ import { LITELLM_URL, NetError, type GuardedHttp } from '../net/guarded-fetch';
 import type { UsageStore } from '../storage/usage-store';
 import type { ModelPrice, PricePeriod, PriceRates, PriceTier, PricingLookup, ResolvedPrice, TokenCounts, Tool } from '../types';
 import bundledPrices from './bundled-prices.json';
+import extraPrices from './extra-prices.json';
 import { usageToolId } from '../analytics/vendor';
-import { makeCatalog, makePriceFile, readCachedCatalog, validateDownload, type PriceCatalog } from './catalog';
+import { EXTRA_KEY_PREFIX, makeCatalog, makePriceFile, readCachedCatalog, validateDownload, withExtraPrices, type PriceCatalog } from './catalog';
 import { hasOffPeakRate, OFF_PEAK_RATE } from './off-peak';
 
 export { LITELLM_URL };
@@ -22,7 +23,9 @@ export interface PricingServiceDeps {
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
-const BUNDLED_CATALOG = makeCatalog(Object.entries(bundledPrices.models), null);
+/** LiteLLM 没有的官方价，发版前从 models.dev 取好放在程序里。 */
+const addExtra = (catalog: PriceCatalog) => withExtraPrices(catalog, Object.entries(extraPrices.models));
+const BUNDLED_CATALOG = addExtra(makeCatalog(Object.entries(bundledPrices.models), null));
 const SUFFIXES = [
   /-tiered-(?:low|medium|high)$/,
   /-(?:n|low|medium|high|minimal|thinking|preview|latest)$/,
@@ -142,7 +145,8 @@ export class PricingService implements PricingLookup {
     let catalog = BUNDLED_CATALOG;
     try {
       const contents = await readFile(this.deps.cacheFile, 'utf8');
-      catalog = readCachedCatalog(JSON.parse(contents)) ?? BUNDLED_CATALOG;
+      const cached = readCachedCatalog(JSON.parse(contents));
+      if (cached) catalog = addExtra(cached);
     } catch {
       // 缓存缺失或损坏时使用内置价格表。
     }
@@ -249,7 +253,7 @@ export class PricingService implements PricingLookup {
       lastSyncedAt: fetchedAt === null ? null : new Date(fetchedAt).toISOString(),
       lastError: this.lastError,
       syncing: this.inFlight !== null,
-      catalogSize: models.size,
+      catalogSize: [...models.keys()].filter((key) => !key.startsWith(EXTRA_KEY_PREFIX)).length,
       rows,
     };
   }
@@ -301,7 +305,7 @@ export class PricingService implements PricingLookup {
     let resolved = this.found.get(model);
     if (resolved === undefined) {
       const found = findPrice(this.catalog, model);
-      resolved = found && { ...found, source: this.catalogSource };
+      resolved = found && { ...found, source: found.matchedKey.startsWith(EXTRA_KEY_PREFIX) ? 'bundled' : this.catalogSource };
       this.found.set(model, resolved);
     }
     return resolved;
@@ -365,7 +369,7 @@ export class PricingService implements PricingLookup {
     } catch {
       return this.fail('价格表缓存写入失败');
     }
-    const next = makeCatalog(entries, fetchedAt);
+    const next = addExtra(makeCatalog(entries, fetchedAt));
     this.recordChanges(next);
     this.useCatalog(next);
     this.lastError = null;

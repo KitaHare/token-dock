@@ -49,7 +49,8 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃悬浮栏（支持 Windows 1
   - 记住视图：自动记住上次打开的页签、各页的分组、口径、时间范围与自定义日期区间（趋势页的图例筛选和概览页右侧的按厂商 / 按客户端 / 按通道切换除外），关闭重开或重启后仍保留，顶栏可点「还原默认」一键恢复；
   - 除了 Claude Code、Codex、Antigravity，也统计 [Zed](https://zed.dev) 编辑器自带 Agent、DeepSeek Harness（DSH）和 Grok Build（命令行版，以及 Cursor 里的桌面版）的用量。Grok Build 自动选的模型不写具体是哪个，记作 `grok-default`，没有单价。
 - **费用**：
-  - 按 LiteLLM 的公开价格表折算成美元，价格表每天更新一次；单价只看模型，用各厂商的官方价，不管用量走的是哪个客户端、哪个通道，查不到官方价的可以在设置里手填；
+  - 按 LiteLLM 的公开价格表折算成美元，价格表每天更新一次；单价只看模型，用各厂商的官方价，不管用量走的是哪个客户端、哪个通道，LiteLLM 还没收录官方价的，用随程序带的 models.dev 官方价补上，都查不到的可以在设置里手填；
+  - 按输入长度分段计价的模型最多分两段：有三段以上的，更长的部分也按第二段算，会算少一些；
   - 模型调价后，之前的用量仍按旧价算（从更新到新价格表那天的 0 点分界）；如果是价格表更正了错价，可以在「模型价格」里点「全部按现价」；
   - DeepSeek 按官方的高峰、低谷时段分别计价（低谷半价），中国法定节假日没有单独处理；
   - 这是按 API 价格算的，不是订阅的实际花费。
@@ -350,7 +351,7 @@ claude plugin test claude-plugin   # 跑 Claude 额度插件自己的测试
 ## 第三方来源
 
 - **各家 Logo**：来自 [Lobe Icons](https://github.com/lobehub/lobe-icons)（MIT），许可文本见 `src/renderer/src/assets/logos/LICENSE.md`。
-- **模型单价**：来自 [LiteLLM](https://github.com/BerriAI/litellm) 的公开价格表（MIT）。仓库里带了一份快照 `src/core/pricing/bundled-prices.json`，联网后每天更新。
+- **模型单价**：来自 [LiteLLM](https://github.com/BerriAI/litellm) 的公开价格表（MIT）。仓库里带了一份快照 `src/core/pricing/bundled-prices.json`，联网后每天更新；LiteLLM 没有的官方价取自 [models.dev](https://github.com/anomalyco/models.dev)（MIT），放在 `src/core/pricing/extra-prices.json`，发版前更新，程序运行时不连 models.dev。
 - **界面图标**：[Lucide](https://lucide.dev)（ISC）。
 - **安装包里的 Electron 和 Chromium**：许可文本在安装包里的 `LICENSE` 和 `LICENSES.chromium.html`。
 

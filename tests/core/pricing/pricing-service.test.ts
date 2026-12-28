@@ -240,6 +240,46 @@ describe('价格表更新', () => {
     });
   });
 
+  it('只有分段单价的（千问、豆包）：第一段当基础价，第二段当长上下文价；第一段不是从 0 开始的不要', async () => {
+    const part = (from: number, to: number, input: number) => ({
+      range: [from, to], input_cost_per_token: input, output_cost_per_token: input * 4, cache_read_input_token_cost: input / 10,
+    });
+    harness.request.mockResolvedValue(ok({
+      ...fullTable(),
+      'dashscope/qwen-parts': { max_input_tokens: 256_000, tiered_pricing: [part(0, 32_000, 1e-6), part(32_000, 128_000, 2e-6), part(128_000, 256_000, 4e-6)] },
+      'dashscope/qwen-one-part': { tiered_pricing: [part(0, 32_000, 1e-6)] },
+      'dashscope/qwen-odd-parts': { tiered_pricing: [part(1_000, 32_000, 1e-6)] },
+      'dashscope/qwen-both': { ...bareRates, tiered_pricing: [part(0, 32_000, 9e-6)] },
+    }));
+    await service.syncIfDue();
+    expect(service.resolve('qwen-parts')?.price).toEqual({
+      base: { input: 1e-6, output: 4e-6, cacheRead: 1e-7, cacheWrite: null, cacheWrite1h: null }, maxInputTokens: 256_000,
+      longContext: { threshold: 32_000, rates: { input: 2e-6, output: 8e-6, cacheRead: 2e-7, cacheWrite: null, cacheWrite1h: null } },
+    });
+    expect(service.resolve('qwen-one-part')?.price).toMatchObject({ base: { input: 1e-6 }, longContext: null });
+    expect(service.resolve('qwen-odd-parts')).toBeNull();
+    expect(service.resolve('qwen-both')?.price.base.input).toBe(bareRates.input_cost_per_token);
+  });
+
+  it('LiteLLM 没有的官方价用补充表；LiteLLM 收录以后改用它的，不算调价', async () => {
+    const extra = { matchedKey: 'models.dev/minimax/MiniMax-M4', source: 'bundled', price: { base: { input: 8e-7, output: 3.1e-6 } } };
+    await service.load();
+    expect(service.resolve('minimax/minimax-m4')).toMatchObject(extra);
+
+    harness.used.push('minimax/minimax-m4');
+    harness.request.mockResolvedValue(ok(fullTable()));
+    await service.syncIfDue();
+    expect(service.resolve('minimax/minimax-m4')).toMatchObject(extra);
+    const restarted = new PricingService(harness.deps);
+    await restarted.load();
+    expect(restarted.resolve('minimax/minimax-m4')).toMatchObject(extra);
+
+    harness.request.mockResolvedValue(ok({ ...fullTable(), 'minimax/MiniMax-M4': bareRates }));
+    await service.syncIfDue(true);
+    expect(service.resolve('minimax/minimax-m4')).toMatchObject({ matchedKey: 'minimax/MiniMax-M4', source: 'litellm' });
+    expect(harness.changes).toEqual([]);
+  });
+
   it('支持解析 LiteLLM 的 alias_of 别名，并安全跳过循环、悬空和超深引用', async () => {
     const raw = fullTable();
     Object.assign(raw, {

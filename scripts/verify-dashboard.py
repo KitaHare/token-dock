@@ -15,6 +15,7 @@
 - 总 token = 未缓存输入 + 缓存写 + 缓存读 + 输出（推理已含在输出里，不另加）。
 - 厂商：先看模型名（去掉前面的提供方、不分大小写），认不出再看提供方；都认不出时 Codex 的算 GPT、Antigravity 的算 Gemini、Grok Build 的算 Grok，其余算其他。
 - 单价只看模型名，和客户端、通道无关：手填（没有长上下文阶梯、不分时段）→ 去掉提供方的名字 → 加这一家的官方前缀（认不出厂商的用原名，不加）→ 依次去掉 -tiered-*、-n/-low/-high/…、日期后缀再试；配不上就没单价。
+- LiteLLM 没有这个名字的条目时，用仓库里的补充表 extra-prices.json（取自 models.dev），条目名前加 models.dev/，来源算内置表。
 - 调过价的模型：库里 price_changes 记的 until 之前的用量按旧价。DeepSeek 现役模型从 UTC 2026-08-16 16:00 起分时段，
   UTC 周一到周五 1–4 点、6–10 点按价格表，其余时间减半（中国法定节假日没另算）。
   缺的单价：缓存读 → 输入；缓存写 → 输入；1 小时缓存写 → 缓存写。输入侧超过 *_above_<N>k_tokens 门槛的那次请求整次用阶梯价。
@@ -552,6 +553,9 @@ def isnum(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+EXTRA = 'models.dev/'
+
+
 class Prices:
     """价格表统一成每个条目 {input, output, cacheRead, cacheWrite, cacheWrite1h, long}（美元 / token）；
     long = {threshold, input, output, cacheRead, cacheWrite} 或 None。手填单价按模型名覆盖，没有长上下文阶梯。past 是调过价的模型以前的单价，见 past_prices。"""
@@ -592,10 +596,22 @@ class Prices:
 
     @staticmethod
     def from_raw(raw):
-        """LiteLLM 原始价格表：按字段名自己归一（支持 alias_of 别名链；阶梯取最小的 input_cost_per_token_above_<N>k_tokens，同档要有输出价）。"""
+        """LiteLLM 原始价格表：按字段名自己归一（支持 alias_of 别名链；阶梯取最小的 input_cost_per_token_above_<N>k_tokens，同档要有输出价）。
+        没有普通单价、只有 tiered_pricing 的（千问、豆包）：第一段当基础价，第二段当阶梯价，再往上的也按第二段。"""
         out = {}
         for k in raw:
             e = Prices._resolve_raw_entry(raw, k)
+            parts = e.get('tiered_pricing') if e else None
+            if e and not isnum(e.get('input_cost_per_token')) and isinstance(parts, list) and parts and (parts[0].get('range') or [None])[0] == 0:
+                def side(part):
+                    f = lambda name: part[name] if isnum(part.get(name)) else None
+                    return {'input': f('input_cost_per_token'), 'output': f('output_cost_per_token'),
+                            'cacheRead': f('cache_read_input_token_cost'), 'cacheWrite': f('cache_creation_input_token_cost')}
+                first = side(parts[0])
+                if first['input'] is not None and first['output'] is not None:
+                    long = dict(side(parts[1]), threshold=int(parts[0]['range'][1])) if len(parts) > 1 else None
+                    out[k] = dict(first, cacheWrite1h=None, long=long)
+                continue
             if e is None or not isnum(e.get('input_cost_per_token')) or not isnum(e.get('output_cost_per_token')):
                 continue
             g = lambda f: e[f] if isnum(e.get(f)) else None
@@ -619,6 +635,14 @@ class Prices:
             out[k] = {f: e.get(f) for f in ('input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h')}
             out[k]['long'] = long
         return out
+
+    def add_extra(self, extra):
+        """补充表：只补价格表里没有的名字（不分大小写）。"""
+        for k, e in extra.items():
+            if k.lower() not in self.lower:
+                self.cat[EXTRA + k] = e
+                self.lower[k.lower()] = EXTRA + k
+        return self
 
     def key(self, model):
         """价格表里配到的条目名（不看手填，只看模型名）：名字本身 → 加官方前缀 → 依次去掉列出的后缀再试；仍无则查兜底价格别名。"""
@@ -1033,7 +1057,7 @@ def price_row_errors(pricing, prices, events, lo_cut):
             bad.append({'tool': vendor, 'model': model, 'TokenDock': row['tokens'], '核对': bounds or '重复或没有用量'})
 
         e = prices.entry(model)
-        want_source = 'override' if model in prices.over else ('missing' if e is None else pricing['source'])
+        want_source = 'override' if model in prices.over else ('missing' if e is None else 'bundled' if prices.key(model).startswith(EXTRA) else pricing['source'])
         want_key = None if model in prices.over else prices.key(model)
         ok = row['source'] == want_source and row['matchedKey'] == want_key
         if ok and e:
@@ -1106,8 +1130,11 @@ def main():
         sys.exit('导出文件里没有价格副本：用 --data-dir 指定 TokenDock 的数据目录')
     with open(cache_file, encoding='utf-8') as f:
         catalog = Prices.from_cache(json.load(f))
-    prices = Prices(catalog, overrides, past)
-    print(f'价格表：{"下载的缓存" if source == "litellm" else "内置表"} {len(catalog)} 个模型，手填 {len(overrides)} 个')
+    with open(os.path.join(os.path.dirname(bundled), 'extra-prices.json'), encoding='utf-8') as f:
+        extra = Prices.from_cache(json.load(f))
+    size = len(catalog)
+    prices = Prices(catalog, overrides, past).add_extra(extra)
+    print(f'价格表：{"下载的缓存" if source == "litellm" else "内置表"} {size} 个模型，手填 {len(overrides)} 个')
     ov_app = data['overview']
     gen = int(dt.datetime.fromisoformat(ov_app['generatedAt'].replace('Z', '+00:00')).timestamp() * 1000)
     hi_cut, lo_cut = data['exportedAt'], gen - LAG_MS
@@ -1134,7 +1161,7 @@ def main():
         for row in data['pricing']['rows']:
             k = row['matchedKey']
             # 直接比字典：0 和 0.0 是同一个价（复审第 3 条）
-            if k and catalog.get(k) != raw.get(k):
+            if k and not k.startswith(EXTRA) and catalog.get(k) != raw.get(k):
                 diff_keys.append(k)
         check('价格缓存里用到的条目和 LiteLLM 原始价格表一致（裁剪没丢没改）', not diff_keys, diff_keys or {'条目数': sum(1 for r in data['pricing']['rows'] if r['matchedKey'])})
 
@@ -1395,6 +1422,13 @@ def self_test():
     expect('价格页：同厂商同名模型不能重复', bool(row_errors([merged, merged, other, gemini])), True)
     expect('价格页：合并行不能漏算 Zed 的用量', bool(row_errors([dict(merged, tokens=20), other, gemini])), True)
     expect('价格页：Gemini 不能漏掉前缀价', bool(row_errors([merged, other, {**gemini, **missing}])), True)
+
+    part = lambda lo, hi, inp, out: {'range': [lo, hi], 'input_cost_per_token': inp, 'output_cost_per_token': out}
+    pt = Prices(Prices.from_raw({'search-x': {'tiered_pricing': [{'input_cost_per_query': 1}]}, 'dashscope/qwen-t': {'tiered_pricing': [part(0, 32000.0, 1e-6, 2e-6), part(32000.0, 128000.0, 2e-6, 4e-6), part(128000.0, 256000.0, 4e-6, 8e-6)]},
+                                 'minimax/MiniMax-A': {'input_cost_per_token': 1e-6, 'output_cost_per_token': 1e-6}}))
+    pt.add_extra({k: dict(input=9e-6, output=9e-6, cacheRead=None, cacheWrite=None, cacheWrite1h=None, long=None) for k in ('minimax/minimax-a', 'minimax/MiniMax-B')})
+    expect('分段单价：第一段是基础价，超过 32K 按第二段', [round(pt.cost(Ev('zed', 'qwen-t', 0, n, 0, 0, 0, 0)), 9) for n in (32_000, 40_000)], [0.032, 0.08])
+    expect('补充表只补缺的，价格表有的不动', [pt.key('minimax-a'), pt.key('minimax/minimax-b')], ['minimax/MiniMax-A', 'models.dev/minimax/MiniMax-B'])
 
     # 高峰低谷：2026-12-21 是周一；调价：until 之前按旧价
     def ds(*when):

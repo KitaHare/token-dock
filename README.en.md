@@ -49,7 +49,8 @@ Click the 「打开仪表盘」(Open dashboard) chart button on the floating bar
   - Remembered view: Automatically remembers your last tab, per-tab grouping, metric, time range, and custom date ranges (except Trends legend filters and the Overview right-hand vendor/client/channel switch) across reopening and restarts, with a 「还原默认」(Reset to default) button in the header;
   - In addition to Claude Code, Codex, and Antigravity, it also tracks usage from the built-in Agent in the [Zed](https://zed.dev) editor, from DeepSeek Harness (DSH), and from Grok Build (the CLI, and the desktop version inside Cursor). When Grok Build picks the model automatically it does not record which one, so that usage is listed as `grok-default` without a price.
 - **Cost**:
-  - Converted to USD using LiteLLM's public pricing table, updated once daily; pricing depends only on the model and uses each vendor's official rates, regardless of client or channel. Models without an official rate can be priced manually in Settings;
+  - Converted to USD using LiteLLM's public pricing table, updated once daily; pricing depends only on the model and uses each vendor's official rates, regardless of client or channel. Where LiteLLM has no official rate yet, the app falls back to official rates from models.dev that ship with it; anything still missing can be priced manually in Settings;
+  - Models priced in tiers by input length use at most two tiers: when there are three or more, longer requests are still charged at the second tier, which slightly underestimates them;
   - After a model's price changes, earlier usage keeps the old price (split at midnight of the day the new table was fetched). If the table was merely correcting a wrong price, click 「全部按现价」(Use current price for all) on the 「模型价格」(Model prices) tab;
   - DeepSeek is priced by its official peak and off-peak hours (off-peak is half price); Chinese public holidays are not treated separately;
   - Calculated at API rates, not your actual subscription cost.
@@ -350,7 +351,7 @@ claude plugin test claude-plugin   # Run the Claude quota plugin's own tests
 ## Third-Party Attributions
 
 - **Provider logos**: From [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT); license text at `src/renderer/src/assets/logos/LICENSE.md`.
-- **Model pricing**: From [LiteLLM](https://github.com/BerriAI/litellm)'s public pricing table (MIT). The repository includes a snapshot at `src/core/pricing/bundled-prices.json`, updated daily when online.
+- **Model pricing**: From [LiteLLM](https://github.com/BerriAI/litellm)'s public pricing table (MIT). The repository includes a snapshot at `src/core/pricing/bundled-prices.json`, updated daily when online. Official rates missing from LiteLLM come from [models.dev](https://github.com/anomalyco/models.dev) (MIT) in `src/core/pricing/extra-prices.json`, refreshed before each release; the app never contacts models.dev at runtime.
 - **UI icons**: [Lucide](https://lucide.dev) (ISC).
 - **Electron and Chromium in the release package**: License texts are included in the package as `LICENSE` and `LICENSES.chromium.html`.
 

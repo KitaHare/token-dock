@@ -360,6 +360,102 @@
       "maxInputTokens": 1000000,
       "longContext": null
     },
+    "dashscope/qwen-flash": {
+      "input": 5e-8,
+      "output": 4e-7,
+      "cacheRead": 1e-8,
+      "cacheWrite": 6.25e-8,
+      "cacheWrite1h": null,
+      "maxInputTokens": 997952,
+      "longContext": {
+        "threshold": 256000,
+        "input": 2.5e-7,
+        "output": 0.000002,
+        "cacheRead": 5e-8,
+        "cacheWrite": 3.125e-7,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen-flash-2025-07-28": {
+      "input": 5e-8,
+      "output": 4e-7,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 997952,
+      "longContext": {
+        "threshold": 256000,
+        "input": 2.5e-7,
+        "output": 0.000002,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3.7-flash": {
+      "input": 3e-8,
+      "output": 1.3e-7,
+      "cacheRead": 6e-9,
+      "cacheWrite": 3.75e-8,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": {
+        "threshold": 32000,
+        "input": 1e-7,
+        "output": 4e-7,
+        "cacheRead": 2e-8,
+        "cacheWrite": 1.25e-7,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3.7-flash-2026-07-15": {
+      "input": 3e-8,
+      "output": 1.3e-7,
+      "cacheRead": 6e-9,
+      "cacheWrite": 3.75e-8,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": {
+        "threshold": 32000,
+        "input": 1e-7,
+        "output": 4e-7,
+        "cacheRead": 2e-8,
+        "cacheWrite": 1.25e-7,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3.6-flash": {
+      "input": 2.5e-7,
+      "output": 0.0000015,
+      "cacheRead": null,
+      "cacheWrite": 3.125e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": {
+        "threshold": 256000,
+        "input": 0.000001,
+        "output": 0.000004,
+        "cacheRead": null,
+        "cacheWrite": 0.00000125,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3.6-flash-2026-04-16": {
+      "input": 2.5e-7,
+      "output": 0.0000015,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": {
+        "threshold": 256000,
+        "input": 0.000001,
+        "output": 0.000004,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
     "dashscope/qwen3.5-flash": {
       "input": 1e-7,
       "output": 4e-7,
@@ -387,6 +483,38 @@
       "maxInputTokens": 30720,
       "longContext": null
     },
+    "dashscope/qwen-plus": {
+      "input": 4e-7,
+      "output": 0.0000012,
+      "cacheRead": 8e-8,
+      "cacheWrite": 5e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 997952,
+      "longContext": {
+        "threshold": 256000,
+        "input": 0.0000012,
+        "output": 0.0000036,
+        "cacheRead": 2.4e-7,
+        "cacheWrite": 0.0000015,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen-plus-2025-12-01": {
+      "input": 4e-7,
+      "output": 0.0000012,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 997952,
+      "longContext": {
+        "threshold": 256000,
+        "input": 0.0000012,
+        "output": 0.0000036,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
     "dashscope/qwen-plus-2025-01-25": {
       "input": 4e-7,
       "output": 0.0000012,
@@ -413,6 +541,54 @@
       "cacheWrite1h": null,
       "maxInputTokens": 129024,
       "longContext": null
+    },
+    "dashscope/qwen-plus-2025-07-28": {
+      "input": 4e-7,
+      "output": 0.0000012,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 997952,
+      "longContext": {
+        "threshold": 256000,
+        "input": 0.0000012,
+        "output": 0.0000036,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen-plus-2025-09-11": {
+      "input": 4e-7,
+      "output": 0.0000012,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 997952,
+      "longContext": {
+        "threshold": 256000,
+        "input": 0.0000012,
+        "output": 0.0000036,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen-plus-latest": {
+      "input": 4e-7,
+      "output": 0.0000012,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 997952,
+      "longContext": {
+        "threshold": 256000,
+        "input": 0.0000012,
+        "output": 0.0000036,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
     },
     "dashscope/qwen-turbo": {
       "input": 5e-8,
@@ -449,6 +625,118 @@
       "cacheWrite1h": null,
       "maxInputTokens": 1000000,
       "longContext": null
+    },
+    "dashscope/qwen3-coder-flash": {
+      "input": 3e-7,
+      "output": 0.0000015,
+      "cacheRead": 6e-8,
+      "cacheWrite": 3.75e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 997952,
+      "longContext": {
+        "threshold": 32000,
+        "input": 5e-7,
+        "output": 0.0000025,
+        "cacheRead": 1e-7,
+        "cacheWrite": 6.25e-7,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3-coder-flash-2025-07-28": {
+      "input": 3e-7,
+      "output": 0.0000015,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 997952,
+      "longContext": {
+        "threshold": 32000,
+        "input": 5e-7,
+        "output": 0.0000025,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3-coder-plus": {
+      "input": 0.000001,
+      "output": 0.000005,
+      "cacheRead": 1e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 997952,
+      "longContext": {
+        "threshold": 32000,
+        "input": 0.0000018,
+        "output": 0.000009,
+        "cacheRead": 1.8e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3-coder-plus-2025-07-22": {
+      "input": 0.000001,
+      "output": 0.000005,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 997952,
+      "longContext": {
+        "threshold": 32000,
+        "input": 0.0000018,
+        "output": 0.000009,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3-max-preview": {
+      "input": 0.0000012,
+      "output": 0.000006,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 258048,
+      "longContext": {
+        "threshold": 32000,
+        "input": 0.0000024,
+        "output": 0.000012,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3-max": {
+      "input": 0.0000012,
+      "output": 0.000006,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 258048,
+      "longContext": {
+        "threshold": 32000,
+        "input": 0.0000024,
+        "output": 0.000012,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3-max-2026-01-23": {
+      "input": 0.0000012,
+      "output": 0.000006,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 258048,
+      "longContext": {
+        "threshold": 32000,
+        "input": 0.0000024,
+        "output": 0.000012,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
     },
     "dashscope/qwen3-next-80b-a3b-instruct": {
       "input": 1.5e-7,
@@ -504,6 +792,70 @@
       "maxInputTokens": 131072,
       "longContext": null
     },
+    "dashscope/qwen3-vl-plus": {
+      "input": 2e-7,
+      "output": 0.0000016,
+      "cacheRead": 4e-8,
+      "cacheWrite": 2.5e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 260096,
+      "longContext": {
+        "threshold": 32000,
+        "input": 3e-7,
+        "output": 0.0000024,
+        "cacheRead": 6e-8,
+        "cacheWrite": 3.75e-7,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3.5-plus": {
+      "input": 4e-7,
+      "output": 0.0000024,
+      "cacheRead": null,
+      "cacheWrite": 5e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": {
+        "threshold": 256000,
+        "input": 5e-7,
+        "output": 0.000003,
+        "cacheRead": null,
+        "cacheWrite": 6.25e-7,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3.5-plus-2026-04-20": {
+      "input": 4e-7,
+      "output": 0.0000024,
+      "cacheRead": null,
+      "cacheWrite": 5e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": {
+        "threshold": 256000,
+        "input": 5e-7,
+        "output": 0.000003,
+        "cacheRead": null,
+        "cacheWrite": 6.25e-7,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3.5-plus-2026-02-15": {
+      "input": 4e-7,
+      "output": 0.0000024,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": {
+        "threshold": 256000,
+        "input": 5e-7,
+        "output": 0.000003,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
     "dashscope/qwen3.7-max": {
       "input": 0.0000025,
       "output": 0.0000075,
@@ -530,6 +882,70 @@
       "cacheWrite1h": null,
       "maxInputTokens": 991808,
       "longContext": null
+    },
+    "dashscope/qwen3.7-plus": {
+      "input": 4e-7,
+      "output": 0.0000016,
+      "cacheRead": 8e-8,
+      "cacheWrite": 5e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": {
+        "threshold": 256000,
+        "input": 0.0000012,
+        "output": 0.0000048,
+        "cacheRead": 2.4e-7,
+        "cacheWrite": 0.0000015,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3.7-plus-2026-05-26": {
+      "input": 4e-7,
+      "output": 0.0000016,
+      "cacheRead": 8e-8,
+      "cacheWrite": 5e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": {
+        "threshold": 256000,
+        "input": 0.0000012,
+        "output": 0.0000048,
+        "cacheRead": 2.4e-7,
+        "cacheWrite": 0.0000015,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3.6-plus": {
+      "input": 5e-7,
+      "output": 0.000003,
+      "cacheRead": null,
+      "cacheWrite": 6.25e-7,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": {
+        "threshold": 256000,
+        "input": 0.000002,
+        "output": 0.000006,
+        "cacheRead": null,
+        "cacheWrite": 0.0000025,
+        "cacheWrite1h": null
+      }
+    },
+    "dashscope/qwen3.6-plus-2026-04-02": {
+      "input": 5e-7,
+      "output": 0.000003,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 991808,
+      "longContext": {
+        "threshold": 256000,
+        "input": 0.000002,
+        "output": 0.000006,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
     },
     "dashscope/qwen3.8-max": {
       "input": 0.000002,
@@ -5201,6 +5617,22 @@
       "maxInputTokens": 1000000,
       "longContext": null
     },
+    "volcengine/doubao-seed-2-0-pro-260215": {
+      "input": 4.6e-7,
+      "output": 0.0000023,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": {
+        "threshold": 32000,
+        "input": 7e-7,
+        "output": 0.0000035,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
     "volcengine/doubao-seed-2-1-pro-260628": {
       "input": 8.625e-7,
       "output": 0.0000043125,
@@ -5236,6 +5668,54 @@
       "cacheWrite1h": null,
       "maxInputTokens": 256000,
       "longContext": null
+    },
+    "volcengine/doubao-seed-2-0-lite-260215": {
+      "input": 8.7e-8,
+      "output": 5.2e-7,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": {
+        "threshold": 32000,
+        "input": 1.3e-7,
+        "output": 7.8e-7,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "volcengine/doubao-seed-2-0-mini-260215": {
+      "input": 2.9e-8,
+      "output": 2.9e-7,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": {
+        "threshold": 32000,
+        "input": 5.8e-8,
+        "output": 5.8e-7,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
+    },
+    "volcengine/doubao-seed-2-0-code-preview-260215": {
+      "input": 4.6e-7,
+      "output": 0.0000023,
+      "cacheRead": null,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 256000,
+      "longContext": {
+        "threshold": 32000,
+        "input": 7e-7,
+        "output": 0.0000035,
+        "cacheRead": null,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
     },
     "deepseek-flash": {
       "input": 3e-7,
