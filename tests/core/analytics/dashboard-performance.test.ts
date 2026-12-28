@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { getOverview, getShare, getTrends, type DashboardDeps } from '../../../src/core/analytics/dashboard';
 import { UsageStore } from '../../../src/core/storage/usage-store';
 import type { Tool } from '../../../src/core/types';
-import { billableTokens, event, fakePricing } from './fixtures';
+import { billableTokens, event, fakePricing, withThreshold } from './fixtures';
 
 // GitHub 的公用机器慢（实测概览 357 毫秒），那里只拦数量级的变慢；本机照旧 300 毫秒
 const LIMIT_MS = process.env['GITHUB_ACTIONS'] === 'true' ? 1_000 : 300;
@@ -32,8 +32,8 @@ it('30 万条用量的概览、全部柱状、30 天折线、全部和 1 天百�
     const options: DashboardDeps = {
       store, now: () => now, gemini: { included: true, reason: null },
       pricing: fakePricing({
-        threshold: (_tool, model) => model === 'model-1' ? 900 : null,
-        cost: (_tool, _model, counts, long) => billableTokens(counts) * (long ? 0.000004 : 0.000002),
+        periods: (model) => withThreshold(model === 'model-1' ? 900 : null),
+        cost: (_model, counts, tier) => billableTokens(counts) * (tier.longContext ? 0.000004 : 0.000002),
       }),
     };
 

@@ -30,7 +30,7 @@ export function sanitizeSettings(raw: unknown): Settings {
   const order = [...seen];
 
   const shownRaw = (r.shown && typeof r.shown === 'object' ? r.shown : {}) as Record<string, unknown>;
-  const shown = Object.fromEntries(PROVIDER_IDS.map((id) => [id, typeof shownRaw[id] === 'boolean' ? shownRaw[id] : d.shown[id]])) as Record<ProviderId, boolean>;
+  const shown = Object.fromEntries(PROVIDER_IDS.map((id) => [id, typeof shownRaw[id] === 'boolean' ? shownRaw[id] : d.shown[id]])) as Settings['shown'];
   // 至少显示一家
   if (!PROVIDER_IDS.some((id) => shown[id])) shown[order[0] ?? 'claude'] = true;
 

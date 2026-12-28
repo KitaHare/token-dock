@@ -58,7 +58,7 @@ it('存储成功的读数，失败的家仍显示存储里的最近读数，并�
   const service = new QuotaService(setupDeps(dir.path, store, raw));
 
   expect(service.states().map(({ status, lastAttemptAt }) => ({ status, lastAttemptAt }))).toEqual(
-    Array.from({ length: 4 }, () => ({ status: { ok: false, code: 'no-data' }, lastAttemptAt: null })),
+    Array.from({ length: 5 }, () => ({ status: { ok: false, code: 'no-data' }, lastAttemptAt: null })),
   );
   await service.refresh();
 
@@ -69,6 +69,7 @@ it('存储成功的读数，失败的家仍显示存储里的最近读数，并�
     { provider: 'codex', reading: null, status: { ok: false, code: 'no-data' }, lastAttemptAt: now, plan: null },
     { provider: 'gemini', reading: null, status: { ok: false, code: 'not-running' }, lastAttemptAt: now, plan: null },
     { provider: 'deepseek', reading: oldBalance, status: { ok: false, code: 'network' }, lastAttemptAt: now, plan: null },
+    { provider: 'grok', reading: null, status: { ok: false, code: 'no-data' }, lastAttemptAt: now, plan: null },
   ]);
 
   await service.refresh(['deepseek']);

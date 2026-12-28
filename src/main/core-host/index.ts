@@ -5,11 +5,13 @@ import { getActiveSessions } from '../../core/analytics/sessions';
 import { AntigravityIngest } from '../../core/ingest/antigravity';
 import { AntigravitySummaries } from '../../core/ingest/antigravity-summaries';
 import { DshSessionsIngest } from '../../core/ingest/dsh';
+import { GrokIngest } from '../../core/ingest/grok';
 import { ZedThreadsIngest } from '../../core/ingest/zed-threads';
 import { CodexTitles } from '../../core/ingest/codex-titles';
 import { IngestEngine } from '../../core/ingest/engine';
 import { createGuardedHttp } from '../../core/net/guarded-fetch';
 import { PricingService } from '../../core/pricing';
+import { readGrokQuota } from '../../core/providers/grok-quota';
 import { QuotaService } from '../../core/providers/quota-service';
 import { ResetCreditService, parseCodexResetCredits } from '../../core/providers/reset-credits';
 import { UsageStore } from '../../core/storage/usage-store';
@@ -18,6 +20,7 @@ import { rawRequest } from '../net/raw-request';
 import { listAntigravityServers, readDeepSeekKey } from '../platform';
 import { setDeepSeekKeyInjected } from '../deepseek-key';
 import { readCodexRateLimits, setCodexClientVersion } from './codex-appserver';
+import { readGrokUsage } from './grok-usage';
 import { CoreHost } from './host';
 import type { FromCore, ToCore } from './protocol';
 
@@ -51,7 +54,8 @@ port.on('message', (e: { data: ToCore }) => {
       codexRollouts: () => engine.codexRollouts(),
       gemini: { hubDir: paths.antigravityHubDir, http, listServers: listAntigravityServers },
       deepseek: { http, getApiKey: readDeepSeekKey },
-      isEnabled: (id) => current.shown[id],
+      harnessQuota: { grok: () => readGrokQuota({ readUsage: () => readGrokUsage() }, Date.now) },
+      isEnabled: (id) => current.shown[id] === true,
     });
     // ---- 第二期 ----
     const log = (line: string) => send({ type: 'log', line });
@@ -97,6 +101,7 @@ port.on('message', (e: { data: ToCore }) => {
         codexTitles: new CodexTitles({ store: s, file: paths.codexSessionIndex, log }),
         zed: new ZedThreadsIngest({ store: s, file: paths.zedThreads, log }),
         dsh: new DshSessionsIngest({ store: s, dir: paths.dshSessions, log }),
+        harnesses: { grok: new GrokIngest({ store: s, home: paths.grokHome, log }) },
         // 重置卡（R-021）：这次只接 GPT（本机 Codex 的 app-server）；Claude、Gemini 先留入口
         resets: new ResetCreditService({
           store: s,

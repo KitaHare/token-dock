@@ -2,11 +2,13 @@
 // 规则：src/core/ 里任何文件都不许 import 'electron'；网络、时间、文件位置都靠注入，方便测试。
 // 第 01 轮方案：projects/token-dock/PLAN.md 2.2、2.3。
 
-/** 会产生 token 用量记录的工具（claude、codex、antigravity、zed、dsh = DeepSeek Harness）。 */
-export type Tool = 'claude' | 'codex' | 'antigravity' | 'zed' | 'dsh';
+/** 会产生 token 用量记录的工具（claude、codex、antigravity、zed、dsh = DeepSeek Harness、grok = Grok Build；
+ * kimi = Kimi Code、glm = ZCode、minimax = MiniMax Code 是预留的，还没有导入器）。 */
+export const TOOLS = ['claude', 'codex', 'antigravity', 'zed', 'dsh', 'grok', 'kimi', 'glm', 'minimax'] as const;
+export type Tool = (typeof TOOLS)[number];
 
-/** 有额度的三家（小条上画双圈的）。 */
-export type QuotaProvider = 'claude' | 'codex' | 'gemini';
+/** 有订阅额度的几家（小条上画圈的）。 */
+export type QuotaProvider = 'claude' | 'codex' | 'gemini' | 'grok' | 'kimi' | 'glm' | 'minimax';
 
 /**
  * 一次模型回复的用量，入库前已经归一化（PLAN.md 2.2「口径」）：
@@ -147,22 +149,44 @@ export interface TokenCounts {
   output: number;
 }
 
+/** 一个模型用同一套单价的一段时间。 */
+export interface PricePeriod {
+  /** 到什么时候为止（UTC 毫秒，不含）；一直用到现在的是 null。 */
+  until: number | null;
+  /** 长上下文阶梯的门槛（token）；没有阶梯就是 null。 */
+  threshold: number | null;
+  /** 分不分高峰、低谷时段（见 core/pricing/off-peak.ts）。 */
+  offPeak: boolean;
+}
+
+/** 一组用量按哪一档单价算：第几段时间、输入侧有没有超过门槛、是不是低谷时段。 */
+export interface PriceTier {
+  period: number;
+  longContext: boolean;
+  offPeak: boolean;
+}
+
 /**
  * 统计（派活单 06）只通过这个接口拿单价、算费用；价格（派活单 04）实现它。
+ * 计价只看模型：用量来自哪个客户端、哪个通道都不影响单价。
  * 费用 = Σ 各类 token × 单价（补法见 PLAN.md 2.2），不在这里四舍五入。
  */
 export interface PricingLookup {
-  /** 配不上就是 null（这个模型没有单价）。 */
-  resolve(tool: Tool, model: string): ResolvedPrice | null;
-  /** 长上下文阶梯的门槛（token）；这个模型没有阶梯或没有单价就是 null。 */
-  threshold(tool: Tool, model: string): number | null;
-  /**
-   * 一组 token 的费用（美元）。longContext = 这组 token 全部来自「输入侧超过门槛」的请求，用阶梯单价算。
-   * 没有单价返回 null。
-   */
-  cost(tool: Tool, model: string, counts: TokenCounts, longContext: boolean): number | null;
+  /** 现在的单价；配不上就是 null（这个模型没有单价）。 */
+  resolve(model: string): ResolvedPrice | null;
+  /** 从早到晚，至少一段，最后一段的 until 是 null。没有单价、没涨过价的模型都只有一段。 */
+  periods(model: string): readonly PricePeriod[];
+  /** 一组 token 的费用（美元），这组 token 必须都属于 tier 这一档。没有单价返回 null。 */
+  cost(model: string, counts: TokenCounts, tier: PriceTier): number | null;
   /** 上下文上限（max_input_tokens）；查不到是 null。 */
-  contextLimit(tool: Tool, model: string): number | null;
+  contextLimit(model: string): number | null;
+}
+
+/** 价格表里变过的单价：until 之前的用量仍按 price 算。 */
+export interface PriceChange {
+  model: string;
+  until: number;
+  price: ModelPrice;
 }
 
 /** 用户手填的单价（覆盖价格表），单位同 PriceRates。 */

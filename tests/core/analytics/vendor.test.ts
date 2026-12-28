@@ -1,26 +1,48 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { usageToolId, vendorOfModel } from '../../../src/core/analytics/vendor';
+import { VENDORS } from '../../../src/shared/vendors';
 
-it('Claude Code 按模型名归厂商，认不出的算其他', () => {
-  expect(usageToolId('claude', 'deepseek-v4-flash')).toBe('deepseek');
-  expect(usageToolId('claude', 'claude-opus-5-5')).toBe('claude');
-  expect(usageToolId('claude', 'gpt-5.5')).toBe('codex');
-  expect(usageToolId('claude', 'gemini-3.1-pro-preview')).toBe('gemini');
-  expect(usageToolId('claude', 'glm-5')).toBe('other');
-});
+describe('按模型名归厂商', () => {
+  it.each([
+    ['claude', ['claude-opus-5-5', 'anthropic/claude-x', 'us.anthropic.claude-sonnet-5-v1:0']],
+    ['codex', ['gpt-5.5', 'openai/o4-mini', 'o3', 'gpt-5.3-codex', 'openai.gpt-oss-120b', 'codex-auto-review', 'gpt-reserve']],
+    ['gemini', ['gemini-3.1-pro-preview', 'google/gemma-3']],
+    ['deepseek', ['deepseek/deepseek-v4-flash', 'deepseek-v4-pro', 'deepseek-r1-distill-llama-70b']],
+    ['glm', ['glm-5.4', 'z-ai/glm-5.3-flash', 'zai-org/GLM-5']],
+    ['kimi', ['kimi-k3.1-pro', 'moonshotai/Kimi-K3', 'moonshot-v1-128k']],
+    ['qwen', ['qwen4-max', 'qwen/qwen3-coder', 'qwq-plus']],
+    ['minimax', ['minimax/minimax-m4', 'MiniMax-M3']],
+    ['hunyuan', ['hy4.1-flash', 'tencent/Hy4', 'hunyuan-turbo']],
+    ['doubao', ['doubao-seed-2-1-pro-260915', 'bytedance/seed-oss-36b']],
+    ['mimo', ['mimo-v2.6-pro', 'xiaomi/mimo-v2.6-flash']],
+    ['grok', ['grok-4.7', 'x-ai/grok-code-fast-1']],
+    ['meta', ['llama-4-maverick', 'meta/muse-ember-1.1']],
+    ['mistral', ['mistral-medium-3.5', 'devstral-2512', 'codestral-latest']],
+    ['other', ['zed-unknown', 'hyperion-1', 'unknown', 'pseudo1']],
+  ])('%s', (vendor, models) => {
+    expect(models.map((model) => [model, vendorOfModel(model)])).toEqual(models.map((model) => [model, vendor]));
+  });
 
-it('Codex、Antigravity 按工具本身归厂商，不看模型名', () => {
-  expect(usageToolId('codex', 'claude-opus-5-5')).toBe('codex');
-  expect(usageToolId('antigravity', 'gpt-oss')).toBe('gemini');
-});
+  it('只看模型本身，不被中转的名字带偏；模型名认不出时才看提供方', () => {
+    expect(vendorOfModel('openai-compatible/qwen3-max')).toBe('qwen');
+    expect(vendorOfModel('openrouter/moonshotai/kimi-k3')).toBe('kimi');
+    expect(vendorOfModel('ollama/some-model')).toBe('other');
+    expect(vendorOfModel('openai-compatible/some-model')).toBe('other');
+    expect(vendorOfModel('anthropic/some-model')).toBe('claude');
+  });
 
-it('Zed 的模型按名字归厂商', () => {
-  expect([
-    'deepseek/deepseek-v4-flash', 'deepseek-v4-pro', 'claude-sonnet-4-6', 'anthropic/claude-x', 'gpt-5.5', 'gpt-6-luna',
-    'openai/o4-mini', 'o3', 'gpt-5.3-codex', 'gemini-3.1-pro-preview', 'google/gemma-3', 'qwen/qwen3-coder', 'zed-unknown',
-  ].map(vendorOfModel)).toEqual([
-    'deepseek', 'deepseek', 'claude', 'claude', 'codex', 'codex',
-    'codex', 'codex', 'codex', 'gemini', 'gemini', 'other', 'other',
-  ]);
-  expect(usageToolId('zed', 'deepseek/deepseek-v4-flash')).toBe('deepseek');
+  it('同一个模型不管从哪个客户端来都归同一家；认不出的名字才按客户端', () => {
+    for (const tool of ['claude', 'codex', 'antigravity', 'zed', 'dsh'] as const) {
+      expect(usageToolId(tool, 'claude-opus-5-5')).toBe('claude');
+      expect(usageToolId(tool, 'glm-5')).toBe('glm');
+    }
+    expect(['claude', 'codex', 'antigravity', 'zed', 'dsh'].map((tool) => usageToolId(tool as never, 'internal-name')))
+      .toEqual(['other', 'codex', 'gemini', 'other', 'other']);
+  });
+
+  it('每家的编号、名称、颜色不重复', () => {
+    for (const key of ['id', 'name', 'color', 'pricePrefix'] as const) {
+      expect(new Set(VENDORS.map((vendor) => vendor[key])).size).toBe(VENDORS.length);
+    }
+  });
 });

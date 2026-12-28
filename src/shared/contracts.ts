@@ -1,14 +1,21 @@
 // 界面（渲染进程）和主进程之间的数据结构。由主控 Claude 定死（第 01 轮 PLAN.md 2.3；第 02 轮 plan/02-frosted-glass/PLAN.md 2.3）。
 // 第二期的字段都已接上数据；某一家没有的，值为 null / 空数组。
 
-export type ProviderId = 'claude' | 'codex' | 'gemini' | 'deepseek';
+import type { VendorId } from './vendors';
+
+export type ProviderId = 'claude' | 'codex' | 'gemini' | 'deepseek' | 'grok' | 'kimi' | 'glm' | 'minimax';
 /** 产生用量和活跃会话的 Agent 客户端 / Harness。 */
-export type HarnessId = 'claude' | 'codex' | 'antigravity' | 'zed' | 'dsh';
+export type HarnessId = 'claude' | 'codex' | 'antigravity' | 'zed' | 'dsh' | 'grok' | 'kimi' | 'glm' | 'minimax';
 export type DockOrientation = 'right' | 'top';
 export type DockEdge = 'left' | 'right' | 'top' | 'bottom';
 export type DockLayerMode = 'topmost' | 'appbar' | 'autohide';
 
-export const PROVIDER_IDS: readonly ProviderId[] = ['claude', 'codex', 'gemini', 'deepseek'];
+/**
+ * 已经接好、能在设置里选的。Kimi、GLM、MiniMax 只预留了名称、图标和接口，不在这里就哪都不显示、也不查。
+ * 接一家要做三件事：在 core-host/index.ts 填上 harnesses（用量）和 harnessQuota（额度），把 id 加到这里，
+ * 再加进 DEFAULT_SETTINGS 的 order 和 shown（默认 false）。
+ */
+export const PROVIDER_IDS: readonly ProviderId[] = ['claude', 'codex', 'gemini', 'deepseek', 'grok'];
 
 export interface QuotaWindow {
   /** 剩余百分比 0–100；不知道就是 null。过了重置时间、又没读到新数据时按 100。 */
@@ -65,7 +72,7 @@ export interface ProviderCard {
   displayName: string;
   /** 套餐名，绝不含账号、邮箱（C-001）。 */
   plan: string | null;
-  /** 读到了额度却没有这个字段 = 这个套餐没有 5 小时限制（Codex 的 Pro、Pro Lite 等，第 17 轮）：界面不画内圈。 */
+  /** 读到了额度却没有这个字段 = 这个套餐没有 5 小时限制（Grok、Codex 的 Pro、Pro Lite 等，第 17 轮）：界面不画内圈。 */
   fiveHour?: QuotaWindow;
   week?: QuotaWindow;
   /** 只有 DeepSeek。 */
@@ -157,7 +164,7 @@ export interface Settings {
   dockDisplayId: number | null;
   layer: DockLayerMode;
   order: ProviderId[];
-  shown: Record<ProviderId, boolean>;
+  shown: Partial<Record<ProviderId, boolean>>;
   deepseekIntervalMinutes: DeepSeekInterval;
   autostart: boolean;
   /** 玻璃透明度 40–100，每档 5，默认 80（R-013）。叠色 = (100 − 透明度) ÷ 100。 */
@@ -182,8 +189,9 @@ export const DEFAULT_SETTINGS: Settings = {
   dockPosition: null,
   dockDisplayId: null,
   layer: 'topmost',
-  order: ['claude', 'codex', 'gemini', 'deepseek'],
-  shown: { claude: true, codex: true, gemini: true, deepseek: true },
+  order: ['claude', 'codex', 'gemini', 'deepseek', 'grok'],
+  // 后加的厂商默认不显示，要用的在设置里打开
+  shown: { claude: true, codex: true, gemini: true, deepseek: true, grok: false },
   deepseekIntervalMinutes: 60,
   autostart: false,
   glassTransparency: 80,
@@ -226,11 +234,8 @@ export interface InitialState {
 // ---------------- 第二期：仪表盘（R-008）和价格（R-010、R-011） ----------------
 // 方案 plan/04-dashboard/PLAN.md 2.2、2.3。日期一律是本机时区的「YYYY-MM-DD」。
 
-/**
- * 仪表盘里「按厂商」按模型厂商分：claude = Claude，codex = GPT，gemini = Gemini（Antigravity），deepseek = DeepSeek，other = 其他。
- * Zed / DSH 的用量按模型名归到对应厂商（core/analytics/vendor.ts）。
- */
-export type UsageToolId = 'claude' | 'codex' | 'gemini' | 'deepseek' | 'other';
+/** 仪表盘里「按厂商」的一组：模型厂商（名单见 shared/vendors.ts），认不出的是 other。 */
+export type UsageToolId = VendorId | 'other';
 export type TrendGroupBy = 'tool' | 'harness' | 'model';
 export type TrendChartType = 'bars' | 'line';
 export type TrendRange = '7d' | '30d' | '90d' | '1y' | 'all' | 'custom';
@@ -369,6 +374,10 @@ export interface ModelPriceRow {
   longContext: { threshold: number; per1M: { input: number; output: number; cacheRead: number | null } } | null;
   /** 手填过、而价格表里也有这个模型时为 true（编辑区显示「恢复 LiteLLM 的单价」，否则「删掉手填的单价」）。 */
   hasCatalogPrice: boolean;
+  /** 分高峰、低谷计价时为 true：per1M 是高峰价，低谷减半。 */
+  offPeak: boolean;
+  /** 价格表里最近一次变价：until（ISO 时间）之前的用量仍按这个旧价算；没变过、手填的为 null。 */
+  priceChange: { until: string; per1M: NonNullable<ModelPriceRow['per1M']> } | null;
   /** 这个模型出现过的外接通道（如 commandcode、zed.dev），用于提示该模型走过第三方/外接 API。 */
   channels?: string[];
 }
@@ -499,6 +508,8 @@ export interface TokenDockApi {
   syncPricing(): Promise<PricingState>;
   /** per1M 为 null 时删掉手填的单价。 */
   setPriceOverride(model: string, per1M: ModelPriceRow['per1M']): Promise<PricingState>;
+  /** 不再保留这个模型以前的旧价，全部用量改按现价算（价格表更正错价时用）。 */
+  clearPriceChanges(model: string): Promise<PricingState>;
   /** 价格表更新或手填单价变了以后通知（仪表盘、设置据此重查）。 */
   onPricingChanged(cb: () => void): () => void;
   /** 设置窗口里要打开哪一页（从仪表盘的「去设置里填单价」来）。 */
@@ -573,6 +584,7 @@ export const IPC = {
   getPricing: 'pricing:get',
   syncPricing: 'pricing:sync',
   setPriceOverride: 'pricing:setOverride',
+  clearPriceChanges: 'pricing:clearChanges',
   pricingChanged: 'pricing:changed',
   settingsTab: 'settings:tab',
   getClaudePlugin: 'claudePlugin:get',

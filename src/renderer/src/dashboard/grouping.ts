@@ -1,5 +1,6 @@
 // 按家成块（R-039、R-041）：柱子、图例、圆环、列表共用的显示顺序。
 import type { TrendGroupBy, UsageToolId } from '@shared/contracts';
+import { VENDORS } from '@shared/vendors';
 
 /** 级别表里查一个模型：只认自有键（模型名叫 constructor、toString 时不取到原型上的东西；审查第 1 轮第 2 条）。 */
 export function tierOf<T>(tiers: Readonly<Record<string, T>>, id: string): T | undefined {
@@ -7,7 +8,7 @@ export function tierOf<T>(tiers: Readonly<Record<string, T>>, id: string): T | u
 }
 
 /** 家的合计相同时的先后。 */
-export const FAMILY_ORDER: readonly UsageToolId[] = ['claude', 'codex', 'gemini', 'deepseek', 'other'];
+export const FAMILY_ORDER: readonly UsageToolId[] = [...VENDORS.map(({ id }) => id), 'other'];
 
 export interface FamilyGroup<T> {
   tool: UsageToolId;
@@ -17,7 +18,7 @@ export interface FamilyGroup<T> {
 }
 
 /**
- * 家按 value 合计从多到少（同值按 Claude、GPT、Gemini、DeepSeek、其他）；
+ * 家按 value 合计从多到少（同值按 FAMILY_ORDER）；
  * 按模型时家里按级别 rank 从小到大（不在级别表里的排在本家最后，再按 token 从多到少、名字）。
  * 按模型时归家统一用级别表里的厂商（颜色和分组同一个厂商），不在表里的用这一项自己的 tool。
  */

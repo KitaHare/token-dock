@@ -3,7 +3,7 @@ import type {
   TrendBar, TrendGroupBy, TrendsData, TrendsQuery, UsageToolId,
 } from '../../shared/contracts';
 import { countRangeDays, parseLocalDate, sanitizeCustomRange } from '../../shared/date-range';
-import type { UsageStore } from '../storage/usage-store';
+import type { PriceSplit, UsageStore } from '../storage/usage-store';
 import type { PricingLookup, Tool } from '../types';
 import { rankModelTiers } from './model-tiers';
 import { usageToolId } from './vendor';
@@ -40,7 +40,17 @@ interface BreakdownTotals extends UsageTotals {
   toolTokens: Map<UsageToolId, number>;
 }
 
-/** @internal 把每个时间桶、工具、模型和长上下文档位的用量按当前价格折算。 */
+/** 单价分几档的模型：换过价、有长上下文阶梯、分高峰低谷。 */
+function priceSplits(pricing: PricingLookup | null, models: readonly { tool: Tool; model: string }[]): PriceSplit[] {
+  if (pricing === null) return [];
+  return models.flatMap(({ tool, model }) => {
+    const periods = pricing.periods(model);
+    const flat = periods.length === 1 && periods[0]!.threshold === null && !periods[0]!.offPeak;
+    return flat ? [] : [{ tool, model, periods }];
+  });
+}
+
+/** @internal 把每个时间桶、工具、模型和计价档位的用量按各自的单价折算。 */
 export function priceUsageBuckets(
   store: UsageStore,
   boundaries: readonly number[],
@@ -57,14 +67,11 @@ export function priceUsageBuckets(
   const read = <T>(what: unknown, compute: () => T): T =>
     past ? store.cachedPast(JSON.stringify([boundaries, geminiIncluded, what]), to, compute) : compute();
   const models = read('models', () => store.usageModels(scope));
-  const thresholds = pricing === null ? [] : models.flatMap(({ tool, model }) => {
-    const threshold = pricing.threshold(tool, model);
-    return threshold === null ? [] : [{ tool, model, threshold }];
-  });
-  return read(thresholds, () => store.usageByBucket(scope, boundaries, thresholds, models)).map(({ bucket, tool, model, longContext, events, ...counts }) => ({
+  const splits = priceSplits(pricing, models);
+  return read(splits, () => store.usageByBucket(scope, boundaries, splits, models)).map(({ bucket, tool, model, tier, events, ...counts }) => ({
     bucket, tool, model, events,
     tokens: counts.uncachedInput + counts.cacheWrite5m + counts.cacheWrite1h + counts.cacheRead + counts.output,
-    usd: pricing?.cost(tool, model, counts, longContext === 1) ?? null,
+    usd: pricing?.cost(model, counts, tier) ?? null,
   }));
 }
 
@@ -117,14 +124,10 @@ function buildChannelBreakdown(
   const channels = new Map<string, BreakdownTotals>();
   if (buckets.length === 0) return channels;
 
-  const models = store.usageModels(scope);
-  const thresholds = pricing === null ? [] : models.flatMap(({ tool, model }) => {
-    const threshold = pricing.threshold(tool, model);
-    return threshold === null ? [] : [{ tool, model, threshold }];
-  });
+  const splits = priceSplits(pricing, store.usageModels(scope));
 
   const explicitByTool = new Map<Tool, number>();
-  for (const row of store.usageByChannel(scope, thresholds)) {
+  for (const row of store.usageByChannel(scope, splits)) {
     const tokens = row.uncachedInput + row.cacheWrite5m + row.cacheWrite1h + row.cacheRead + row.output;
     if (tokens === 0) continue;
     const priced: PricedUsage = {
@@ -133,7 +136,7 @@ function buildChannelBreakdown(
       model: row.model,
       events: row.events,
       tokens,
-      usd: pricing?.cost(row.tool, row.model, row, row.longContext === 1) ?? null,
+      usd: pricing?.cost(row.model, row, row.tier) ?? null,
     };
     addBreakdown(channels, row.channel, priced);
     explicitByTool.set(row.tool, (explicitByTool.get(row.tool) ?? 0) + tokens);
@@ -147,7 +150,7 @@ function buildChannelBreakdown(
   for (const [tool, explicitTokens] of explicitByTool) {
     const totalForTool = harnesses.get(tool)?.tokens ?? 0;
     if (explicitTokens >= totalForTool) continue;
-    for (const row of store.usageNullChannelForTool(scope, tool, thresholds)) {
+    for (const row of store.usageNullChannelForTool(scope, tool, splits)) {
       const tokens = row.uncachedInput + row.cacheWrite5m + row.cacheWrite1h + row.cacheRead + row.output;
       if (tokens === 0) continue;
       const priced: PricedUsage = {
@@ -156,7 +159,7 @@ function buildChannelBreakdown(
         model: row.model,
         events: row.events,
         tokens,
-        usd: pricing?.cost(row.tool, row.model, row, row.longContext === 1) ?? null,
+        usd: pricing?.cost(row.model, row, row.tier) ?? null,
       };
       addBreakdown(channels, `direct:${tool}`, priced);
     }
@@ -246,7 +249,6 @@ export function getOverview({ store, pricing, now, gemini }: DashboardDeps): Ove
   const totals = emptyTotals();
   const byDate = new Map<string, UsageTotals>();
   const models = new Map<string, BreakdownTotals>();
-  const modelTools = new Map<string, Map<Tool, number>>();
   const tools = new Map<string, BreakdownTotals>();
   const harnesses = new Map<string, BreakdownTotals>();
   let messages = 0;
@@ -265,10 +267,6 @@ export function getOverview({ store, pricing, now, gemini }: DashboardDeps): Ove
     addBreakdown(models, id, usage);
     addBreakdown(tools, usageToolId(usage.tool, usage.model), usage);
     addBreakdown(harnesses, usage.tool, usage);
-    // 查价要原始工具，和按厂商合并后的图例分别累计。
-    const rawTokens = modelTools.get(id) ?? new Map<Tool, number>();
-    rawTokens.set(usage.tool, (rawTokens.get(usage.tool) ?? 0) + usage.tokens);
-    modelTools.set(id, rawTokens);
     messages += usage.events;
   }
   const channels = buildChannelBreakdown(store, { from: first.getTime(), to: tomorrow, geminiIncluded: gemini.included }, pricing, buckets, harnesses);
@@ -293,7 +291,7 @@ export function getOverview({ store, pricing, now, gemini }: DashboardDeps): Ove
   });
   const byModel = breakdownItems(models, totals.tokens);
   const modelTiers = rankModelTiers(byModel.filter(({ tokens }) => tokens > 0).map(({ id, tool, tokens }) => {
-    const price = isUnknownModel(id) ? null : pricing.resolve(mostUsedTool(modelTools.get(id)!), id)?.price.base ?? null;
+    const price = isUnknownModel(id) ? null : pricing.resolve(id)?.price.base ?? null;
     return { id, tool, tokens, price };
   }));
   const top = byModel[0];

@@ -21,7 +21,7 @@ function snapshot(codex: 'prolite' | 'plus') {
     ? { provider: 'codex' as const, plan: 'Pro Lite', seenAt: now - 60_000, fiveHour: null, week: { usedPercent: 14, resetsAt: now + 50 * H } }
     : { provider: 'codex' as const, plan: 'Plus', seenAt: now - 60_000, fiveHour: { usedPercent: 73, resetsAt: now + 2 * H }, week: { usedPercent: 14, resetsAt: now + 50 * H } };
   const states: ProviderState[] = [{ provider: 'codex', reading, status: ok, lastAttemptAt: now }];
-  const settings = { order: DEFAULT_SETTINGS.order, shown: { claude: false, codex: true, gemini: false, deepseek: false } };
+  const settings = { order: DEFAULT_SETTINGS.order, shown: { claude: false, codex: true, gemini: false, deepseek: false, grok: false } };
   return buildSnapshot({
     now, settings, states, metrics: null, backfillPercent: null,
     resets: { codex: { provider: 'codex', count: 1, expiresAt: [now + 24 * H], seenAt: now } },
@@ -89,7 +89,7 @@ describe('Claude 只读到一个窗口、好久没用且已过重置时间（审
     { name: '只有 5 小时', fiveHour: reset, week: null },
   ])('$name：悬停卡和读屏里「按满额显示」各只出现一次', ({ fiveHour, week }) => {
     const reading = { provider: 'claude' as const, plan: 'Pro', seenAt: now - 2 * H, fiveHour, week };
-    const settings = { order: DEFAULT_SETTINGS.order, shown: { claude: true, codex: false, gemini: false, deepseek: false } };
+    const settings = { order: DEFAULT_SETTINGS.order, shown: { claude: true, codex: false, gemini: false, deepseek: false, grok: false } };
     const snap = buildSnapshot({ now, settings, states: [{ provider: 'claude', reading, status: ok, lastAttemptAt: now }], metrics: null, backfillPercent: null });
     const claude = snap.providers[0]!;
     expect(claude.notice?.text).toContain('按满额显示');

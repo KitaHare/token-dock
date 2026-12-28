@@ -2,9 +2,12 @@
 // 取值见 DESIGN.md 第 1 节「仪表盘图表配色」，算法照设计定稿 design/21-dashboard-share/draft-2/palette.js。
 import { tierOf } from './grouping';
 import type { HarnessId, TrendGroupBy, UsageToolId } from '@shared/contracts';
+import { VENDOR_STYLES } from '@shared/vendors';
 
-export const TOOL_NAMES: Record<UsageToolId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek', other: '其他' };
-export const TOOL_COLORS: Record<UsageToolId, string> = { claude: '#d97757', codex: '#10a37f', gemini: '#9b72f2', deepseek: '#4d6bfe', other: '#8a8f98' };
+const styleOf = <K extends 'name' | 'color'>(key: K) =>
+  Object.fromEntries(Object.entries(VENDOR_STYLES).map(([id, style]) => [id, style[key]])) as Record<UsageToolId, string>;
+export const TOOL_NAMES = styleOf('name');
+export const TOOL_COLORS = styleOf('color');
 
 export const HARNESS_NAMES: Record<HarnessId, string> = {
   claude: 'Claude Code',
@@ -12,6 +15,10 @@ export const HARNESS_NAMES: Record<HarnessId, string> = {
   antigravity: 'Antigravity',
   dsh: 'DSH',
   zed: 'Zed',
+  grok: 'Grok Build',
+  kimi: 'Kimi Code',
+  glm: 'ZCode',
+  minimax: 'MiniMax Code',
 };
 export const HARNESS_COLORS: Record<HarnessId, string> = {
   claude: '#d97757',
@@ -19,6 +26,10 @@ export const HARNESS_COLORS: Record<HarnessId, string> = {
   antigravity: '#9b72f2',
   dsh: '#4d6bfe',
   zed: '#38bdf8',
+  grok: '#607185',
+  kimi: '#e64f9c',
+  glm: '#0cb6c9',
+  minimax: '#e1383a',
 };
 
 // 日志里没写通道的用量。Claude Code、Codex 可能接了别家的 API（如 CC Switch），日志看不出来，所以写「默认」，不写「官方」
@@ -28,6 +39,10 @@ const DIRECT_CHANNEL_NAMES: Record<string, string> = {
   'direct:antigravity': 'Antigravity 默认',
   'direct:dsh': 'DSH 默认',
   'direct:zed': 'Zed 默认',
+  'direct:grok': 'Grok Build 默认',
+  'direct:kimi': 'Kimi Code 默认',
+  'direct:glm': 'ZCode 默认',
+  'direct:minimax': 'MiniMax Code 默认',
   'zed.dev': 'Zed 托管',
 };
 
@@ -37,6 +52,10 @@ const DIRECT_CHANNEL_COLORS: Record<string, string> = {
   'direct:antigravity': '#9b72f2',
   'direct:dsh': '#4d6bfe',
   'direct:zed': '#38bdf8',
+  'direct:grok': '#607185',
+  'direct:kimi': '#e64f9c',
+  'direct:glm': '#0cb6c9',
+  'direct:minimax': '#e1383a',
   'zed.dev': '#38bdf8',
 };
 
@@ -52,17 +71,6 @@ export function channelColor(id: string): string {
   for (let i = 0; i < id.length; i++) hash = ((hash << 5) - hash + id.charCodeAt(i)) | 0;
   return EXTERNAL_CHANNEL_PALETTE[Math.abs(hash) % EXTERNAL_CHANNEL_PALETTE.length]!;
 }
-
-/** 各家品牌色的 OKLCH（明度、彩度、色相），由 TOOL_COLORS 换算。 */
-const OKLCH: Record<UsageToolId, readonly [number, number, number]> = {
-  claude: [0.672, 0.131, 38.8],
-  codex: [0.637, 0.124, 169.5],
-  gemini: [0.651, 0.185, 295.6],
-  deepseek: [0.592, 0.22, 269.6],
-  other: [0.649, 0.015, 262.4],
-};
-/** 越浅色相越往旁边偏：Claude 橙 → 琥珀，GPT 绿 → 黄绿，Gemini 紫 → 兰紫，DeepSeek 蓝 → 天蓝。 */
-const HUE_DRIFT: Record<UsageToolId, number> = { claude: 28, codex: -30, gemini: 16, deepseek: -32, other: 0 };
 
 /** 上色要用的级别信息（后端 ModelTier 的一部分）。 */
 export interface TierColorInfo {
@@ -80,14 +88,14 @@ export interface TierColorInfo {
  */
 export function ladderColor(tool: UsageToolId, pos: number, steps: number, priced = true): string {
   if (steps <= 0) return TOOL_COLORS[tool];
-  const [L, C, h] = OKLCH[tool];
+  const { oklch: [L, C, h], hueDrift } = VENDOR_STYLES[tool];
   const t = Math.min(1, Math.max(0, pos));
   const span = Math.min(0.38, 0.085 * steps);
   const top = Math.max(0.52, L - span * 0.3);
   const bottom = Math.min(0.93, top + span);
   const l = top + (bottom - top) * t;
   const c = C * (1 - 0.45 * t) * (priced ? 1 : 0.45);
-  const hue = h + HUE_DRIFT[tool] * t;
+  const hue = h + hueDrift * t;
   return `oklch(${l.toFixed(3)} ${c.toFixed(3)} ${hue.toFixed(1)})`;
 }
 

@@ -27,15 +27,15 @@ const states: ProviderState[] = [
 ];
 const metrics: DockMetrics = {
   todayTokens: 189_800_000,
-  todayByTool: { claude: 41_200_000, codex: 144_500_000, antigravity: 4_100_000, zed: 0, dsh: 0 },
-  monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 96_300_000, zed: 0, dsh: 0 },
-  activeSessions: { total: 2, byTool: { claude: 1, codex: 1, antigravity: 0, zed: 0, dsh: 0 } },
+  todayByTool: { claude: 41_200_000, codex: 144_500_000, antigravity: 4_100_000, zed: 0, dsh: 0, grok: 0, kimi: 0, glm: 0, minimax: 0 },
+  monthByTool: { claude: 1_370_000_000, codex: 3_080_000_000, antigravity: 96_300_000, zed: 0, dsh: 0, grok: 0, kimi: 0, glm: 0, minimax: 0 },
+  activeSessions: { total: 2, byTool: { claude: 1, codex: 1, antigravity: 0, zed: 0, dsh: 0, grok: 0, kimi: 0, glm: 0, minimax: 0 } },
   tokensPerSecond: 98,
   todayCost: { usd: 86.2, unpricedModels: ['codex-auto-review'], unknownTokens: 0 },
-  todayCostByTool: { claude: 18.4, codex: 67.38, antigravity: 0.42, zed: 0, dsh: 0 },
-  monthCostByTool: { claude: 612.3, codex: 401.95, antigravity: 9.87, zed: 0, dsh: 0 },
-  todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [] },
-  monthUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [] },
+  todayCostByTool: { claude: 18.4, codex: 67.38, antigravity: 0.42, zed: 0, dsh: 0, grok: 0, kimi: 0, glm: 0, minimax: 0 },
+  monthCostByTool: { claude: 612.3, codex: 401.95, antigravity: 9.87, zed: 0, dsh: 0, grok: 0, kimi: 0, glm: 0, minimax: 0 },
+  todayUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [], grok: [], kimi: [], glm: [], minimax: [] },
+  monthUnpricedByTool: { claude: [], codex: [], antigravity: [], zed: [], dsh: [], grok: [], kimi: [], glm: [], minimax: [] },
 };
 const session = (over: Partial<ActiveSession> = {}): ActiveSession => ({
   sessionId: 's1', title: 'TokenDock 第二期方案', startedAt: new Date(now - H).toISOString(), modelsCount: 2, primaryModel: 'claude-opus-5-5',
@@ -70,7 +70,7 @@ describe('快照（第二期）', () => {
     const at = (ms: number) => new Date(now - ms).toISOString();
     const claude = Array.from({ length: 7 }, (_, i) => session({ sessionId: `c${i}`, lastActiveAt: at(1_000 * (i + 1)), tokensPerSecond: i === 3 ? 40 : 0 }));
     const snap = buildSnapshot({
-      now, settings: DEFAULT_SETTINGS, states, metrics: { ...metrics, activeSessions: { total: 9, byTool: { claude: 7, codex: 1, antigravity: 1, zed: 0, dsh: 0 } } },
+      now, settings: DEFAULT_SETTINGS, states, metrics: { ...metrics, activeSessions: { total: 9, byTool: { claude: 7, codex: 1, antigravity: 1, zed: 0, dsh: 0, grok: 0, kimi: 0, glm: 0, minimax: 0 } } },
       backfillPercent: null, geminiIncluded: true, geminiSessionsIncluded: true,
       sessions: {
         claude: { total: 7, list: claude },
@@ -157,8 +157,8 @@ describe('数据核心的查询和价格（第二期）', () => {
     };
     const state: PricingState = { source: 'litellm', lastSyncedAt: null, lastError: null, syncing: false, catalogSize: 7179, rows: [] };
     const pricing = {
-      load: vi.fn(async () => {}), syncIfDue: vi.fn(async () => ({ changed: false })), setOverride: vi.fn(), state: vi.fn(() => state),
-      resolve: () => null, threshold: () => null, cost: () => null, contextLimit: () => null,
+      load: vi.fn(async () => {}), syncIfDue: vi.fn(async () => ({ changed: false })), setOverride: vi.fn(), clearPriceChanges: vi.fn(), state: vi.fn(() => state),
+      resolve: () => null, periods: () => [{ until: null, threshold: null, offPeak: false }], cost: () => null, contextLimit: () => null,
     } satisfies Pricing;
     const analytics = {
       overview: vi.fn(() => ({ totalTokens: 1 }) as never), trends: vi.fn(() => ({ granularity: 'day' }) as never),
@@ -219,10 +219,11 @@ describe('数据核心的查询和价格（第二期）', () => {
     let rate = 1e-6;
     const pricing = {
       load: vi.fn(async () => {}), syncIfDue: vi.fn(async () => ({ changed: false })),
+      clearPriceChanges: vi.fn(),
       setOverride: vi.fn((_model: string, r: { input: number } | null) => { if (r) rate = r.input; }),
       state: vi.fn((): PricingState => ({ source: 'litellm', lastSyncedAt: null, lastError: null, syncing: false, catalogSize: 0, rows: [] })),
-      resolve: () => null, threshold: () => null, contextLimit: () => null,
-      cost: (_tool: string, _model: string, c: { uncachedInput: number }) => c.uncachedInput * rate,
+      resolve: () => null, periods: () => [{ until: null, threshold: null, offPeak: false }], contextLimit: () => null,
+      cost: (_model: string, c: { uncachedInput: number }) => c.uncachedInput * rate,
     } satisfies Pricing;
     const analytics = { overview: vi.fn(), trends: vi.fn(), share: vi.fn(), usedModels: vi.fn(() => []), sessions: vi.fn(() => ({ total: 0, list: [] })) } as unknown as Analytics;
     const emitted: ReturnType<typeof buildSnapshot>[] = [];

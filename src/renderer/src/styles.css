@@ -12,6 +12,10 @@
   --codex: #10a37f;
   --gemini: #9b72f2;
   --deepseek: #4d6bfe;
+  --grok: #c5d0e0;
+  --kimi: #e64f9c;
+  --glm: #0cb6c9;
+  --minimax: #f0a04b; /* 品牌色是红的，和额度告急的 --low 分不清，换成橙黄 */
   --low: #f25a55;
   --fs-s: 12px;
   --fs-m: 13px;

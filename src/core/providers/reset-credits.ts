@@ -55,7 +55,7 @@ export function parseCodexResetCredits(result: unknown, now: number): { count: n
 
 export interface ResetCreditServiceDeps {
   store: Pick<UsageStore, 'saveResetCredits' | 'latestResetCredits'>;
-  sources: Record<QuotaProvider, ResetSource | null>;
+  sources: Partial<Record<QuotaProvider, ResetSource | null>>;
   now: () => number;
   log?: (line: string) => void;
 }

@@ -3,21 +3,29 @@ import type { ActiveSession, DeepSeekInterval, GlassFallbackReason, ProviderCard
 import { formatMoney, formatPercent, formatRemaining, formatTokens, formatUsd } from '@shared/format';
 import { agoText, resetText, updatedText } from '@shared/time-text';
 
-export const NAMES: Record<ProviderId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek' };
+export const NAMES: Record<ProviderId, string> = { claude: 'Claude', codex: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek', grok: 'Grok', kimi: 'Kimi', glm: 'GLM', minimax: 'MiniMax' };
 export const SETTING_NAMES: Record<ProviderId, string> = {
   claude: 'Claude（Claude Code）',
   codex: 'GPT（Codex）',
   gemini: 'Gemini（Antigravity）',
   deepseek: 'DeepSeek（API 余额）',
+  grok: 'Grok（Grok Build）',
+  kimi: 'Kimi（Kimi Code）',
+  glm: 'GLM（ZCode）',
+  minimax: 'MiniMax（MiniMax Code）',
 };
 /** 数据从哪个工具来。 */
-export const SOURCE_TOOL: Record<ProviderId, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Antigravity', deepseek: 'DeepSeek' };
+export const SOURCE_TOOL: Record<ProviderId, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Antigravity', deepseek: 'DeepSeek', grok: 'Grok Build', kimi: 'Kimi Code', glm: 'ZCode', minimax: 'MiniMax Code' };
 
 export const LOADING_TEXT: Record<ProviderId, string> = {
   claude: '正在读取额度与今日用量。',
   codex: '正在读取额度与今日用量。',
   gemini: '正在连接本机 Antigravity 读取额度。',
   deepseek: '正在查询 API 余额。',
+  grok: '正在通过 Grok Build 查询额度，约需 20 秒。',
+  kimi: '正在读取额度与今日用量。',
+  glm: '正在读取额度与今日用量。',
+  minimax: '正在读取额度与今日用量。',
 };
 
 const IS_MAC_UI = typeof window !== 'undefined' && window.tokendock?.platform === 'darwin';

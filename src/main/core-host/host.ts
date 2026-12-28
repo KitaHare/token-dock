@@ -23,6 +23,7 @@ export interface Pricing extends PricingLookup {
   load(): Promise<void>;
   syncIfDue(force?: boolean): Promise<{ changed: boolean }>;
   setOverride(model: string, rates: PriceRates | null): void;
+  clearPriceChanges(model: string): void;
   state(used: { tool: Tool; model: string; tokens: number; channels?: string[] }[]): PricingState;
 }
 
@@ -52,6 +53,8 @@ export interface HostDeps {
   zed?: { poll(): Promise<{ activityChanged: boolean }> };
   /** DeepSeek Harness（DSH）的会话日志（~/.dsh/sessions）。 */
   dsh?: { poll(): Promise<{ activityChanged: boolean }> };
+  /** 其他厂商自家客户端的用量，每家一个导入器。 */
+  harnesses?: Partial<Record<Tool, { poll(): Promise<{ activityChanged: boolean }> }>>;
   resets?: Pick<ResetCreditService, 'tick' | 'latest'>;
   /** 价格表或手填单价变了（主进程转告仪表盘、设置重查）。 */
   pricingChanged?: () => void;
@@ -64,6 +67,7 @@ export const ANTIGRAVITY_EVERY_MS = 5_000;
 export const CODEX_TITLES_EVERY_MS = 30_000;
 export const ZED_EVERY_MS = 15_000;
 export const DSH_EVERY_MS = 5_000;
+export const HARNESS_EVERY_MS = 5_000;
 const PLAN_CHECK_EVERY_MS = 60_000;
 const SLOW_CHECK_EVERY_MS = 60_000;
 const DAY_MS = 24 * 60 * 60_000;
@@ -73,9 +77,11 @@ const MINUTE = 60 * SECOND;
 /** Claude 或 Codex 有运行中的会话时每 3 秒读一次新日志，空闲时每 15 秒一次。 */
 export const POLL_BUSY_MS = 3 * SECOND;
 export const POLL_IDLE_MS = 15 * SECOND;
-/** 额度多久查一次：本地文件便宜，15 秒；Antigravity 本机服务 60 秒；DeepSeek 按设置。 */
+/** 额度多久查一次：本地文件便宜，15 秒；DeepSeek 按设置。 */
 // 需求第 8 节：额度每 15–30 秒自动重读（审查第 1 轮第 14 条：Gemini 原来是 60 秒）
-export const QUOTA_EVERY_MS: Record<Exclude<ProviderId, 'deepseek'>, number> = { claude: 15 * SECOND, codex: 15 * SECOND, gemini: 20 * SECOND };
+export const QUOTA_EVERY_MS: Partial<Record<ProviderId, number>> = { claude: 15 * SECOND, codex: 15 * SECOND, gemini: 20 * SECOND };
+/** 上面没列的（Grok 等）要连到厂商那边查，隔久一点：Grok 每次还要启动它的命令行、等 10–20 秒。 */
+export const HARNESS_QUOTA_EVERY_MS = 15 * MINUTE;
 export const TICK_MS = 3 * SECOND;
 /**
  * 没有新数据时多久重算一次小条统计：会话从运行中变空闲这类随时间变的数靠它更新。
@@ -114,6 +120,7 @@ export class CoreHost {
   private lastCodexTitles = 0;
   private lastZed = 0;
   private lastDsh = 0;
+  private lastHarnesses = 0;
   private lastPlanCheck = -Infinity;
   private lastSlowCheck = -Infinity;
   private nextSnapshotTransitionAt = Infinity;
@@ -121,6 +128,7 @@ export class CoreHost {
   private codexTitlesReading: Promise<void> | null = null;
   private zedReading: Promise<void> | null = null;
   private dshReading: Promise<void> | null = null;
+  private harnessesReading: Promise<void> | null = null;
   private sessions: Partial<Record<Tool, { total: number; list: ActiveSession[] }>> = {};
   private lastMetricsAt = -Infinity;
   private paused = false;
@@ -165,6 +173,7 @@ export class CoreHost {
       void this.readCodexTitles();
       void this.readZed();
       void this.readDsh();
+      void this.readHarnesses();
       if (!this.paused) this.timer ??= setInterval(() => void this.tick(), TICK_MS);
       this.backfillDone = this.backfill();
     });
@@ -229,15 +238,17 @@ export class CoreHost {
     this.emit();
   }
 
-  /** 立即刷新：读新日志 + 查所有显示的家（含 DeepSeek）。ok=false 表示有的这次没读到。 */
+  /** 立即刷新：读新日志 + 查所有显示的家（含 DeepSeek）。ok=false 表示有的这次没读到。Grok 的额度慢，查完自己出数，这里不等。 */
   async refreshNow(): Promise<boolean> {
+    const shownNow = this.shownProviders();
+    if (shownNow.includes('grok')) void this.refreshQuota(['grok']);
     await Promise.all([
-      this.poll(), this.refreshQuota(this.shownProviders()), this.readAntigravity(true), this.readCodexTitles(), this.readZed(), this.readDsh(), this.deps.resets?.tick(true),
+      this.poll(), this.refreshQuota(shownNow.filter((id) => id !== 'grok')), this.readAntigravity(true), this.readCodexTitles(), this.readZed(), this.readDsh(), this.readHarnesses(), this.deps.resets?.tick(true),
     ]);
     this.computeMetrics();
     this.emit();
     const shown = new Set(this.shownProviders());
-    return this.deps.quota.states().filter((s) => shown.has(s.provider)).every((s) => s.status.ok);
+    return this.deps.quota.states().filter((s) => s.provider !== 'grok' && shown.has(s.provider)).every((s) => s.status.ok);
   }
 
   /** 定时：到点的才做。 */
@@ -256,6 +267,7 @@ export class CoreHost {
     if (now - this.lastCodexTitles >= CODEX_TITLES_EVERY_MS) void this.readCodexTitles();
     if (now - this.lastZed >= ZED_EVERY_MS) void this.readZed();
     if (now - this.lastDsh >= DSH_EVERY_MS) void this.readDsh();
+    if (now - this.lastHarnesses >= HARNESS_EVERY_MS) void this.readHarnesses();
     if (now - this.lastSlowCheck >= SLOW_CHECK_EVERY_MS) {
       this.lastSlowCheck = now;
       void this.syncPricing(false);
@@ -340,6 +352,27 @@ export class CoreHost {
     return this.dshReading;
   }
 
+  private readHarnesses(): Promise<void> {
+    if (!this.fastDone) return Promise.resolve();
+    if (this.harnessesReading) return this.harnessesReading;
+    this.lastHarnesses = this.now();
+    // 各读各的，一家出错不影响别家
+    const reads = Object.entries(this.deps.harnesses ?? {}).map(async ([tool, harness]) => {
+      try {
+        return (await harness.poll()).activityChanged;
+      } catch (err) {
+        this.deps.log(`读 ${tool} 用量出错：${errorName(err)}`);
+        return false;
+      }
+    });
+    this.harnessesReading = Promise.all(reads).then((changed) => {
+      if (!changed.includes(true)) return;
+      this.computeMetrics();
+      this.emit();
+    }).finally(() => { this.harnessesReading = null; });
+    return this.harnessesReading;
+  }
+
   /** 价格表到点就下载（R-011）；换了新表：重算费用、出数、通知仪表盘和设置。 */
   private async syncPricing(force: boolean): Promise<void> {
     const pricing = this.deps.pricing;
@@ -373,8 +406,10 @@ export class CoreHost {
       case 'syncPricing':
         await this.syncPricing(true);
         return pricing.state(analytics.usedModels());
-      case 'setOverride': {
-        pricing.setOverride(q.model, perToken(q.per1M));
+      case 'setOverride':
+      case 'clearPriceChanges': {
+        if (q.kind === 'setOverride') pricing.setOverride(q.model, perToken(q.per1M));
+        else pricing.clearPriceChanges(q.model);
         this.computeMetrics();
         this.emit();
         this.deps.pricingChanged?.();
@@ -384,7 +419,7 @@ export class CoreHost {
   }
 
   private intervalOf(id: ProviderId): number {
-    return id === 'deepseek' ? this.settings.deepseekIntervalMinutes * MINUTE : QUOTA_EVERY_MS[id];
+    return id === 'deepseek' ? this.settings.deepseekIntervalMinutes * MINUTE : QUOTA_EVERY_MS[id] ?? HARNESS_QUOTA_EVERY_MS;
   }
 
   private shownProviders(): ProviderId[] {
@@ -455,6 +490,7 @@ export class CoreHost {
         codex: analytics.sessions('codex', now),
         antigravity: geminiSessions && geminiIncluded ? analytics.sessions('antigravity', now) : undefined,
         dsh: analytics.sessions('dsh', now),
+        ...Object.fromEntries(Object.keys(this.deps.harnesses ?? {}).map((tool) => [tool, analytics.sessions(tool as Tool, now)])),
       };
     } catch (err) {
       this.deps.log(`统计出错：${errorName(err)}`);
