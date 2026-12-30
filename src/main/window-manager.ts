@@ -2,7 +2,7 @@
 // 第 01 轮 PLAN.md 2.2；第 02 轮 plan/02-frosted-glass/PLAN.md 2.2；第 04 轮 plan/04-dashboard/PLAN.md 2.2；设计稿 design/draft-5、draft-8。
 import { release } from 'node:os';
 import { BrowserWindow, Menu, nativeTheme, powerMonitor, screen, systemPreferences, type MenuItemConstructorOptions, type WebContents } from 'electron';
-import type { AnchorRect, DashboardAction, DockEdge, DockOrientation, DockSnapshot, EdgeWindowMode, GlassStatus, HoverId, HoverState, ResizeEdge, Settings, SettingsTab, UpdateReveal, ViewName } from '../shared/contracts';
+import type { AnchorRect, DashboardAction, DockEdge, DockOrientation, DockSnapshot, EdgeWindowMode, GlassStatus, HoverId, HoverState, RefreshResult, ResizeEdge, Settings, SettingsTab, UpdateReveal, ViewName } from '../shared/contracts';
 import { AUTOHIDE_HIDE_DELAY, AUTOHIDE_SHOW_DELAY, CARD_WIDTH, DOCK_HEIGHT, DOCK_WIDTH, HOVER_HIDE_DELAY, SETTINGS_WIDTH, dockLayoutKey } from '../shared/layout';
 import { cardRect, clampDockRect, edgeHasSystemInset, edgeWindowRect, effectiveDockWorkArea, floatingDockRect, inHotZone, inSafeZone, inside, notifyCardRect, resizeDash, snapDockToEdge, snapPreviewRect, toPx, toPxAtOrigin, type Rect } from './geometry';
 import { queryMacChromeVisibility, type MacChromeVisibility } from './darwin/processes';
@@ -62,7 +62,7 @@ export interface WindowManagerDeps {
   /** 设置改了以后通知数据核心、开机自启等。 */
   onSettingsChanged(next: Settings, prev: Settings): void;
   onPowerRecovered?: () => void;
-  refreshNow(): Promise<{ ok: boolean }>;
+  refreshNow(): Promise<RefreshResult>;
   quit(): void;
   log(line: string): void;
   /** 托盘菜单要跟着设置变（勾选项）。 */

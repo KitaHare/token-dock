@@ -102,7 +102,7 @@ describe.skipIf(process.platform !== 'darwin' && process.platform !== 'win32')('
       load: (win, view) => { views.set(view, win as unknown as FakeWindow); },
       store: store as never,
       onSettingsChanged: vi.fn(),
-      refreshNow: vi.fn(async () => ({ ok: true })),
+      refreshNow: vi.fn(async () => ({ ok: true, pending: false })),
       quit: vi.fn(),
       log: vi.fn(),
       onMenuChanged: vi.fn(),

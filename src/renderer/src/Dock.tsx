@@ -300,8 +300,8 @@ export function Dock({ snapshot, settings, hoverId, updateAvailable }: {
   async function onRefresh() {
     if (refresh !== 'idle' || loading) return;
     setRefresh('busy');
-    const { ok } = await api.refreshNow();
-    setLive(ok ? '已刷新' : '已刷新，部分数据获取失败，悬停可查看详情');
+    const { ok, pending } = await api.refreshNow();
+    setLive(`已刷新${ok ? '' : '，部分数据获取失败，悬停可查看详情'}${pending ? '，Grok 额度还在查' : ''}`);
     setRefresh('done');
     setTimeout(() => setRefresh('idle'), 1000);
   }

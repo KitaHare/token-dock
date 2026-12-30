@@ -20,7 +20,7 @@ import { rawRequest } from '../net/raw-request';
 import { listAntigravityServers, readDeepSeekKey } from '../platform';
 import { setDeepSeekKeyInjected } from '../deepseek-key';
 import { readCodexRateLimits, setCodexClientVersion } from './codex-appserver';
-import { readGrokUsage } from './grok-usage';
+import { readGrokUsage, stopGrokUsage } from './grok-usage';
 import { CoreHost } from './host';
 import type { FromCore, ToCore } from './protocol';
 
@@ -143,12 +143,13 @@ port.on('message', (e: { data: ToCore }) => {
   if (msg.type === 'refresh' && host) {
     const id = msg.id;
     host.refreshNow().then(
-      (ok) => send({ type: 'refreshDone', id, ok }),
-      () => send({ type: 'refreshDone', id, ok: false }),
+      (result) => send({ type: 'refreshDone', id, ...result }),
+      () => send({ type: 'refreshDone', id, ok: false, pending: false }),
     );
   }
   if (msg.type === 'shutdown') {
     host?.stop();
+    stopGrokUsage();
     try {
       store?.close();
     } catch {

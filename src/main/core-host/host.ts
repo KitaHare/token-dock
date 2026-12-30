@@ -6,7 +6,7 @@ import type { QuotaService } from '../../core/providers/quota-service';
 import type { ResetCreditService } from '../../core/providers/reset-credits';
 import type { UsageStore } from '../../core/storage/usage-store';
 import type { PriceRates, PricingLookup, QuotaProvider, ResetCreditsReading, Tool } from '../../core/types';
-import type { ActiveSession, CustomDateRange, DockSnapshot, ModelPriceRow, OverviewData, PricingState, ProviderId, Settings, ShareData, ShareRange, TrendsData, TrendsQuery } from '../../shared/contracts';
+import type { ActiveSession, CustomDateRange, DockSnapshot, ModelPriceRow, OverviewData, PricingState, ProviderId, RefreshResult, Settings, ShareData, ShareRange, TrendsData, TrendsQuery } from '../../shared/contracts';
 import type { CoreQuery, CoreQueryResult } from './protocol';
 import { buildSnapshot, STALE_MS } from './snapshot';
 
@@ -237,17 +237,20 @@ export class CoreHost {
     this.emit();
   }
 
-  /** 立即刷新：读新日志 + 查所有显示的家（含 DeepSeek）。ok=false 表示有的这次没读到。Grok 的额度慢，查完自己出数，这里不等。 */
-  async refreshNow(): Promise<boolean> {
+  /** 立即刷新：读新日志 + 查所有显示的家（含 DeepSeek）。Grok 的额度慢，查完自己出数，这里不等。 */
+  async refreshNow(): Promise<RefreshResult> {
     const shownNow = this.shownProviders();
-    if (shownNow.includes('grok')) void this.refreshQuota(['grok']);
+    // 没装 grok 时马上就有结果，读完日志前就会变成 false
+    let pending = shownNow.includes('grok');
+    if (pending) void this.refreshQuota(['grok']).then(() => { pending = false; });
     await Promise.all([
       this.poll(), this.refreshQuota(shownNow.filter((id) => id !== 'grok')), this.readAntigravity(true), this.readCodexTitles(), this.readZed(), this.readDsh(), this.readHarnesses(), this.deps.resets?.tick(true),
     ]);
     this.computeMetrics();
     this.emit();
     const shown = new Set(this.shownProviders());
-    return this.deps.quota.states().filter((s) => s.provider !== 'grok' && shown.has(s.provider)).every((s) => s.status.ok);
+    const ok = this.deps.quota.states().filter((s) => shown.has(s.provider) && !(pending && s.provider === 'grok')).every((s) => s.status.ok);
+    return { ok, pending: pending && shown.has('grok') };
   }
 
   /** 定时：到点的才做。 */

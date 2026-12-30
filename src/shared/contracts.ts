@@ -472,6 +472,12 @@ export interface UpdateState {
  */
 export type UpdateReveal = 'scroll' | 'focus' | 'accepted';
 
+/** 立即刷新的结果。ok=false：有的数据这次没读到；pending：Grok 的额度还在查，查完自己出数。 */
+export interface RefreshResult {
+  ok: boolean;
+  pending: boolean;
+}
+
 export interface TokenDockApi {
   view: ViewName;
   platform?: string;
@@ -481,8 +487,7 @@ export interface TokenDockApi {
   onGlassStatus(cb: (s: GlassStatus) => void): () => void;
   onHover(cb: (h: HoverState) => void): () => void;
   onEdgeMode(cb: (mode: EdgeWindowMode) => void): () => void;
-  /** 立即刷新；返回 ok=false 表示有的数据这次没读到。 */
-  refreshNow(): Promise<{ ok: boolean }>;
+  refreshNow(): Promise<RefreshResult>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
   /** 拖滑块时：主进程转给小条和悬停卡，不立刻写盘。 */
   previewSettings(patch: Partial<Settings>): void;

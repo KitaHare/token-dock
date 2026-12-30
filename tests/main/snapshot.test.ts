@@ -337,11 +337,11 @@ describe('数据核心调度', () => {
     const { host, st } = makeHost();
     await host.start();
     host.stop();
-    expect(await host.refreshNow()).toBe(true);
+    expect(await host.refreshNow()).toEqual({ ok: true, pending: false });
     st[2] = { ...st[2]!, status: { ok: false, code: 'not-running' } };
-    expect(await host.refreshNow()).toBe(false);
+    expect(await host.refreshNow()).toEqual({ ok: false, pending: false });
     host.updateSettings({ ...DEFAULT_SETTINGS, shown: { ...DEFAULT_SETTINGS.shown, gemini: false } });
-    expect(await host.refreshNow()).toBe(true);
+    expect(await host.refreshNow()).toEqual({ ok: true, pending: false });
   });
 });
 
@@ -403,7 +403,7 @@ describe('审查第 1 轮跟进', () => {
 
     const asked = () => quotaSvc.refresh.mock.calls.filter(([ids]) => ids.includes('grok')).length;
     const before = asked();
-    await expect(host.refreshNow()).resolves.toBe(true);
+    await expect(host.refreshNow()).resolves.toEqual({ ok: true, pending: true });
     expect(asked()).toBe(before + 1);
     clock += 10 * 60_000;
     await host.tick();
@@ -411,6 +411,30 @@ describe('审查第 1 轮跟进', () => {
     clock += 6 * 60_000;
     await host.tick();
     expect(asked()).toBe(before + 2);
+  });
+});
+
+describe('只显示 Grok 时的立即刷新', () => {
+  const only = (id: string) => ({ ...DEFAULT_SETTINGS, shown: Object.fromEntries(Object.keys(DEFAULT_SETTINGS.shown).map((key) => [key, key === id])) as typeof DEFAULT_SETTINGS.shown });
+  it.each([
+    ['还在查：不算成功也不算失败', () => new Promise<void>(() => {}), false, { ok: true, pending: true }],
+    ['没装或没查到：马上有结果', () => Promise.resolve(), false, { ok: false, pending: false }],
+    ['查到了', () => Promise.resolve(), true, { ok: true, pending: false }],
+  ])('%s', async (_name, refresh, ok, expected) => {
+    const quota = {
+      refresh,
+      states: () => [{ provider: 'grok' as const, reading: null, status: ok ? { ok } : { ok, code: 'no-data' as const }, lastAttemptAt: now }],
+    };
+    // 真实的轮询要读磁盘，不会比「没装 grok」更早回来
+    const ingest = { runFastPass: async () => ({}), runBackfill: async () => ({}), pollActive: () => new Promise((resolve) => setImmediate(resolve, {})) };
+    const store = UsageStore.open(':memory:');
+    const host = new CoreHost({ store: store as never, ingest, quota: quota as never, emit: () => {}, log: () => {}, now: () => now }, only('grok'));
+    void host.start();
+    await host.backfillDone;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await host.refreshNow()).toEqual(expected);
+    host.stop();
+    store.close();
   });
 });
 

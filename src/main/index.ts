@@ -5,9 +5,10 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Menu, Tray, app, ipcMain, powerMonitor, session, utilityProcess, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type UtilityProcess } from 'electron';
 import { parseVersion } from '../core/update/release';
-import { HOVER_IDS, IPC, type AnchorRect, type CustomDateRange, type HoverId, type ModelPriceRow, type ResizeEdge, type Settings, type ShareRange, type TrendsQuery, type ViewName } from '../shared/contracts';
+import { HOVER_IDS, IPC, type AnchorRect, type CustomDateRange, type HoverId, type ModelPriceRow, type RefreshResult, type ResizeEdge, type Settings, type ShareRange, type TrendsQuery, type ViewName } from '../shared/contracts';
 import { sanitizeCustomRange } from '../shared/date-range';
 import { installClaudeQuotaPlugin, readClaudePluginState } from './claude-plugin';
+import { grokHome } from './core-host/grok-usage';
 import type { CorePaths, CoreQuery, CoreQueryResult, FromCore, ToCore } from './core-host/protocol';
 import { createDarwinUpdateDriver } from './darwin/updater';
 import { initLog, log } from './log';
@@ -76,7 +77,6 @@ initLog(join(dataDir, 'app.log'));
 const claudeHome = process.env['CLAUDE_CONFIG_DIR'] || join(home, '.claude');
 const codexHome = process.env['CODEX_HOME'] || join(home, '.codex');
 const dshHome = process.env['DSH_HOME'] ? resolve(process.env['DSH_HOME']) : join(home, '.dsh');
-const grokHome = process.env['GROK_HOME'] ? resolve(process.env['GROK_HOME']) : join(home, '.grok');
 const paths: CorePaths = {
   db: join(dataDir, 'tokendock.db'),
   claudeProjects: join(claudeHome, 'projects'),
@@ -90,7 +90,7 @@ const paths: CorePaths = {
   antigravitySummaries: join(home, '.gemini', 'antigravity', 'conversation_summaries.db'),
   zedThreads: zedThreadsFile(),
   dshSessions: join(dshHome, 'sessions'),
-  grokHome,
+  grokHome: grokHome(process.env, home),
   pricingCache: join(dataDir, 'pricing-cache.json'),
   codexSessionIndex: join(codexHome, 'session_index.jsonl'),
 };
@@ -109,7 +109,7 @@ let core: UtilityProcess | null = null;
 const coreBackoff = new RestartBackoff([2_000, 4_000, 6_000, 8_000, 10_000]);
 let coreRestartTimer: ReturnType<typeof setTimeout> | null = null;
 let refreshSeq = 0;
-const pendingRefresh = new Map<number, (r: { ok: boolean }) => void>();
+const pendingRefresh = new Map<number, (r: RefreshResult) => void>();
 let querySeq = 0;
 const pendingQuery = new Map<number, { resolve: (r: CoreQueryResult) => void; reject: (e: Error) => void }>();
 let firstCoreSnapshot = true;
@@ -134,7 +134,7 @@ function startCore(): void {
       }
     }
     else if (msg.type === 'refreshDone') {
-      pendingRefresh.get(msg.id)?.({ ok: msg.ok });
+      pendingRefresh.get(msg.id)?.({ ok: msg.ok, pending: msg.pending });
       pendingRefresh.delete(msg.id);
     } else if (msg.type === 'queryDone') {
       const p = pendingQuery.get(msg.id);
@@ -148,7 +148,7 @@ function startCore(): void {
   });
   child.on('exit', (code) => {
     core = null;
-    for (const resolve of pendingRefresh.values()) resolve({ ok: false });
+    for (const resolve of pendingRefresh.values()) resolve({ ok: false, pending: false });
     pendingRefresh.clear();
     for (const p of pendingQuery.values()) p.reject(new Error('数据核心退出了'));
     pendingQuery.clear();
@@ -217,15 +217,15 @@ function wakeCore(kind: 'refreshNow' | CoreQuery['kind']): void {
   if (manual || coreBackoff.allowQueryWake()) startCore();
 }
 
-function refreshNow(): Promise<{ ok: boolean }> {
+function refreshNow(): Promise<RefreshResult> {
   wakeCore('refreshNow');
-  if (!core) return Promise.resolve({ ok: false });
+  if (!core) return Promise.resolve({ ok: false, pending: false });
   const id = ++refreshSeq;
   return new Promise((resolve) => {
     pendingRefresh.set(id, resolve);
     toCore({ type: 'refresh', id });
     setTimeout(() => {
-      if (pendingRefresh.delete(id)) resolve({ ok: false });
+      if (pendingRefresh.delete(id)) resolve({ ok: false, pending: false });
     }, 30_000);
   });
 }

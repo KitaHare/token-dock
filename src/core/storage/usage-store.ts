@@ -100,6 +100,8 @@ const tokenColumns = ['uncachedInput', 'cacheWrite5m', 'cacheWrite1h', 'cacheRea
 const billableTokenSums = tokenColumns.filter((column) => column !== 'reasoning')
   .map((column) => `SUM(${column}) AS ${column}`).join(', ');
 const eventColumns = ['key', 'sessionId', 'ts', 'model', ...tokenColumns].join(', ');
+/** 以 prefix（冒号结尾）开头的键的上下界，能用上主键索引；分号紧跟在冒号后面。 */
+const keyRange = (prefix: string): [string, string] => [prefix, `${prefix.slice(0, -1)};`];
 const tokenDefinitions = tokenColumns.map((column) => `${column} INTEGER NOT NULL`).join(', ');
 const maxTokens = tokenColumns.map((column) => `${column} = MAX(${column}, ?)`).join(', ');
 
@@ -269,7 +271,9 @@ export class UsageStore implements QuotaStore {
         INSERT INTO sessions (tool, sessionId, parentSessionId) VALUES (?, ?, ?)
         ON CONFLICT (tool, sessionId) DO UPDATE SET parentSessionId = excluded.parentSessionId
       `),
-      moveCodexChildren: db.prepare("UPDATE sessions SET parentSessionId = ? WHERE tool = 'codex' AND parentSessionId = ? AND sessionId <> ?"),
+      moveChildren: db.prepare('UPDATE sessions SET parentSessionId = ? WHERE tool = ? AND parentSessionId = ? AND sessionId <> ?'),
+      eventsUnder: db.prepare(`SELECT ${eventColumns} FROM usage_events WHERE tool = ? AND key >= ? AND key < ?`),
+      deleteEventsUnder: db.prepare('DELETE FROM usage_events WHERE tool = ? AND key >= ? AND key < ?'),
       sessionLastTs: db.prepare('SELECT lastTs FROM sessions WHERE tool = ? AND sessionId = ?'),
       sessionRootId: db.prepare('SELECT COALESCE(parentSessionId, sessionId) AS rootId FROM sessions WHERE tool = ? AND sessionId = ?'),
       getCursor: db.prepare('SELECT * FROM file_cursors WHERE path = ?'),
@@ -447,6 +451,43 @@ export class UsageStore implements QuotaStore {
     return inserted;
   }
 
+  /** 去重键以 prefix 开头的用量；prefix 要以冒号结尾。 */
+  eventsUnder(tool: Tool, prefix: string): Omit<UsageEvent, 'tool' | 'channel'>[] {
+    return this.statements.eventsUnder.all(tool, ...keyRange(prefix)) as unknown as Omit<UsageEvent, 'tool' | 'channel'>[];
+  }
+
+  /**
+   * 去重键以 prefix 开头的用量整批换成 events（不逐列取最大值）。和库里一样时什么都不做。返回加、改、删的条数。
+   */
+  replaceEventsUnder(tool: Tool, prefix: string, events: UsageEvent[]): number {
+    const old = new Map(this.eventsUnder(tool, prefix).map((event) => [event.key, event]));
+    const changed = events.filter((event) => {
+      const saved = old.get(event.key);
+      old.delete(event.key);
+      return !saved || saved.sessionId !== event.sessionId || saved.ts !== event.ts || saved.model !== event.model
+        || tokenColumns.some((column) => saved[column] !== event[column]);
+    }).length + old.size;
+    if (changed === 0) return 0;
+    this.transaction(() => {
+      this.deleteEventsUnder(tool, prefix);
+      this.upsertEvents(events);
+    });
+    return changed;
+  }
+
+  private deleteEventsUnder(tool: Tool, prefix: string): void {
+    this.statements.deleteEventsUnder.run(tool, ...keyRange(prefix));
+    this.usageChanged(tool, -Infinity);
+  }
+
+  /** 清掉一个工具的用量、会话和读取进度，下次从头导入。 */
+  clearTool(tool: Tool): void {
+    this.transaction(() => {
+      for (const table of ['usage_events', 'sessions', 'file_cursors']) this.db.prepare(`DELETE FROM ${table} WHERE tool = ?`).run(tool);
+    });
+    this.usageChanged(tool, -Infinity);
+  }
+
   /**
    * 小条每 3 秒要一次本月合计，今天以前的部分几乎不变：算过一次就留着，直到又有早于 to 的用量写进来。
    * key 要包含影响结果的全部条件。
@@ -480,25 +521,25 @@ export class UsageStore implements QuotaStore {
   }
 
   /**
-   * Codex 的子代理还能再开子代理，日志里只写直接上级。上级一律存最上层的根会话，统计时只用查一层。
+   * Codex、Grok 的子代理还能再开子代理，日志里只写直接上级。上级一律存最上层的根会话，统计时只用查一层。
    * （Antigravity、DSH 在各自的导入器里已经找到根会话；Claude 只有一层。）
    */
-  private writeCodexSession(session: SessionWrite): void {
-    const { sessionId } = session;
-    const parentSessionId = session.parentSessionId === null ? null : this.topCodexSession(session.parentSessionId, sessionId);
+  writeNestedSession(session: SessionWrite): void {
+    const { tool, sessionId } = session;
+    const parentSessionId = session.parentSessionId === null ? null : this.topSession(tool, session.parentSessionId, sessionId);
     this.writeSession({ ...session, parentSessionId });
     // 下级先入库时只知道直接上级，这时补挂到根会话
     if (parentSessionId !== null && parentSessionId !== sessionId) {
-      this.statements.moveCodexChildren.run(parentSessionId, sessionId, parentSessionId);
+      this.statements.moveChildren.run(parentSessionId, tool, sessionId, parentSessionId);
     }
   }
 
   /** 顺着上级往上找到根会话；上级绕回自己（坏数据）时停在原处。 */
-  private topCodexSession(parentSessionId: string, sessionId: string): string {
+  private topSession(tool: Tool, parentSessionId: string, sessionId: string): string {
     let top = parentSessionId;
     for (const seen = new Set([sessionId]); !seen.has(top);) {
       seen.add(top);
-      const next = this.sessionRootId('codex', top);
+      const next = this.sessionRootId(tool, top);
       if (next === sessionId) return parentSessionId;
       top = next;
     }
@@ -998,7 +1039,7 @@ export class UsageStore implements QuotaStore {
         }
       }
     }
-    this.writeCodexSession(session);
+    this.writeNestedSession(session);
     return this.upsertEvents(events);
   }
 

@@ -424,7 +424,7 @@ def zed_events(path, cutoff):
 
 def grok_events(home, cutoff):
     """Grok Build（~/.grok）。命令行版：agent-host/sessions/<会话>/usage.json 的 turns，按 modelUsage 分模型；同一个 turnId 只算一次，
-    早于会话创建的（分叉带来的）不算，usage:<子会话>:… 在子会话有自己的 usage.json 时不算。
+    早于会话创建的（分叉带来的）不算，usage:<子会话>:… 在子会话自己的 usage.json 里读得出用量时不算。没有 meta.json、文件读不出来的照常往下读。
     桌面版：agent-host-daemon/daemon.log 里每次请求一行 Setting token details。两边的输入都含缓存。default 是自动选模型，记成 grok-default。"""
     def named(model):
         return 'grok-default' if model == 'default' else model if isinstance(model, str) and MODEL_NAME.fullmatch(model) else 'grok-unknown'
@@ -436,20 +436,25 @@ def grok_events(home, cutoff):
     def ms(text):
         return int(dt.datetime.fromisoformat(re.sub(r'(\.\d{3})\d+', r'\1', text).replace('Z', '+00:00')).timestamp() * 1000 + 0.5)
 
-    events, seen = [], set()
+    def load(path):
+        try:
+            with open(path, encoding='utf-8') as f:
+                value = json.load(f)
+            return value if isinstance(value, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    events, seen, sessions = [], set(), {}
     root = os.path.join(home, 'agent-host', 'sessions')
-    usage_file = lambda sid: os.path.join(root, sid, 'usage.json')
     for sid in sorted(os.listdir(root)) if os.path.isdir(root) else []:
-        if not os.path.exists(usage_file(sid)):
-            continue
-        with open(usage_file(sid), encoding='utf-8') as f:
-            turns = json.load(f).get('turns') or []
-        with open(os.path.join(root, sid, 'meta.json'), encoding='utf-8') as f:
-            created = json.load(f).get('createdAtMs') or 0
-        for t in turns:
-            ts = ms(t['endedAt'])
+        created = load(os.path.join(root, sid, 'meta.json')).get('createdAtMs') or 0
+        turns = [(ms(t['endedAt']), t) for t in load(os.path.join(root, sid, 'usage.json')).get('turns') or []]
+        # 被取消的一轮没有 modelUsage，用量在后补的 usage:<轮次> 里
+        sessions[sid] = [(ts, t) for ts, t in turns if ts >= created and t.get('modelUsage')]
+    for turns in sessions.values():
+        for ts, t in turns:
             parts = t['turnId'].split(':')
-            if ts < created or t['turnId'] in seen or (parts[0] == 'usage' and os.path.exists(usage_file(parts[1]))):
+            if t['turnId'] in seen or (parts[0] == 'usage' and len(parts) > 2 and sessions.get(parts[1])):
                 continue
             seen.add(t['turnId'])
             for model, u in t['modelUsage'].items():
@@ -1148,7 +1153,7 @@ def main():
     codex_root = os.environ.get('CODEX_HOME') or os.path.join(HOME, '.codex')
     events = claude_events(claude_root, hi_cut) + codex_events(codex_root, hi_cut) + antigravity_events([os.path.join(HOME, '.gemini', d, 'conversations') for d in ('antigravity', 'antigravity-acp')], hi_cut) \
         + zed_events(zed_threads_file(), hi_cut) + dsh_events(dsh_sessions_dir(), hi_cut) \
-        + grok_events(os.environ.get('GROK_HOME') or os.path.join(HOME, '.grok'), hi_cut)
+        + grok_events(os.environ['GROK_HOME'] if os.path.isabs(os.environ.get('GROK_HOME', '')) else os.path.join(HOME, '.grok'), hi_cut)
     costs = [prices.cost(e) for e in events]
     lo_sel = [(e, c) for e, c in zip(events, costs) if e.ts < lo_cut]
     lo_ev, lo_cs = [e for e, _ in lo_sel], [c for _, c in lo_sel]
@@ -1367,11 +1372,12 @@ def self_test():
         write('agent-host/sessions/s1/usage.json', json.dumps({'turns': [first, child]}))
         write('agent-host/sessions/s1/meta.json', '{"createdAtMs": 0}')
         write('agent-host/sessions/s2/usage.json', json.dumps({'turns': [first, t('t2', '2026-12-28T05:00:59Z', 50)]}))
-        write('agent-host/sessions/s2/meta.json', '{"createdAtMs": 0}')
+        write('agent-host/sessions/s3/usage.json', json.dumps({'turns': [t('usage:s4:0', '2026-12-28T05:02:00Z', 60), {'turnId': 't3', 'endedAt': '2026-12-28T05:02:00Z'}]}))
+        write('agent-host/sessions/s4/usage.json', '')
         write('agent-host-daemon/daemon.log', '2026-12-28T06:00:00.250Z DEBUG Setting token details for client token ring meta={modelName: "grok-4.7", usedTokens: 33, maxTokens: 9, inputTokens: 30, outputTokens: 3, cacheReadTokens: 20, cacheWriteTokens: 0}\n')
         gevs = grok_events(d, 10 ** 15)
     expect('Grok Build：命令行版按轮次去重、子代理不重复算，桌面版读日志', sorted((e.ts % 86400000, e.model, e.unc, e.rd, e.out) for e in gevs),
-           [(18000123, 'grok-default', 90, 10, 1), (18059000, 'grok-default', 40, 10, 1), (21600250, 'grok-4.7', 10, 20, 3)])
+           [(18000123, 'grok-default', 90, 10, 1), (18059000, 'grok-default', 40, 10, 1), (18120000, 'grok-default', 50, 10, 1), (21600250, 'grok-4.7', 10, 20, 3)])
 
     expect('Claude Code 里的 DeepSeek 用量归 DeepSeek', tool_id(Ev('claude', 'deepseek-v4-flash', 0, 10, 0, 0, 0, 0)), 'deepseek')
 

@@ -13,9 +13,12 @@ describe('Grok 订阅额度', () => {
     });
   });
 
-  it('超额用时按用完算，像账号的套餐名不要', async () => {
-    const { reading } = await read({ ...usage, usedPercent: 130, plan: 'someone@example.com' });
-    expect([reading?.week?.usedPercent, reading?.plan]).toEqual([100, null]);
+  it('超额用时按用完算', async () => {
+    expect((await read({ ...usage, usedPercent: 130 })).reading?.week?.usedPercent).toBe(100);
+  });
+
+  it.each([['supergrok heavy', 'SuperGrok Heavy'], ['someone@example.com', null], ['Zhang San', null], [7, null]])('套餐名只接受认识的：%s', async (plan, shown) => {
+    expect((await read({ ...usage, plan })).reading?.plan).toBe(shown);
   });
 
   it.each([['不是 JSON', 'Error'], ['状态不对', { ...usage, status: 'error' }], ['不是一周', { ...usage, period: 'monthly' }], ['没有百分比', { ...usage, usedPercent: null }]])('%s：格式不认识', async (_name, value) => {

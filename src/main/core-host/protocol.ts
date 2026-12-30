@@ -1,5 +1,5 @@
 // 主进程和数据核心进程（utilityProcess）之间的消息。
-import type { CustomDateRange, DockSnapshot, ModelPriceRow, OverviewData, PricingState, Settings, ShareData, ShareRange, TrendsData, TrendsQuery } from '../../shared/contracts';
+import type { CustomDateRange, DockSnapshot, ModelPriceRow, OverviewData, PricingState, RefreshResult, Settings, ShareData, ShareRange, TrendsData, TrendsQuery } from '../../shared/contracts';
 
 export interface CorePaths {
   db: string;
@@ -57,7 +57,7 @@ export type ToCore =
 
 export type FromCore =
   | { type: 'snapshot'; snapshot: DockSnapshot }
-  | { type: 'refreshDone'; id: number; ok: boolean }
+  | ({ type: 'refreshDone'; id: number } & RefreshResult)
   | { type: 'queryDone'; id: number; ok: boolean; result?: CoreQueryResult }
   /** 价格表更新了、或手填单价变了（仪表盘、设置要重查）。 */
   | { type: 'pricingChanged' }
