@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it, vi } from 'vitest';
 import { setCodexClientVersion } from '../../src/main/core-host/codex-appserver';
-import { CoreHost } from '../../src/main/core-host/host';
+import type { CoreHost } from '../../src/main/core-host/host';
 import type { CorePaths, ToCore } from '../../src/main/core-host/protocol';
 import { DEFAULT_SETTINGS } from '../../src/shared/contracts';
 import { makeTempDirectory, removeTempDirectory } from '../fixtures/usage/fixtures';
@@ -25,8 +25,11 @@ function stepMetadata(ts: number): Buffer {
   return Buffer.from([10, timestamp.length, ...timestamp]);
 }
 
-it('主进程同一拍先读摘要状态，IDLE 会话只有指纹变化时不会出现在 Gemini 卡片', async () => {
-  const start = Date.UTC(2026, 10, 26, 17);
+it.each(['应用', 'CLI'])('只有 Antigravity %s 的对话库时也统计用量，IDLE 会话写入新步骤后才出现在 Gemini 卡片', async (source) => {
+  // 入口在加载时绑定 parentPort，每个用例分别启动数据核心。
+  vi.resetModules();
+  const { CoreHost: Host } = await import('../../src/main/core-host/host');
+  const start = new Date(2026, 10, 26, 12).getTime();
   const dir = makeTempDirectory();
   const paths: CorePaths = {
     db: join(dir, 'usage.db'),
@@ -37,6 +40,7 @@ it('主进程同一拍先读摘要状态，IDLE 会话只有指纹变化时不�
     antigravityHubDir: join(dir, 'hub'),
     antigravityConversations: join(dir, 'conversations'),
     antigravityAcpConversations: join(dir, 'acp-conversations'),
+    antigravityCliConversations: join(dir, 'cli-conversations'),
     antigravitySummaries: join(dir, 'conversation_summaries.db'),
     zedThreads: join(dir, 'zed-threads.db'),
     dshSessions: join(dir, 'dsh-sessions'),
@@ -44,14 +48,15 @@ it('主进程同一拍先读摘要状态，IDLE 会话只有指纹变化时不�
     pricingCache: join(dir, 'pricing-cache.json'),
     codexSessionIndex: join(dir, 'session_index.jsonl'),
   };
-  mkdirSync(paths.antigravityConversations);
-  const dbPath = join(paths.antigravityConversations, 'old.db');
+  const conversations = source === 'CLI' ? paths.antigravityCliConversations : paths.antigravityConversations;
+  mkdirSync(conversations);
+  const dbPath = join(conversations, 'old.db');
   const conversation = new DatabaseSync(dbPath);
   const summaries = new DatabaseSync(paths.antigravitySummaries);
   const port = Object.assign(new EventEmitter(), { postMessage: () => {} });
   const send = (data: ToCore) => port.emit('message', { data });
   const originalPort = Object.getOwnPropertyDescriptor(process, 'parentPort');
-  const startup = vi.spyOn(CoreHost.prototype, 'start');
+  const startup = vi.spyOn(Host.prototype, 'start');
   vi.useFakeTimers();
   vi.setSystemTime(start);
   Object.defineProperty(process, 'parentPort', { configurable: true, value: port });
@@ -61,9 +66,11 @@ it('主进程同一拍先读摘要状态，IDLE 会话只有指纹变化时不�
       CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
       CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
     `);
-    const insert = conversation.prepare('INSERT INTO steps VALUES (?, 132, ?, ?)');
-    insert.run(0, 1, stepMetadata(start - 420_000));
-    insert.run(1, 3, stepMetadata(start - 180_000));
+    const insert = conversation.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)');
+    insert.run(0, 132, 1, stepMetadata(start - 420_000));
+    // metadata 第 9 号字段记录模型编号 1、输入 10、输出 2。
+    const usage = Buffer.from([74, 6, 8, 1, 16, 10, 24, 2]);
+    insert.run(1, 15, 3, Buffer.concat([stepMetadata(start - 180_000), usage]));
     summaries.exec(`
       PRAGMA journal_mode = WAL;
       CREATE TABLE conversation_summaries (
@@ -80,7 +87,7 @@ it('主进程同一拍先读摘要状态，IDLE 会话只有指纹变化时不�
     await host.backfillDone;
     await host.refreshNow();
     const geminiCard = () => host.snapshot().providers.find(({ id }) => id === 'gemini');
-    expect(geminiCard()).toMatchObject({ activeSessions: 0, sessions: [] });
+    expect(geminiCard()).toMatchObject({ today: { tokens: 12 }, activeSessions: 0, sessions: [] });
 
     summaries.exec("UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE'");
     for (const elapsed of [6_000, 51_000]) {
@@ -92,10 +99,10 @@ it('主进程同一拍先读摘要状态，IDLE 会话只有指纹变化时不�
     }
 
     vi.setSystemTime(start + 57_000);
-    insert.run(2, 9, stepMetadata(start + 56_000));
+    insert.run(2, 132, 9, stepMetadata(start + 56_000));
     await host.refreshNow();
     expect(geminiCard()).toMatchObject({
-      activeSessions: 1, sessions: [{ sessionId: 'old', title: '合成任务' }],
+      today: { tokens: 12 }, activeSessions: 1, sessions: [{ sessionId: 'old', title: '合成任务', totalTokens: 12 }],
     });
   } finally {
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);

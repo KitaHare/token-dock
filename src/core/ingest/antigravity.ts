@@ -18,7 +18,8 @@ export const IN_PROGRESS_STATUS: ReadonlySet<number> = new Set([1, 2, 8]);
 export interface AntigravityIngestOptions {
   store: UsageStore;
   /**
-   * 对话库目录：~/.gemini/antigravity/conversations；编辑器经 ACP 调 Antigravity 时另存在 ~/.gemini/antigravity-acp/conversations。
+   * 应用的对话库在 ~/.gemini/antigravity/conversations，编辑器经 ACP 调用时在 ~/.gemini/antigravity-acp/conversations，
+   * Antigravity CLI 的对话库在 ~/.gemini/antigravity-cli/conversations。
    * 给多个时都读，不存在的跳过。
    */
   dir: string | readonly string[];

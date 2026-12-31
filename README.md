@@ -47,7 +47,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃悬浮栏（支持 Windows 1
   - 趋势：柱状图或折线图，时间范围可选 7 天到全部或「自定义」日期区间（含近 3 天、昨天、本周、本月快捷项，最长 3660 天，超 90 天按周汇总），顶部显示所选区间合计；按模型看柱状图时，同一厂商的模型连在一起，同一厂商内按单价级别由深到浅分色，图例按厂商分组；
   - 百分比：圆环图和列表展示用量占比，支持按厂商、按客户端或按模型、按 token 或费用切换，时间范围可选 1 天（今天 0 点至今）到全部或「自定义」日期区间；按模型配色在概览、趋势、百分比三个页签保持一致；
   - 记住视图：自动记住上次打开的页签、各页的分组、口径、时间范围与自定义日期区间（趋势页的图例筛选和概览页右侧的按厂商 / 按客户端 / 按通道切换除外），关闭重开或重启后仍保留，顶栏可点「还原默认」一键恢复；
-  - 除了 Claude Code、Codex、Antigravity，也统计 [Zed](https://zed.dev) 编辑器自带 Agent、DeepSeek Harness（DSH）和 Grok Build（命令行版，以及 Cursor 里的桌面版）的用量。Grok Build 自动选的模型不写具体是哪个，记作 `grok-default`，没有单价。
+  - 除了 Claude Code、Codex、Antigravity（应用和命令行版），也统计 [Zed](https://zed.dev) 编辑器自带 Agent、DeepSeek Harness（DSH）和 Grok Build（命令行版，以及 Cursor 里的桌面版）的用量。Grok Build 自动选的模型不写具体是哪个，记作 `grok-default`，没有单价。
 - **费用**：
   - 按 LiteLLM 的公开价格表折算成美元，价格表每天更新一次；单价只看模型，用各厂商的官方价，不管用量走的是哪个客户端、哪个通道，LiteLLM 还没收录官方价的，用随程序带的 models.dev 官方价补上；官方价都没有时，才用价格表里同名的第三方托管价，还是没有的可以在设置里手填；
   - 按输入长度分段计价的模型最多分两段：有三段以上的，更长的部分也按第二段算，会算少一些；
@@ -295,7 +295,7 @@ TokenDock 只读下面这些文件，不会改动它们。表里的 `~` 指你�
 | Claude Code 的会话日志 `~/.claude/projects/**/*.jsonl` | 每次回复的模型名和 token 数、会话标题 |
 | Codex 的会话日志 `~/.codex/sessions`、`~/.codex/archived_sessions`（含新版 Codex 压缩过的 `.jsonl.zst`） | token 数、5 小时和周额度、套餐名 |
 | Codex 的会话标题 `~/.codex/session_index.jsonl` | 标题 |
-| Antigravity 的对话库 `~/.gemini/antigravity/conversations/*.db`、`~/.gemini/antigravity-acp/conversations/*.db` | 只取 token 数字和模型名，不读对话内容 |
+| Antigravity 的对话库 `~/.gemini/antigravity/conversations/*.db`、`~/.gemini/antigravity-acp/conversations/*.db`、`~/.gemini/antigravity-cli/conversations/*.db` | 只取 token 数字和模型名，不读对话内容 |
 | Antigravity 的摘要库 `~/.gemini/antigravity/conversation_summaries.db` | 只读对话 id、标题、状态、上级对话这几列；不读预览、摘要和全文搜索表 |
 | Zed 的对话库 `threads.db`：Windows `%LOCALAPPDATA%\Zed\threads\threads.db`，macOS `~/Library/Application Support/Zed/threads/threads.db`，Linux `$XDG_DATA_HOME/zed/threads/threads.db`（没设时 `~/.local/share/zed/threads/threads.db`） | 每个对话的标题，以及模型名、通道和 token 数（在内存里解压对话数据后只取这几样）；对话内容不存 |
 | DSH（DeepSeek Harness）的会话日志 `~/.dsh/sessions/**/session*.jsonl.zstd` | 每次回复的模型名、通道、时间和 token 数，会话标题，上下文上限；对话内容不存 |

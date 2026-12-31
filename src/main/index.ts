@@ -87,6 +87,7 @@ const paths: CorePaths = {
   antigravityHubDir: join(home, '.gemini', 'antigravity', 'daemon'),
   antigravityConversations: join(home, '.gemini', 'antigravity', 'conversations'),
   antigravityAcpConversations: join(home, '.gemini', 'antigravity-acp', 'conversations'),
+  antigravityCliConversations: join(home, '.gemini', 'antigravity-cli', 'conversations'),
   antigravitySummaries: join(home, '.gemini', 'antigravity', 'conversation_summaries.db'),
   zedThreads: zedThreadsFile(),
   dshSessions: join(dshHome, 'sessions'),

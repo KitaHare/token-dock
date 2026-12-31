@@ -14,6 +14,8 @@ export interface CorePaths {
   antigravityConversations: string;
   /** Zed 等编辑器经 ACP 调 Antigravity 时的对话库目录（~/.gemini/antigravity-acp/conversations），格式同上。 */
   antigravityAcpConversations: string;
+  /** Antigravity CLI 的对话库目录（~/.gemini/antigravity-cli/conversations），格式同上。 */
+  antigravityCliConversations: string;
   antigravitySummaries: string;
   /** Zed 自带 Agent 的对话库（Windows：%LOCALAPPDATA%\Zed\threads\threads.db）。 */
   zedThreads: string;
