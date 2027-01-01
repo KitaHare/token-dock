@@ -1,8 +1,9 @@
 // Grok Build 的用量，两个来源，都在 ~/.grok 下（支持 GROK_HOME 覆盖）：
 // - 命令行版：agent-host/sessions/<会话>/usage.json，每轮对话一条，按模型分开；同一轮重写时以最后写的为准，整轮替换。
 //   子代理的用量写在父会话里（turnId 是 usage:<子会话 id>:…），任务进行中就会写；记到子会话名下，再归到最上层的会话。
-//   子会话自己也读出用量时只算它自己那份，不管谁先出现（2026-12-28 用 1.0.116 实测，子会话没有 usage.json）。
-//   usage:<轮次> 是本会话那一轮后补的用量，不是子代理。
+//   子会话自己也读出用量时两份只算一份，取合计多的（1.0.116 的子会话没有 usage.json，还碰不到）。
+//   usage:<轮次> 是本会话那一轮的用量，不是子代理：一轮被取消时，先写在原来那轮里，约 1 秒后原来那轮清零、
+//   同一笔挪到 usage:<轮次> 下（2026-12-31 用 1.0.116 实测），所以改写成 0 的一轮要把记过的清掉。
 //   分叉出来的会话带着原会话的旧轮次，turnId 不变，按 turnId 去重，不按会话。
 // - 桌面版（Cursor 里的 Agents Window）：不写 usage.json，会话库里也没有明细，只有 agent-host-daemon/daemon.log
 //   每次请求留一行 “Setting token details …”。它是调试日志，格式变了就读不到，不影响别的来源。
@@ -42,7 +43,10 @@ const HEAD_BYTES = 256;
 const CHUNK_BYTES = 4 * 1024 * 1024;
 /** 记住最近这么多轮对话属于哪个会话、这么多个还没出用量的请求。 */
 const MAX_TURNS = 64;
-/** 去重键或读取进度的写法变了就加一，旧写法记的清掉重读。 */
+/**
+ * 去重键或读取进度的写法变了就加一，旧写法记的清掉重读。
+ * 带 Grok 的版本发布以后不能再这样改：轮换掉的 daemon.log 补不回来，要写迁移。
+ */
 const STATE_VERSION = 2;
 
 const digest = (text: string | Buffer) => createHash('sha256').update(text).digest('hex').slice(0, 32);
@@ -92,15 +96,20 @@ async function readMeta(sessionDir: string): Promise<{ title: string | null; cre
   return { title: typeof meta?.['title'] === 'string' ? sanitizeTitle(meta['title']) : null, createdAt: time(meta?.['createdAtMs']) };
 }
 
+/** 会话自己的用量，去重键都在这个前缀下。 */
+const OWN_PREFIX = 'grok:turn:';
 /** 子会话在父会话里的用量，去重键都在这个前缀下。 */
 const childPrefix = (sessionId: string) => `grok:sub:${sessionId}:`;
 
-/** usage.json 里的一轮拆成每个模型一笔，去重键都在 prefix 下。 */
-function turnEvents(turn: Json, prefix: string, sessionId: string, ts: number): UsageEvent[] {
+const TOKEN_FIELDS = ['inputTokens', 'cachedReadTokens', 'cacheCreationTokens', 'outputTokens'];
+
+/** usage.json 里的一轮拆成每个模型一笔，去重键都在 prefix 下。写明用量是 0 返回空数组；没写用量（还没写完）返回 null。 */
+function turnEvents(turn: Json, prefix: string, sessionId: string, ts: number): UsageEvent[] | null {
   const byModel = Object.entries(object(turn['modelUsage']) ?? {}).flatMap(([model, value]) => {
     const usage = object(value);
     return usage ? [[model, usage] as const] : [];
   });
+  if (byModel.length === 0 && !TOKEN_FIELDS.some((field) => typeof turn[field] === 'number')) return null;
   const rows = byModel.length > 0 ? byModel : [[turn['primaryModelId'], turn] as const];
   return rows.flatMap(([model, usage]) => {
     const counts = tokens(count(usage['inputTokens']), count(usage['cachedReadTokens']), count(usage['cacheCreationTokens']),
@@ -247,8 +256,7 @@ export class GrokIngest {
 
   private async scanSession(root: string, sessionId: string): Promise<number> {
     const { store } = this.options;
-    const usageFile = (id: string) => join(root, id, 'usage.json');
-    const file = usageFile(sessionId);
+    const file = join(root, sessionId, 'usage.json');
     const info = await statFile(file);
     if (!info) return 0;
     const cursor = store.getCursor(file);
@@ -274,14 +282,12 @@ export class GrokIngest {
         const rolledUp = ROLLUP_RE.exec(turnId)?.[1]?.toLowerCase();
         const child = rolledUp && rolledUp !== sessionId.toLowerCase() && !turnIds.has(rolledUp) ? rolledUp : null;
         const owner = child ?? sessionId;
-        const prefix = `${child ? childPrefix(child) : 'grok:turn:'}${digest(turnId)}:`;
+        const prefix = `${child ? childPrefix(child) : OWN_PREFIX}${digest(turnId)}:`;
         const events = turnEvents(turn, prefix, owner, ts);
+        if (!events) continue;
         const last = events.at(-1);
-        if (!last) continue;
         const range = seen.get(owner);
-        seen.set(owner, { firstTs: Math.min(range?.firstTs ?? ts, ts), last: range && range.last.ts > ts ? range.last : last });
-        // 子会话自己已经读出用量
-        if (child && store.getCursor(usageFile(child))?.lastEventTs != null) continue;
+        if (last) seen.set(owner, { firstTs: Math.min(range?.firstTs ?? ts, ts), last: range && range.last.ts > ts ? range.last : last });
         // 没有 meta.json 的分叉分不出旧轮次：先记到哪个会话就算哪个的
         const saved = store.eventsUnder('grok', prefix)[0];
         if (saved && saved.sessionId !== owner) continue;
@@ -289,7 +295,13 @@ export class GrokIngest {
       }
 
       const own = seen.get(sessionId);
-      if (own) changed += store.replaceEventsUnder('grok', childPrefix(sessionId.toLowerCase()), []);
+      for (const id of new Set([sessionId, ...seen.keys()])) changed += this.dropSmallerCopy(id);
+      // 第一轮还没结束时只有子代理的用量，会话也要有标题
+      if (!own && seen.size > 0) {
+        store.writeNestedSession({
+          tool: 'grok', sessionId, parentSessionId: null, title, firstTs: createdAt, lastTs: null, lastModel: null, contextTokens: null, contextLimit: null,
+        });
+      }
       for (const [id, { firstTs, last }] of seen) {
         const self = id === sessionId;
         store.writeNestedSession({
@@ -303,6 +315,19 @@ export class GrokIngest {
       });
     });
     return changed;
+  }
+
+  /** 子会话的用量在父会话和它自己的文件里各有一份时，留合计多的：另一份可能还没写全。 */
+  private dropSmallerCopy(sessionId: string): number {
+    const { store } = this.options;
+    const fromParent = store.eventsUnder('grok', childPrefix(sessionId.toLowerCase()));
+    if (fromParent.length === 0) return 0;
+    const own = store.eventsOfSession('grok', sessionId).filter(({ key }) => key.startsWith(OWN_PREFIX));
+    if (own.length === 0) return 0;
+    const total = (events: typeof own) => events.reduce((sum, e) => sum + e.uncachedInput + e.cacheWrite5m + e.cacheRead + e.output, 0);
+    const smaller = total(own) >= total(fromParent) ? fromParent : own;
+    for (const { key } of smaller) store.replaceEventsUnder('grok', key.slice(0, key.lastIndexOf(':') + 1), []);
+    return smaller.length;
   }
 
   private async scanDesktopLog(dir: string): Promise<number> {

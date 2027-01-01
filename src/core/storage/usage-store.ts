@@ -273,6 +273,7 @@ export class UsageStore implements QuotaStore {
       `),
       moveChildren: db.prepare('UPDATE sessions SET parentSessionId = ? WHERE tool = ? AND parentSessionId = ? AND sessionId <> ?'),
       eventsUnder: db.prepare(`SELECT ${eventColumns} FROM usage_events WHERE tool = ? AND key >= ? AND key < ?`),
+      eventsOfSession: db.prepare(`SELECT ${eventColumns} FROM usage_events WHERE tool = ? AND sessionId = ?`),
       deleteEventsUnder: db.prepare('DELETE FROM usage_events WHERE tool = ? AND key >= ? AND key < ?'),
       sessionLastTs: db.prepare('SELECT lastTs FROM sessions WHERE tool = ? AND sessionId = ?'),
       sessionRootId: db.prepare('SELECT COALESCE(parentSessionId, sessionId) AS rootId FROM sessions WHERE tool = ? AND sessionId = ?'),
@@ -454,6 +455,10 @@ export class UsageStore implements QuotaStore {
   /** 去重键以 prefix 开头的用量；prefix 要以冒号结尾。 */
   eventsUnder(tool: Tool, prefix: string): Omit<UsageEvent, 'tool' | 'channel'>[] {
     return this.statements.eventsUnder.all(tool, ...keyRange(prefix)) as unknown as Omit<UsageEvent, 'tool' | 'channel'>[];
+  }
+
+  eventsOfSession(tool: Tool, sessionId: string): Omit<UsageEvent, 'tool' | 'channel'>[] {
+    return this.statements.eventsOfSession.all(tool, sessionId) as unknown as Omit<UsageEvent, 'tool' | 'channel'>[];
   }
 
   /**

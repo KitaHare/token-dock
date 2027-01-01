@@ -75,7 +75,7 @@ describe('Grok Build 用量导入', () => {
     ]);
   });
 
-  const child = (n: number, seconds: number, input: number) => turn(`usage:${id(n)}:14:0:${DAY}`, seconds, { 'grok-4.7': [input, 0, 1] });
+  const child = (n: number, seconds: number, input: number) => turn(`usage:${id(n)}:14:0:${DAY + seconds}`, seconds, { 'grok-4.7': [input, 0, 1] });
   const sessions = () => rows('SELECT sessionId, parentSessionId FROM sessions ORDER BY sessionId').map((s) =>
     [String(s['sessionId'])[0], s['parentSessionId'] === null ? null : String(s['parentSessionId'])[0]]);
 
@@ -92,7 +92,7 @@ describe('Grok Build 用量导入', () => {
   it('子代理的用量记到子会话名下，再开的子代理也归到最上层的会话；本会话后补的用量不算子代理', async () => {
     const own = id(9);
     await session(2, [turn('t2', 20, { 'grok-4.7': [20, 0, 1] }), child(3, 21, 30)]);
-    await session(1, [turn(own, 10, {}), turn(`usage:${own}`, 10, { 'grok-4.7': [10, 0, 1] }), child(2, 22, 99)]);
+    await session(1, [turn(own, 10, {}), turn(`usage:${own}`, 10, { 'grok-4.7': [10, 0, 1] }), child(2, 22, 20)]);
     await ingest.poll();
     expect(events().map(([s, , , input]) => [s, input])).toEqual([['1', 10], ['2', 20], ['3', 30]]);
     expect(sessions()).toEqual([['1', null], ['2', '1'], ['3', '1']]);
@@ -110,9 +110,58 @@ describe('Grok Build 用量导入', () => {
     expect(events().map(([, , , input]) => input)).toEqual([100, 70]);
     await session(3, [turn('t3', 29, { 'grok-4.7': [70, 0, 1] })]);
     await ingest.poll();
-    await session(1, [own, child(3, 30, 70), child(3, 31, 70)]);
+    await session(1, [own, child(3, 30, 70), turn('t2', 32, { 'grok-4.7': [5, 0, 1] })]);
     await ingest.poll();
-    expect(events().map(([s, ts, , input]) => [s, ts, input])).toEqual([['1', 10, 100], ['3', 29, 70]]);
+    const expected = [['1', 10, 100], ['3', 29, 70], ['1', 32, 5]];
+    expect(events().map(([s, ts, , input]) => [s, ts, input])).toEqual(expected);
+    // 子会话的文件又变成空数组，父会话再写一次，也不多算
+    await session(3, []);
+    await ingest.poll();
+    await session(1, [own, child(3, 30, 70), turn('t2', 33, { 'grok-4.7': [5, 0, 1] })]);
+    await ingest.poll();
+    expect(events().map(([, , , input]) => input)).toEqual([100, 70, 5]);
+  });
+
+  it.each([['父会话先写', false], ['子会话先写', true]])('子会话自己只写出一部分时不少算，写全后换成它那份：%s', async (_name, childFirst) => {
+    const total = () => events().reduce((sum, [, , , input]) => sum + Number(input), 0);
+    const parts = [turn('c1', 20, { 'grok-4.7': [70, 0, 1] }), turn('c2', 21, { 'grok-4.7': [30, 0, 1] })];
+    const steps = [() => session(1, [child(3, 20, 70), child(3, 21, 30)]), () => session(3, parts.slice(0, 1))];
+    for (const step of childFirst ? steps.reverse() : steps) {
+      await step();
+      await ingest.poll();
+    }
+    expect(total()).toBe(100);
+    await session(3, parts);
+    await ingest.poll();
+    expect(total()).toBe(100);
+    expect(rows('SELECT key FROM usage_events').every(({ key }) => String(key).startsWith('grok:turn:'))).toBe(true);
+  });
+
+  it('一轮被取消：先写在原来那轮，再清零挪到 usage:<轮次> 下，只算一次', async () => {
+    const zero = { inputTokens: 0, cachedReadTokens: 0, cacheCreationTokens: 0, outputTokens: 0 };
+    await session(1, [turn(id(9), 10, { 'grok-4.7': [70, 0, 1] })]);
+    await ingest.poll();
+    await session(1, [{ turnId: id(9), endedAt: at(10), ...zero }, turn(`usage:${id(9)}`, 10, { 'grok-4.7': [70, 0, 1] })]);
+    await ingest.poll();
+    expect(events()).toEqual([['1', 10, 'grok-4.7', 70, 0, 1]]);
+  });
+
+  it('同一轮改写成 0 时清掉；没写用量的一轮不清', async () => {
+    await session(1, [turn('t1', 10, { 'grok-4.7': [100, 0, 1] })]);
+    await ingest.poll();
+    await session(1, [{ turnId: 't1', endedAt: at(11) }]);
+    await ingest.poll();
+    expect(events()).toHaveLength(1);
+    await session(1, [turn('t1', 12, { 'grok-4.7': [0, 0, 0] })]);
+    expect((await ingest.poll()).changed).toBe(1);
+    expect(events()).toEqual([]);
+  });
+
+  it('第一轮还没结束、只有子代理的用量时，会话也有标题', async () => {
+    await session(1, [child(3, 30, 70)]);
+    await ingest.poll();
+    expect(store.rootSessionDetails('grok', id(1))).toMatchObject({ title: '整理日志', firstTs: DAY, subagents: 1 });
+    expect(sessions()).toEqual([['1', null], ['3', '1']]);
   });
 
   it('同一轮被改写时整轮替换，包括模型名变了', async () => {

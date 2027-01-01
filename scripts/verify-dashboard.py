@@ -431,7 +431,7 @@ def zed_events(path, cutoff):
 
 def grok_events(home, cutoff):
     """Grok Build（~/.grok）。命令行版：agent-host/sessions/<会话>/usage.json 的 turns，按 modelUsage 分模型；同一个 turnId 只算一次，
-    早于会话创建的（分叉带来的）不算，usage:<子会话>:… 在子会话自己的 usage.json 里读得出用量时不算。没有 meta.json、文件读不出来的照常往下读。
+    早于会话创建的（分叉带来的）不算，usage:<子会话>:… 和子会话自己的 usage.json 只算合计多的一份。没有 meta.json、文件读不出来的照常往下读。
     桌面版：agent-host-daemon/daemon.log 里每次请求一行 Setting token details。两边的输入都含缓存。default 是自动选模型，记成 grok-default。"""
     def named(model):
         return 'grok-default' if model == 'default' else model if isinstance(model, str) and MODEL_NAME.fullmatch(model) else 'grok-unknown'
@@ -456,12 +456,23 @@ def grok_events(home, cutoff):
     for sid in sorted(os.listdir(root)) if os.path.isdir(root) else []:
         created = load(os.path.join(root, sid, 'meta.json')).get('createdAtMs') or 0
         turns = [(ms(t['endedAt']), t) for t in load(os.path.join(root, sid, 'usage.json')).get('turns') or []]
-        # 被取消的一轮没有 modelUsage，用量在后补的 usage:<轮次> 里
+        # 被取消的一轮没有 modelUsage，用量挪到了 usage:<轮次> 里
         sessions[sid] = [(ts, t) for ts, t in turns if ts >= created and t.get('modelUsage')]
+    def child(t):
+        parts = t['turnId'].split(':')
+        return parts[1] if parts[0] == 'usage' and len(parts) > 2 else None
+
+    total = lambda turns: sum(u['inputTokens'] + u['outputTokens'] for t in turns.values() for u in t['modelUsage'].values())
+    rolled = {}
     for turns in sessions.values():
+        for _, t in turns:
+            if child(t):
+                rolled.setdefault(child(t), {})[t['turnId']] = t
+    own = {sid: {t['turnId']: t for _, t in turns if not child(t)} for sid, turns in sessions.items()}
+    from_parent = {sid for sid, turns in rolled.items() if total(turns) > total(own.get(sid, {}))}
+    for sid, turns in sessions.items():
         for ts, t in turns:
-            parts = t['turnId'].split(':')
-            if t['turnId'] in seen or (parts[0] == 'usage' and len(parts) > 2 and sessions.get(parts[1])):
+            if t['turnId'] in seen or (child(t) not in from_parent if child(t) else sid in from_parent):
                 continue
             seen.add(t['turnId'])
             for model, u in t['modelUsage'].items():
@@ -1384,10 +1395,13 @@ def self_test():
         write('agent-host/sessions/s2/usage.json', json.dumps({'turns': [first, t('t2', '2026-12-28T05:00:59Z', 50)]}))
         write('agent-host/sessions/s3/usage.json', json.dumps({'turns': [t('usage:s4:0', '2026-12-28T05:02:00Z', 60), {'turnId': 't3', 'endedAt': '2026-12-28T05:02:00Z'}]}))
         write('agent-host/sessions/s4/usage.json', '')
+        write('agent-host/sessions/s5/usage.json', json.dumps({'turns': [t('usage:s6:0', '2026-12-28T05:03:00Z', 70), t('usage:s6:1', '2026-12-28T05:04:00Z', 80)]}))
+        write('agent-host/sessions/s6/usage.json', json.dumps({'turns': [t('t6', '2026-12-28T05:02:59Z', 70)]}))
         write('agent-host-daemon/daemon.log', '2026-12-28T06:00:00.250Z DEBUG Setting token details for client token ring meta={modelName: "grok-4.7", usedTokens: 33, maxTokens: 9, inputTokens: 30, outputTokens: 3, cacheReadTokens: 20, cacheWriteTokens: 0}\n')
         gevs = grok_events(d, 10 ** 15)
     expect('Grok Build：命令行版按轮次去重、子代理不重复算，桌面版读日志', sorted((e.ts % 86400000, e.model, e.unc, e.rd, e.out) for e in gevs),
-           [(18000123, 'grok-default', 90, 10, 1), (18059000, 'grok-default', 40, 10, 1), (18120000, 'grok-default', 50, 10, 1), (21600250, 'grok-4.7', 10, 20, 3)])
+           [(18000123, 'grok-default', 90, 10, 1), (18059000, 'grok-default', 40, 10, 1), (18120000, 'grok-default', 50, 10, 1),
+            (18180000, 'grok-default', 60, 10, 1), (18240000, 'grok-default', 70, 10, 1), (21600250, 'grok-4.7', 10, 20, 3)])
 
     expect('Claude Code 里的 DeepSeek 用量归 DeepSeek', tool_id(Ev('claude', 'deepseek-v4-flash', 0, 10, 0, 0, 0, 0)), 'deepseek')
 
