@@ -8067,6 +8067,22 @@
       "cacheWrite1h": null,
       "maxInputTokens": 1048576,
       "longContext": null
+    },
+    "xai/grok-5-beta": {
+      "input": 0.000001,
+      "output": 0.000003,
+      "cacheRead": 1e-7,
+      "cacheWrite": null,
+      "cacheWrite1h": null,
+      "maxInputTokens": 576000,
+      "longContext": {
+        "threshold": 256000,
+        "input": 0.000002,
+        "output": 0.000006,
+        "cacheRead": 2e-7,
+        "cacheWrite": null,
+        "cacheWrite1h": null
+      }
     }
   }
 }

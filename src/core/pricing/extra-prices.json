@@ -218,6 +218,15 @@
       "maxInputTokens": 262144,
       "longContext": null
     },
+    "moonshot/kimi-k3.2-flash": {
+      "input": 3e-7,
+      "output": 0.0000012,
+      "cacheRead": 6e-9,
+      "cacheWrite": 3e-7,
+      "cacheWrite1h": 6e-7,
+      "maxInputTokens": 1048576,
+      "longContext": null
+    },
     "volcengine/doubao-seed-2-0-lite-260428": {
       "input": 8.906e-8,
       "output": 5.3436e-7,

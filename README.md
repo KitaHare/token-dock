@@ -33,7 +33,7 @@ TokenDock 是一个贴在屏幕边上的磨砂玻璃悬浮栏（支持 Windows 1
   - macOS 全屏时，贴边的悬浮栏会自动避开程序坞、菜单栏和刘海。
 - **额度圈**：
   - 每家一个 Logo，外圈是周额度，内圈是 5 小时额度，下面写剩余的百分比；Codex 使用没有 5 小时限制的套餐（如 Pro、Pro Lite）时，会自动隐藏内圈、只画外圈并只显示周额度；
-  - Grok 默认不显示，在设置的「显示工具与排序」里打开；它只有周额度，要先装 [Grok Build](https://docs.grok.com/build/overview) 命令行版并登录，每 15 分钟查一次；
+  - Grok 默认不显示，在设置的「显示工具与排序」里打开；它只有周额度，要先装 [Grok Build](https://docs.grok.com/build/overview) 命令行版并登录，每 15 分钟查一次。不打开时不显示在悬浮栏、也不查额度，但 Grok Build 的 token、费用和活跃会话照常统计；
   - DeepSeek 只显示 API 余额；
   - Claude 的额度要先装上 TokenDock 自带的 [Claude 额度插件](#claude-额度插件)。没装的话读不到 Claude 的额度，但它的 token、费用和会话照常统计。
 - **今日数字**：今日 token 和费用、活跃会话数、最近一分钟平均每秒多少 token。会话数和每秒 token 数是一个按钮，鼠标移上去或点一下，会弹出「活跃会话」汇总卡：各家正在跑的会话和各自每秒多少 token，按速度排，最多 8 个。

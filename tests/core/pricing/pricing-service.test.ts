@@ -332,6 +332,11 @@ describe('价格表更新', () => {
     }
   });
 
+  it('补充表：Kimi 的 1 小时缓存写单独计价，models.dev 删掉的旧模型仍有单价', () => {
+    expect(service.resolve('kimi-k3.2-flash')?.price.base).toMatchObject({ cacheWrite: 3e-7, cacheWrite1h: 6e-7 });
+    expect(service.resolve('kimi-k2.7-code-highspeed')?.price.base).toMatchObject({ input: 19e-7, output: 8e-6 });
+  });
+
   it('LiteLLM 没有的官方价用补充表，收录以后改用 LiteLLM 单价', async () => {
     const extra = { matchedKey: 'models.dev/minimax/MiniMax-M4', source: 'bundled', price: { base: { input: 8e-7, output: 3.1e-6 } } };
     await service.load();
