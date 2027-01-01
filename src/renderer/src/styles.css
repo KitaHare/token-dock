@@ -197,14 +197,6 @@ button { font: inherit; color: inherit; }
 .card-inner .balance .big { font-size: var(--fs-xl); font-weight: 600; }
 .card-inner .balance .sub { font-size: var(--fs-s); color: var(--text-2); margin-top: 4px; line-height: 1.6; }
 
-/* ---------- 自动隐藏收起时的细线（不模糊） ---------- */
-/* 窗口比线宽（Windows 的最小窗口尺寸），线只画在贴屏幕边的 6 像素，其余透明 */
-.edge-line { position: fixed; background: rgba(16, 20, 28, 0.85); border: 1px solid rgba(255, 255, 255, 0.7); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25); }
-.edge-right .edge-line { top: 0; bottom: 0; right: 0; width: 6px; border-radius: 3px 0 0 3px; border-right: 0; }
-.edge-left .edge-line { top: 0; bottom: 0; left: 0; width: 6px; border-radius: 0 3px 3px 0; border-left: 0; }
-.edge-top .edge-line { left: 0; right: 0; top: 0; height: 6px; border-radius: 0 0 3px 3px; border-top: 0; }
-.edge-bottom .edge-line { left: 0; right: 0; bottom: 0; height: 6px; border-radius: 3px 3px 0 0; border-bottom: 0; }
-
 /* ---------- 设置窗口（与仪表盘同款：磨砂玻璃 + 固定叠色 0.54，退路时不透明） ---------- */
 .settings { width: 100%; max-height: 100vh; display: flex; flex-direction: column; }
 .settings.glass { position: static; inset: auto; --tint: 0.54; }
@@ -339,6 +331,9 @@ select option { background: var(--surface); }
 .mlist .edit { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; padding: 10px; border-radius: 6px; background: rgba(255, 255, 255, 0.05); }
 .mlist .edit label { display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-s); color: var(--text-2); }
 .mlist .edit input { width: 100%; font: inherit; font-size: var(--fs-m); color: var(--text); background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 4px; padding: 3px 6px; font-variant-numeric: tabular-nums; }
+/* 第 5 格「1 小时缓存写（选填）」：标签占两列不折行，输入框仍和上一行一样宽 */
+.mlist .edit label:nth-of-type(5) { grid-column: span 2; }
+.mlist .edit label:nth-of-type(5) input { width: calc(50% - 4px); }
 .mlist .edit input:focus-visible { outline: 2px solid #8fb3ff; outline-offset: 1px; }
 .mlist .edit input[aria-invalid=true] { border-color: var(--low); }
 .mlist .edit .acts { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }

@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import type { ModelPriceRow, PricingState } from '../../shared/contracts';
+import { isUnknownModel } from '../../shared/models';
 import { bareModelName, findVendor } from '../../shared/vendors';
 import { LITELLM_URL, NetError, type GuardedHttp } from '../net/guarded-fetch';
 import type { UsageStore } from '../storage/usage-store';
@@ -250,6 +251,8 @@ export class PricingService implements PricingLookup {
   }
 
   resolve(model: string): ResolvedPrice | null {
+    // 旧版可能给占位名填过单价，不能把它套到所有未注明模型的用量上。
+    if (isUnknownModel(model)) return null;
     return this.applyOverride(model, this.resolveCatalog(model));
   }
 

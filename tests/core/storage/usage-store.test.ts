@@ -81,6 +81,24 @@ describe('UsageStore', () => {
     expect(store.sumByTool(200, 201).codex.events).toBe(1);
   });
 
+  it('Grok 按会话查用量时用会话索引同时定位工具和会话', () => {
+    const { tool, ...row } = event;
+    store.upsertEvents([
+      { ...row, tool: 'grok' },
+      { ...row, tool, key: 'other-tool' },
+      { ...row, tool: 'grok', key: 'other-session', sessionId: 'other' },
+    ]);
+    expect(store.eventsOfSession('grok', row.sessionId)).toEqual([row]);
+
+    // 直接检查实际预编译的语句，避免测试另写一份 SQL。
+    const sql = store['statements'].eventsOfSession.sourceSQL;
+    const plan = store['db'].prepare(`EXPLAIN QUERY PLAN ${sql}`).all('grok', row.sessionId);
+    expect(plan).toMatchObject([{
+      detail: expect.stringContaining('SEARCH usage_events USING INDEX usage_events_session (tool=? AND sessionId=?)'),
+    }]);
+    expect(sql).toContain('INDEXED BY usage_events_session');
+  });
+
   it('合并会话首尾时间、父会话和最近的非空信息', () => {
     store.upsertSession(session);
     store.upsertSession({

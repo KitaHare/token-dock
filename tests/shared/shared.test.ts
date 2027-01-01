@@ -140,6 +140,7 @@ describe('设置校验', () => {
       dashboardPrefs: {
         tab: 'trends',
         overviewHeat: 'cost',
+        overviewGroupBy: 'channel',
         trends: { groupBy: 'model', chart: 'line', range: 'custom', from: '2026-11-20', to: '2026-11-22' },
         share: { groupBy: 'model', metric: 'cost', range: '7d' },
       },
@@ -147,17 +148,20 @@ describe('设置校验', () => {
     expect(valid).toEqual({
       tab: 'trends',
       overviewHeat: 'cost',
+      overviewGroupBy: 'channel',
       trends: { groupBy: 'model', chart: 'line', range: 'custom', from: '2026-11-20', to: '2026-11-22' },
       share: { groupBy: 'model', metric: 'cost', range: '7d' },
     });
     const badCustom = sanitizeSettings({
       dashboardPrefs: {
         tab: 'bogus',
+        overviewGroupBy: 'model',
         trends: { groupBy: 'tool', chart: 'bars', range: 'custom', from: '2026-11-25', to: '2026-11-20' },
         share: { groupBy: 'tool', metric: 'tokens', range: 'custom', from: '2026-02-30', to: '2026-03-01' },
       },
     }).dashboardPrefs;
     expect(badCustom.tab).toBe('overview');
+    expect(badCustom.overviewGroupBy).toBe('tool');
     expect(badCustom.trends.range).toBe('30d');
     expect(badCustom.share.range).toBe('30d');
   });

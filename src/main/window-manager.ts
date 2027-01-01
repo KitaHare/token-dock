@@ -1619,6 +1619,7 @@ export class WindowManager {
     if (this.settingsWin && !this.settingsWin.isDestroyed()) {
       if (tab) this.settingsWin.webContents.send(IPC.settingsTab, tab);
       if (reveal) this.settingsWin.webContents.send(IPC.updateReveal, reveal);
+      if (!this.settingsShown) return;
       if (this.settingsWin.isMinimized()) this.settingsWin.restore();
       this.settingsWin.show();
       this.settingsWin.focus();

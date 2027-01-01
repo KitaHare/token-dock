@@ -76,10 +76,12 @@ export function Share({ data, dataAt, state, query, onQuery, tiers, onTip, feeNo
   const shownKey = useRef('');
   useEffect(() => {
     const t = lastTip.current;
-    if (shownKey.current !== viewKey || hot === null || !ordered[hot]) return;
+    if (shownKey.current !== viewKey || hot === null) return;
+    const it = view?.ordered[hot];
+    if (!it) return;
     if (t && t.i === hot) tipFor(t.i, t.at, t.out, t.src);
     // 键盘选中的段：读屏文字也换成新数字（审查第 2 轮第 7 条）
-    if (live) setLive(label(ordered[hot]));
+    if (live) setLive(label(it));
   }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { shownKey.current = viewKey; setHot(null); setLive(''); onTip(null); lastTip.current = null; }, [viewKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -192,6 +194,12 @@ export function Share({ data, dataAt, state, query, onQuery, tiers, onTip, feeNo
     setHot(null);
     setLive('');
     onTip(null);
+    lastTip.current = null;
+  }
+  /** 鼠标或列表行选中一段：圆环上键盘选中时留下的读屏文字清掉 */
+  function pick(i: number) {
+    setHot(i);
+    setLive('');
   }
   function scrollRow(i: number) {
     listRef.current?.querySelector<HTMLElement>(`[data-i="${i}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -208,7 +216,7 @@ export function Share({ data, dataAt, state, query, onQuery, tiers, onTip, feeNo
     if (!box) return;
     // 鼠标在圆环上：提示条跟鼠标，朝圆环外侧放，不挡圆心
     const out = { x: (e.clientX >= box.left + C ? 1 : -1) as 1 | -1, y: (e.clientY >= box.top + C ? 1 : -1) as 1 | -1 };
-    if (hot !== i) { setHot(i); scrollRow(i); }
+    if (hot !== i) { pick(i); scrollRow(i); }
     tipFor(i, e, out, 'ring');
   }
   /** 鼠标在内孔里或圆环外圈以外（段间 1.5px 的缝不算，免得沿环滑动时闪；复判第 2 节第 3 条） */
@@ -294,8 +302,8 @@ export function Share({ data, dataAt, state, query, onQuery, tiers, onTip, feeNo
                   const i = ordered.indexOf(it);
                   return (
                     <div key={it.id} className={`prow${hot === i ? ' hot' : ''}`} role="listitem" tabIndex={0} data-i={i} aria-label={label(it)}
-                      onMouseEnter={() => setHot(i)}
-                      onMouseMove={(e) => { if (hot !== i) setHot(i); tipFor(i, e); }}
+                      onMouseEnter={() => pick(i)}
+                      onMouseMove={(e) => { if (hot !== i) pick(i); tipFor(i, e); }}
                       onMouseDown={(e) => {
                         // 鼠标点行不拿焦点，免得移开后高亮卡住（判卷第 3 节第 1 条）；键盘先前选中的圆环或别的行让出焦点，白框不留（复判第 2 节第 2 条）
                         e.preventDefault();
@@ -304,7 +312,7 @@ export function Share({ data, dataAt, state, query, onQuery, tiers, onTip, feeNo
                       }}
                       onMouseLeave={() => { if (document.activeElement !== e2el(listRef, i)) clear(); }}
                       onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); clear(); } }}
-                      onFocus={(e) => { setHot(i); tipBelowRow(i, e.currentTarget); }}
+                      onFocus={(e) => { pick(i); tipBelowRow(i, e.currentTarget); }}
                       onBlur={onBlur}>
                       <span className="lsw" style={{ background: itemColor(it, groupBy, tiers) }} />
                       <span className="lname">{name(it)}</span>

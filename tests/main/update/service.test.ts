@@ -363,14 +363,17 @@ it('解压后复查预检失败时清理工作目录，不启动替换脚本也�
   await expectClean();
 });
 
-it('校验文件格式错误时不下载 zip，清理工作目录并报 bad-release', async () => {
+it('校验文件格式错误时不下载 zip，静默确认附件信息也不能改掉 bad-release 说明', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
   const { service, deps, atPhase, expectClean } = await setup(dir.path);
   deps.downloadFile.mockImplementationOnce(async ({ dest }) => { await writeFile(dest, 'invalid'); });
   service.start();
-  expect(await atPhase('error')).toMatchObject({
+  const failed = await atPhase('error');
+  expect(failed).toMatchObject({
     errorCode: 'bad-release', message: badReleaseMessage, showDownloadPage: true, canRetry: true,
   });
+  expect(await service.checkSilently()).toMatchObject({ kind: 'success' });
+  expect(service.getState()).toEqual(failed);
   expect(deps.downloadFile.mock.calls.map(([options]) => options.name)).toEqual([release.sha256.name]);
   await expectClean();
 });
@@ -861,6 +864,79 @@ it.each([
   expect(deps.notify).toHaveBeenCalledExactlyOnceWith('0.7.3');
   await service.checkSilently();
   expect(deps.send).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['404', null, 'success'],
+  ['退回本机版本', currentVersion, 'success'],
+  ['再次缺附件', targetVersion, 'incomplete'],
+  ['同版附件大小为 0', targetVersion, 'failure'],
+  ['其他版本缺附件', '0.5.0', 'incomplete'],
+  ['其他版本附件大小为 0', '0.5.0', 'failure'],
+] as const)('附件补齐后，断网和限流保留说明，%s 时改为最新结果', async (_, version, kind) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, atPhase, advanceTime } = await setup(dir.path);
+  await useRealReleaseParser();
+  const idle = service.getState();
+  const incomplete = releaseJson(targetVersion);
+  incomplete.assets.pop();
+  const json = version === null ? null : releaseJson(version);
+  if (json && kind === 'incomplete') json.assets.pop();
+  if (json && kind === 'failure') json.assets[0]!.size = 0;
+  deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json: incomplete })
+    .mockResolvedValue(json ? { kind: 'json', json } : { kind: 'not-found' });
+  service.start();
+  const failed = await atPhase('error');
+  expect(failed.errorCode).toBe('no-asset');
+  expect((await service.checkSilently()).kind).toBe(kind);
+  expect(service.getState()).toEqual(failed);
+
+  deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json: releaseJson(targetVersion) });
+  await service.checkSilently();
+  const complete = service.getState();
+  expect(complete.message).toContain('现在已经齐全');
+
+  for (const code of ['network', 'rate-limited'] as const) {
+    deps.fetchLatestRelease.mockRejectedValueOnce(new TransportError(code, 'synthetic'));
+    await service.checkSilently();
+    expect(service.getState()).toEqual(complete);
+  }
+  deps.send.mockClear();
+  deps.notify.mockClear();
+  advanceTime(60_000);
+  expect((await service.checkSilently()).kind).toBe(kind);
+  if (kind === 'success') expect(service.getState()).toMatchObject({
+    phase: 'up-to-date', remoteVersion: version, targetVersion: null,
+    availableVersion: null, message: null, errorCode: null, canRetry: false,
+  });
+  else if (version !== targetVersion) expect(service.getState()).toEqual(idle);
+  else if (kind === 'incomplete') expect(service.getState()).toEqual(failed);
+  else expect(service.getState()).toEqual({ ...failed, errorCode: 'bad-release', message: badReleaseMessage });
+  expect(readCheckRecord(deps.dataDir)).toEqual({ lastCheckedAt: kind === 'success' ? now + 60_000 : now, latestVersion: null });
+  expect(deps.send).toHaveBeenCalledExactlyOnceWith(service.getState());
+  expect(deps.notify).not.toHaveBeenCalled();
+  expect(deps.downloadFile).not.toHaveBeenCalled();
+});
+
+it.each(['no-asset', 'bad-release'])('跳过期间 %s 的附件补齐，恢复提醒时说明已更新，不联网也不弹卡', async (code) => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'tokendock-service-'));
+  const { service, deps, atPhase } = await setup(dir.path, currentVersion, true, targetVersion);
+  await useRealReleaseParser();
+  const json = releaseJson(targetVersion);
+  if (code === 'no-asset') json.assets.pop();
+  else json.assets[0]!.size = 0;
+  deps.fetchLatestRelease.mockResolvedValueOnce({ kind: 'json', json })
+    .mockResolvedValue({ kind: 'json', json: releaseJson(targetVersion) });
+  service.start();
+  expect(await atPhase('error')).toMatchObject({ errorCode: code, targetVersion });
+  await service.checkSilently();
+  expect(service.getState()).toMatchObject({ availableVersion: null, skippedVersion: targetVersion });
+  expect(service.clearSkippedVersion()).toMatchObject({
+    availableVersion: targetVersion, skippedVersion: null, message: expect.stringContaining(`${targetVersion} 现在已经齐全`),
+  });
+  expect(deps.fetchLatestRelease).toHaveBeenCalledTimes(2);
+  expect(deps.downloadFile).not.toHaveBeenCalled();
+  expect(deps.notify).not.toHaveBeenCalled();
 });
 
 it('从 0.7.2 的标记开始更新，下载 0.7.3 时断网，静默查到同版仍保留网络错误说明', async () => {

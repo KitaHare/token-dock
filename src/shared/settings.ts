@@ -64,11 +64,12 @@ const SHARE_RANGES: readonly ShareRange[] = ['1d', '7d', '30d', '90d', '1y', 'al
 function sanitizeDashboardPrefs(value: unknown): DashboardPrefs {
   const d = DEFAULT_DASHBOARD_PREFS;
   if (!value || typeof value !== 'object') {
-    return { tab: d.tab, overviewHeat: d.overviewHeat, trends: { ...d.trends }, share: { ...d.share } };
+    return { tab: d.tab, overviewHeat: d.overviewHeat, overviewGroupBy: d.overviewGroupBy, trends: { ...d.trends }, share: { ...d.share } };
   }
   const r = value as Record<string, unknown>;
   const tab = r.tab === 'overview' || r.tab === 'trends' || r.tab === 'share' ? r.tab : d.tab;
   const overviewHeat = r.overviewHeat === 'cost' ? 'cost' : 'tokens';
+  const overviewGroupBy = r.overviewGroupBy === 'harness' || r.overviewGroupBy === 'channel' ? r.overviewGroupBy : d.overviewGroupBy;
 
   const tr = (r.trends && typeof r.trends === 'object' ? r.trends : {}) as Record<string, unknown>;
   const tGroupBy = tr.groupBy === 'model' || tr.groupBy === 'harness' ? tr.groupBy : 'tool';
@@ -94,6 +95,7 @@ function sanitizeDashboardPrefs(value: unknown): DashboardPrefs {
   return {
     tab,
     overviewHeat,
+    overviewGroupBy,
     trends: {
       groupBy: tGroupBy,
       chart: tChart,

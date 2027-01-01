@@ -1,6 +1,6 @@
 // 检查更新里按平台分的部分：预检、解压并核对、启动替换脚本、清理残留。两端共用的流程在 service.ts。
 // 第 13 轮 13-self-update，plan/13-self-update/PLAN.md 2.3。接口由主控定死（第 0 步）；Windows 实现在 main/win32/updater.ts，
-// macOS 这一轮只占位（main/darwin/updater.ts，supported: false），由 KitaHare 另开 PR 实现（R-038、Q-002）。
+// macOS 在 main/darwin/updater.ts（PR #29，只支持 Apple 芯片；Intel Mac 返回 supported: false）。
 import type { UpdateErrorCode } from '../../shared/contracts';
 
 export interface PreflightContext {

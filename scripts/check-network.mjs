@@ -13,7 +13,7 @@ const forbidden = [
   ['EventSource'],
 ];
 const networkModule = /^(['"`])(?:node:)?(?:https?|net)\1$/;
-// 允许启动其他程序的文件：Codex 重置卡、Grok Build 额度（C-017）、Claude 额度插件（C-011）、macOS 核对 Antigravity 端口、Windows / macOS 替换脚本（C-014）。
+// 允许启动其他程序的文件：Codex 重置卡、Grok Build 额度（C-017）、Claude 额度插件（C-011）、macOS 核对 Antigravity 端口和查系统栏（osascript）、Windows / macOS 替换脚本（C-014）。
 const processModule = /^(['"`])(?:node:)?child_process\1$/;
 const PROCESS_ENTRIES = new Set(['main/core-host/codex-appserver.ts', 'main/core-host/grok-usage.ts', 'main/claude-plugin.ts', 'main/darwin/processes.ts', 'main/win32/updater.ts', 'main/darwin/updater.ts']);
 const RELEASE_PAGE_ENTRY = 'main/update/open-release-page.ts';

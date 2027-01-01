@@ -273,7 +273,10 @@ export class UsageStore implements QuotaStore {
       `),
       moveChildren: db.prepare('UPDATE sessions SET parentSessionId = ? WHERE tool = ? AND parentSessionId = ? AND sessionId <> ?'),
       eventsUnder: db.prepare(`SELECT ${eventColumns} FROM usage_events WHERE tool = ? AND key >= ? AND key < ?`),
-      eventsOfSession: db.prepare(`SELECT ${eventColumns} FROM usage_events WHERE tool = ? AND sessionId = ?`),
+      eventsOfSession: db.prepare(`
+        SELECT ${eventColumns} FROM usage_events INDEXED BY usage_events_session
+        WHERE tool = ? AND sessionId = ?
+      `),
       deleteEventsUnder: db.prepare('DELETE FROM usage_events WHERE tool = ? AND key >= ? AND key < ?'),
       sessionLastTs: db.prepare('SELECT lastTs FROM sessions WHERE tool = ? AND sessionId = ?'),
       sessionRootId: db.prepare('SELECT COALESCE(parentSessionId, sessionId) AS rootId FROM sessions WHERE tool = ? AND sessionId = ?'),

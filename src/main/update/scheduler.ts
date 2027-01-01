@@ -50,6 +50,7 @@ export class UpdateScheduler {
   private manual = false;
   private retrying = false;
   private lastCheckedAt: number | null = null;
+  private rateLimitedUntil: number | null = null;
   private dueAt: number | null = null;
   private cancelTimer: (() => void) | null = null;
   private generation = 0;
@@ -115,6 +116,7 @@ export class UpdateScheduler {
     if (last !== null && now - last < this.timing.cooldown) this.dueAt = last + this.timing.period;
     else if (skipStartup) this.dueAt = this.nextPeriod(now);
     else this.dueAt = now + this.timing.startup;
+    if (this.rateLimitedUntil !== null) this.dueAt = Math.max(this.dueAt, this.rateLimitedUntil);
     this.arm();
   }
 
@@ -151,6 +153,7 @@ export class UpdateScheduler {
     const reset = result.kind === 'failure' ? result.resetAt : null;
     const afterReset = reset != null && reset >= now && reset - now <= 2 * HOUR
       ? reset + 60_000 : null;
+    this.rateLimitedUntil = afterReset;
     if (result.kind === 'success') {
       this.lastCheckedAt = result.checkedAt;
       this.dueAt = result.checkedAt + this.timing.period;

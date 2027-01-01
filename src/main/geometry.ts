@@ -281,7 +281,7 @@ export function edgeLineRect(o: DockOrientation, bounds: Rect, workArea: Rect, e
 
 /**
  * 细线所在的窗口：Windows 不让这种窗口窄于 30、矮于 36（逻辑像素），所以窗口比线宽，
- * 线只画在贴屏幕边的那 6 像素（styles.css .edge-line），其余透明、鼠标穿透。
+ * 线只画在贴屏幕边的那 6 像素（renderer/src/main.tsx 的 .edge-line），其余透明、鼠标穿透。
  */
 export const EDGE_WINDOW_MIN = { width: 30, height: 36 };
 export function edgeWindowRect(o: DockOrientation, bounds: Rect, workArea: Rect, edge?: DockEdge | null, dockRect?: Rect | null): Rect {

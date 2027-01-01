@@ -152,6 +152,8 @@ export class UpdateService {
   private run: UpdateRun | null = null;
   private silent: AbortController | null = null;
   private knownVersion: string | null = null;
+  // 只跟踪 targetVersion 的 Release 信息错误和补齐说明。静默检查无法验证 .sha256 的内容。
+  private releaseNotice: 'incomplete' | 'complete' | null = null;
   private autoCheckUpdates: boolean;
   private readonly lifetime = new AbortController();
   private readonly resultFile: string;
@@ -244,26 +246,38 @@ export class UpdateService {
       controller.signal.throwIfAborted();
       if (result.kind === 'error') {
         this.deps.log(`检查更新 silent error=${result.code}`);
-        if (result.code === 'no-asset') {
+        const missingAsset = result.code === 'no-asset';
+        // 版本不明时保留补齐说明。只有手动检查过的目标版本才能显示附件错误。
+        if (this.releaseNotice === 'complete' && result.version !== null) {
           this.clearIncompleteRelease();
-          return { kind: 'incomplete' };
+          if (result.version === this.state.targetVersion) {
+            this.releaseNotice = 'incomplete';
+            this.fail(result.code);
+          } else {
+            this.transition('idle', { targetVersion: null, remoteVersion: null });
+          }
+        } else if (missingAsset && this.clearIncompleteRelease()) {
+          this.publish();
         }
-        return { kind: 'failure' };
+        return { kind: missingAsset ? 'incomplete' : 'failure' };
       }
       const { checkedAt, changed } = this.recordCheck(result);
-      const { phase, targetVersion, errorCode } = this.state;
+      const { phase, targetVersion } = this.state;
       const available = this.availableVersion();
       // 只有本次静默检查确认了新版本，才能替换无目标或其他版本的取消、出错说明。
       if (available && (phase === 'cancelled' || phase === 'error') && targetVersion !== available) {
         this.transition('available', { targetVersion: available, remoteVersion: null });
-      } else if (available && phase === 'error' && targetVersion === available &&
-          (errorCode === 'no-asset' || errorCode === 'bad-release')) {
-        const message = `GitHub 上的 ${available} 现在已经齐全，点「重试」即可更新，或点「打开下载页面」手动更新。`;
-        if (changed || this.state.message !== message || !this.state.canRetry) {
-          this.state.message = message;
-          this.state.canRetry = true;
-          this.publish();
-        }
+      } else if (this.releaseNotice === 'incomplete' && result.kind === 'release' && targetVersion === result.release.version) {
+        // 跳过只影响标记和弹卡，不影响本次实际确认的附件信息。
+        this.releaseNotice = 'complete';
+        this.state.message = `GitHub 上的 ${targetVersion} 现在已经齐全，点「重试」即可更新，或点「打开下载页面」手动更新。`;
+        this.state.canRetry = true;
+        this.publish();
+      } else if (this.releaseNotice === 'complete' && targetVersion !== this.knownVersion) {
+        // 已撤回，或退回到另一个被跳过的版本。
+        this.transition(result.kind === 'current' ? 'up-to-date' : 'idle', {
+          targetVersion: null, remoteVersion: result.kind === 'current' ? result.version : null,
+        });
       } else if (changed) {
         this.publish();
       }
@@ -431,11 +445,11 @@ export class UpdateService {
     return { checkedAt, changed: this.setKnownVersion(latestVersion) };
   }
 
-  private clearIncompleteRelease(): void {
+  private clearIncompleteRelease(): boolean {
     // 附件可能仍在上传。撤下重启时会恢复的标记，保留上次成功时间和补查安排。
     const { lastCheckedAt, latestVersion } = readCheckRecord(this.deps.dataDir);
     if (latestVersion !== null) this.saveRecord({ lastCheckedAt, latestVersion: null });
-    this.restoreKnownVersion(null);
+    return this.setKnownVersion(null);
   }
 
   private async prepareAndLaunch(run: UpdateRun): Promise<Outcome | undefined> {
@@ -445,6 +459,7 @@ export class UpdateService {
     signal.throwIfAborted();
     if (parsed.kind === 'error') {
       if (parsed.code === 'no-asset') this.clearIncompleteRelease();
+      this.releaseNotice = 'incomplete';
       this.state.targetVersion = parsed.version;
       return { phase: 'error', errorCode: parsed.code };
     }
@@ -566,6 +581,7 @@ export class UpdateService {
   }
 
   private transition(phase: UpdatePhase, changes: Partial<UpdateState> = {}): void {
+    if (phase !== 'error') this.releaseNotice = null;
     this.state = {
       ...this.state, phase, progress: null, message: null, errorCode: null,
       canRetry: false, showDownloadPage: false, cancelledAfterDownload: false, ...changes,

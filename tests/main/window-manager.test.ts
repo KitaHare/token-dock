@@ -507,8 +507,10 @@ describe('新版本提醒', () => {
     expect(win.destroyed).toBe(true);
     expect(queries.get('settings')).toEqual({ tab: 'general', reveal: 'focus' });
     const settings = views.get('settings')!;
+    wm.reportContentSize(settings.webContents as never, { width: 440, height: 500, key: 'settings' });
     for (const reveal of ['scroll', 'focus', 'accepted'] as const) {
       settings.webContents.send.mockClear();
+      settings.focused = false;
       wm.openSettings('pricing', reveal);
       expect(settings.webContents.send.mock.calls).toEqual([[IPC.settingsTab, 'general'], [IPC.updateReveal, reveal]]);
       expect(settings.focused).toBe(true);
@@ -1750,15 +1752,24 @@ describe('WindowManager 多屏跨屏拖动与混合 DPI', () => {
     wm.dispose();
   });
 
-  it('设置窗口半秒没报告高度时，也在小条所在的副屏居中显示', async () => {
+  it('设置窗口加载时重复打开只转发页签和定位请求，半秒没报告高度也等副屏居中再显示', async () => {
     activeDisplays = [primary, secondary];
     getPrimaryDisplay.mockReturnValue(primary);
     const { wm, views } = await createAutohideManager();
     wm.updateSettings({ dockDisplayId: 102 });
     wm.openSettings();
     const win = views.get('settings')!;
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(200);
+    wm.openSettings('pricing');
+    wm.openSettings('general', 'focus');
+    expect(win.webContents.send.mock.calls).toEqual([
+      [IPC.settingsTab, 'pricing'], [IPC.settingsTab, 'general'], [IPC.updateReveal, 'focus'],
+    ]);
+    expect(win.isVisible()).toBe(false);
+    expect(win.isFocused()).toBe(false);
+    vi.advanceTimersByTime(300);
     expect(win.isVisible()).toBe(true);
+    expect(win.isFocused()).toBe(true);
     const { x, y, width, height } = win.getBounds();
     expect(height).toBe(560);
     expect(x + width / 2).toBe(2048 + 1068 / 2);

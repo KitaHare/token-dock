@@ -29,47 +29,57 @@ function numberOrNull(value: unknown): number | null {
 }
 
 function trimLongContext(price: Record<string, unknown>): StoredPrice['longContext'] {
-  let smallest: { threshold: number; tier: string; input: number } | null = null;
-  for (const [field, input] of Object.entries(price)) {
-    const tier = /^input_cost_per_token_above_(\d+)k_tokens$/.exec(field)?.[1];
-    if (tier === undefined || typeof input !== 'number') continue;
+  const tiers = new Map<number, Record<string, number>>();
+  let threshold = Infinity;
+  for (const [field, rate] of Object.entries(price)) {
+    if (typeof rate !== 'number') continue;
+    const match = /^(input_cost_per_token|output_cost_per_token|cache_read_input_token_cost|cache_creation_input_token_cost)_above_(\d+)(k?)_tokens$/.exec(field);
+    if (!match) continue;
+    const name = match[1]!;
+    const limit = Number(match[2]) * (match[3] ? 1000 : 1);
+    if (!Number.isSafeInteger(limit)) continue;
 
-    const threshold = Number(tier) * 1000;
-    if (Number.isSafeInteger(threshold) && (smallest === null || threshold < smallest.threshold)) {
-      smallest = { threshold, tier, input };
-    }
+    // flattenTiers 把第二段写成原数。同一门槛逐项优先用原数报价，千倍写法补缺。
+    const rates = tiers.get(limit) ?? {};
+    if (rates[name] === undefined || field === `${name}_above_${limit}_tokens`) rates[name] = rate;
+    tiers.set(limit, rates);
+    if (name === 'input_cost_per_token') threshold = Math.min(threshold, limit);
   }
 
-  if (smallest === null) return null;
-  const { threshold, tier, input } = smallest;
-  const suffix = `_above_${tier}k_tokens`;
-  const output = numberOrNull(price[`output_cost_per_token${suffix}`]);
-  if (output === null) return null;
+  const rates = tiers.get(threshold);
+  if (rates?.input_cost_per_token === undefined || rates.output_cost_per_token === undefined) return null;
 
   return {
-    threshold, input, output,
-    cacheRead: numberOrNull(price[`cache_read_input_token_cost${suffix}`]),
-    cacheWrite: numberOrNull(price[`cache_creation_input_token_cost${suffix}`]),
+    threshold, input: rates.input_cost_per_token, output: rates.output_cost_per_token,
+    cacheRead: rates.cache_read_input_token_cost ?? null,
+    cacheWrite: rates.cache_creation_input_token_cost ?? null,
     cacheWrite1h: null,
   };
 }
 
 /**
- * 通义千问、豆包的单价按输入长度分段写在 tiered_pricing 里，没有普通的单价字段：第一段当基础价，第二段当长上下文价。
+ * 没有普通输入价时才用 tiered_pricing 第一段做基础价。两种写法并存时，第二段仍参与长上下文报价合并。
  * 我们只支持一个门槛，分三段以上的，更长的部分也按第二段算（会算少）。
  */
 function flattenTiers(price: Record<string, unknown>): Record<string, unknown> {
-  if (typeof price.input_cost_per_token === 'number' || !Array.isArray(price.tiered_pricing)) return price;
+  if (!Array.isArray(price.tiered_pricing)) return price;
   const [first, second] = price.tiered_pricing as unknown[];
   if (!isRecord(first) || !Array.isArray(first.range) || first.range[0] !== 0) return price;
-  const flat = { ...price, ...first };
+  const flat = typeof price.input_cost_per_token === 'number' ? { ...price } : { ...price, ...first };
   const threshold: unknown = first.range[1];
-  if (!isRecord(second) || typeof threshold !== 'number' || threshold % 1000 !== 0) return flat;
-  const suffix = `_above_${threshold / 1000}k_tokens`;
-  return { ...flat, ...Object.fromEntries(Object.entries(second).map(([field, rate]) => [field + suffix, rate])) };
+  if (!isRecord(second) || typeof threshold !== 'number' || !Number.isSafeInteger(threshold) || threshold <= 0) return flat;
+  const suffix = `_above_${threshold}_tokens`;
+  for (const [field, rate] of Object.entries(second)) {
+    if (typeof rate === 'number') flat[field + suffix] = rate;
+  }
+  return flat;
 }
 
 const MAX_ALIAS_DEPTH = 8;
+
+function hasDirectRates(entry: unknown): boolean {
+  return isRecord(entry) && typeof entry.input_cost_per_token === 'number' && typeof entry.output_cost_per_token === 'number';
+}
 
 /** 解析 LiteLLM 的 alias_of 别名链（如 gemini/gemini-4-helium -> gemini/gemini-helium），防止循环与超深引用。 */
 function resolveRawEntry(raw: Record<string, unknown>, model: string): Record<string, unknown> | null {
@@ -80,22 +90,22 @@ function resolveRawEntry(raw: Record<string, unknown>, model: string): Record<st
     if (current === 'sample_spec' || seen.has(current) || !Object.hasOwn(raw, current)) return null;
     const entry = raw[current];
     if (!isRecord(entry)) return null;
+    const target = entry.alias_of;
+    // 自带普通单价就到此为止，连缓存价和长上下文门槛也不从目标继承。
+    if (hasDirectRates(entry) || typeof target !== 'string' || target.length === 0) {
+      if (chain.length === 0) return entry;
+      const merged = { ...entry };
+      for (let i = chain.length - 1; i >= 0; i--) Object.assign(merged, chain[i]);
+      return merged;
+    }
     seen.add(current);
     chain.push(entry);
-    const target = entry.alias_of;
-    if (typeof target !== 'string' || target.length === 0) break;
     current = target;
   }
-  const last = chain[chain.length - 1];
-  if (!last || (typeof last.alias_of === 'string' && last.alias_of.length > 0)) return null;
-  if (chain.length === 1) return last;
-  const merged: Record<string, unknown> = {};
-  for (let i = chain.length - 1; i >= 0; i--) Object.assign(merged, chain[i]);
-  return merged;
+  return null;
 }
 
-function trimPrices(raw: unknown): PriceEntries {
-  if (!isRecord(raw)) return [];
+function trimPrices(raw: Record<string, unknown>): PriceEntries {
   const entries: PriceEntries = [];
   for (const model of Object.keys(raw)) {
     const entry = resolveRawEntry(raw, model);
@@ -132,10 +142,12 @@ function hasValidRates(price: unknown): boolean {
 }
 
 export function validateDownload(raw: unknown): PriceEntries | null {
+  if (!isRecord(raw)) return null;
   const entries = trimPrices(raw);
   if (entries.length < 1000) return null;
 
   const valid: PriceEntries = [];
+  let directCount = 0;
   let referenceCount = 0;
   for (const entry of entries) {
     const [model, price] = entry;
@@ -146,10 +158,13 @@ export function validateDownload(raw: unknown): PriceEntries | null {
     }
 
     valid.push(entry);
-    if (reference) referenceCount++;
+    // 别名照常用于查价，完整性门槛只算原表中自带有效输入、输出单价的条目。
+    if (hasDirectRates(raw[model])) {
+      directCount++;
+      if (reference) referenceCount++;
+    }
   }
-  // 去掉单价不合法的条目后还要够 1000 条（审查第 1 轮第 9 条：只数原始条目时，大半坏掉的表也能把好表换掉）
-  return referenceCount >= 9 && valid.length >= 1000 ? valid : null;
+  return referenceCount >= 9 && directCount >= 1000 ? valid : null;
 }
 
 function isStoredPrice(price: unknown): price is StoredPrice {

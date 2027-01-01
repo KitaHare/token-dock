@@ -133,8 +133,11 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
   const [s, setS] = useState<UpdateState | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [pageFailed, setPageFailed] = useState(false);
+  /** 阶段或说明每变一次加一：打开浏览器的结果回来得晚，就不再盖住新的说明 */
+  const shown = useRef(0);
   const rowRef = useRef<HTMLElement | null>(null);
   const lastPhase = useRef<string>('');
+  const lastMessage = useRef<string | null>(null);
   const lastMilestone = useRef(0);
   const startedAt = useRef(0);
   /** 从提醒卡片「立即更新」进来：检查阶段不念，开始下载时念「开始下载 x.y.z，完成后将自动重启」 */
@@ -152,6 +155,14 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
     return () => { alive = false; off(); };
   }, []);
 
+  // 同一阶段里说明换了（比如安装包补齐）：「没能打开浏览器」让位给新说明
+  useEffect(() => {
+    if (!s || s.message === lastMessage.current) return;
+    lastMessage.current = s.message;
+    shown.current++;
+    setPageFailed(false);
+  }, [s]);
+
   // 阶段变了：清掉「正在取消…」「没能打开浏览器」，读屏念一次；下载中只在 25%、50%、75% 念进度
   useEffect(() => {
     if (!s) return;
@@ -160,6 +171,7 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
       lastPhase.current = s.phase;
       lastMilestone.current = 0;
       setCancelling(false);
+      shown.current++;
       setPageFailed(false);
       // 刚打开设置时不念平时的状态；更新失败自动打开时要念出原因（下面单独处理）
       if (accepted.current && (s.phase === 'checking' || s.phase === 'downloading')) {
@@ -283,7 +295,11 @@ export function UpdateRow({ onLive, settings, onUpdate, platform, reveal, onReve
   const pageBtn = errorLayout || (s.phase === 'cancelled' && s.showDownloadPage);
   const skipBtn = canSkip(s);
   const restoreBtn = canRestore(s);
-  const openPage = () => void api.openReleasePage().then((r) => setPageFailed(!r.ok), () => setPageFailed(true));
+  const openPage = () => {
+    const at = shown.current;
+    const done = (ok: boolean) => { if (at === shown.current) setPageFailed(!ok); };
+    void api.openReleasePage().then((r) => done(r.ok), () => done(false));
+  };
 
   const bar = barOf(s);
 

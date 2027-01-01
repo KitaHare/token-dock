@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { getOverview } from '../../../src/core/analytics/dashboard';
+import { getOverview, usedModels } from '../../../src/core/analytics/dashboard';
 import { getDockMetrics } from '../../../src/core/analytics/dock-metrics';
 import { NetError, type GuardedHttp } from '../../../src/core/net/guarded-fetch';
 import { LITELLM_URL, PricingService, type PricingServiceDeps } from '../../../src/core/pricing';
@@ -265,6 +265,7 @@ describe('价格表更新', () => {
     harness.request.mockResolvedValue(ok({
       ...fullTable(),
       'dashscope/qwen-parts': { max_input_tokens: 256_000, tiered_pricing: [part(0, 32_000, 1e-6), part(32_000, 128_000, 2e-6), part(128_000, 256_000, 4e-6)] },
+      'dashscope/qwen-32k': { tiered_pricing: [part(0, 32_768, 1e-6), part(32_768, 131_072, 2e-6)] },
       'dashscope/qwen-one-part': { tiered_pricing: [part(0, 32_000, 1e-6)] },
       'dashscope/qwen-odd-parts': { tiered_pricing: [part(1_000, 32_000, 1e-6)] },
       'dashscope/qwen-both': { ...bareRates, tiered_pricing: [part(0, 32_000, 9e-6)] },
@@ -274,9 +275,61 @@ describe('价格表更新', () => {
       base: { input: 1e-6, output: 4e-6, cacheRead: 1e-7, cacheWrite: null, cacheWrite1h: null }, maxInputTokens: 256_000,
       longContext: { threshold: 32_000, rates: { input: 2e-6, output: 8e-6, cacheRead: 2e-7, cacheWrite: null, cacheWrite1h: null } },
     });
+    expect(service.split('qwen-32k').threshold).toBe(32_768);
+    expect(service.cost('qwen-32k', counts, LONG)).toBeCloseTo(0.052, 12);
     expect(service.resolve('qwen-one-part')?.price).toMatchObject({ base: { input: 1e-6 }, longContext: null });
     expect(service.resolve('qwen-odd-parts')).toBeNull();
     expect(service.resolve('qwen-both')?.price.base.input).toBe(bareRates.input_cost_per_token);
+  });
+
+  it('同一门槛逐项合并原数和千倍写法，分段表第二段的单价优先', async () => {
+    const explicit = {
+      input_cost_per_token_above_32k_tokens: 7e-6,
+      output_cost_per_token_above_32000_tokens: 8e-6,
+      cache_read_input_token_cost_above_32k_tokens: 1e-7,
+      cache_creation_input_token_cost_above_32000_tokens: 4e-6,
+    };
+    harness.request.mockResolvedValue(ok({
+      ...fullTable(),
+      'qwen-explicit': { ...bareRates, ...explicit },
+      'qwen-mixed': {
+        ...explicit,
+        input_cost_per_token_above_32000_tokens: 9e-6,
+        tiered_pricing: [
+          { ...bareRates, range: [0, 32_000] },
+          { range: [32_000, 128_000], input_cost_per_token: 3e-6, output_cost_per_token: null, cache_read_input_token_cost: 0 },
+        ],
+      },
+    }));
+    await service.syncIfDue();
+    expect(service.resolve('qwen-explicit')?.price.longContext).toEqual({
+      threshold: 32_000, rates: { input: 7e-6, output: 8e-6, cacheRead: 1e-7, cacheWrite: 4e-6, cacheWrite1h: null },
+    });
+    expect(service.resolve('qwen-mixed')?.price.longContext).toEqual({
+      threshold: 32_000, rates: { input: 3e-6, output: 8e-6, cacheRead: 0, cacheWrite: 4e-6, cacheWrite1h: null },
+    });
+  });
+
+  it('普通价保留为基础价，只有合法分段才增加长上下文档', async () => {
+    const first = { range: [0, 272_000], input_cost_per_token: 5e-6, output_cost_per_token: 30e-6, cache_read_input_token_cost: 0 };
+    const second = { range: [272_000, 1_050_000], input_cost_per_token: 1e-5, output_cost_per_token: 45e-6 };
+    const mixed = (range: number[]) => ({ ...bareRates, tiered_pricing: [{ ...first, range }, second] });
+    harness.request.mockResolvedValue(ok({
+      ...fullTable(),
+      'opencode/gpt-5.5': { input_cost_per_token: 5e-6, output_cost_per_token: 30e-6, tiered_pricing: [first, second] },
+      'qwen-direct': mixed(first.range),
+      'qwen-offset': mixed([1, 272_000]),
+      'qwen-fraction': mixed([0, 1.5]),
+      'qwen-incomplete': { ...bareRates, tiered_pricing: [first, { input_cost_per_token: 1e-5 }] },
+    }));
+    await service.syncIfDue();
+    const longContext = { threshold: 272_000, rates: { input: 1e-5, output: 45e-6 } };
+    expect(service.resolve('opencode/gpt-5.5')?.price).toMatchObject({ base: { input: 5e-6 }, longContext });
+    const base = { input: 1e-6, output: 2e-6, cacheRead: null };
+    expect(service.resolve('qwen-direct')?.price).toMatchObject({ base, longContext });
+    for (const name of ['qwen-offset', 'qwen-fraction', 'qwen-incomplete']) {
+      expect(service.resolve(name)?.price).toMatchObject({ base, longContext: null });
+    }
   });
 
   it('LiteLLM 没有的官方价用补充表，收录以后改用 LiteLLM 单价', async () => {
@@ -372,6 +425,22 @@ describe('价格表更新', () => {
     });
   });
 
+  it('自带输入输出单价的条目不继承目标的阶梯、缓存价和上限，目标悬空时也保留', async () => {
+    harness.request.mockResolvedValue(ok({
+      ...fullTable(),
+      'gpt-reserve': { ...bareRates, alias_of: 'gpt-6.2-sol' },
+      'alias-reserve': { alias_of: 'gpt-reserve' },
+      'direct-orphan': { ...bareRates, alias_of: 'absent' },
+    }));
+    await expect(service.syncIfDue()).resolves.toEqual({ changed: true });
+    for (const model of ['gpt-reserve', 'alias-reserve', 'direct-orphan']) {
+      expect(service.resolve(model)).toMatchObject({
+        matchedKey: model,
+        price: { base: { input: 1e-6, output: 2e-6, cacheRead: null, cacheWrite: null }, longContext: null, maxInputTokens: null },
+      });
+    }
+  });
+
   const failures: [string, () => ReturnType<typeof ok> | Error, string][] = [
     ['网络错误', () => new NetError('network', '不应记录的错误细节'), '网络不通'],
     ['传输层报告 HTTP 错误', () => new NetError('http-error', '不应记录的 HTTP 细节'), 'GitHub 返回了错误'],
@@ -379,6 +448,21 @@ describe('价格表更新', () => {
     ['不是合法 JSON', () => ({ status: 200, text: '{' }), '价格表格式不对'],
     ['顶层不是对象', () => ok([]), '价格表格式不对'],
     ['条目少于 1000', () => ok(sample), '价格表格式不对'],
+    ['用别名凑够 1000 条', () => {
+      const raw = fullTable();
+      for (let i = 0; i < 100; i++) raw[`test-model-${i}`] = { alias_of: 'gpt-6.2-sol' };
+      return ok(raw);
+    }, '价格表格式不对'],
+    ['用别名凑够第 9 个锚点', () => {
+      const raw = fullTable();
+      delete raw['claude-fable-5-2'];
+      delete raw['gpt-5.6-sol'];
+      raw['gpt-6.1-sol'] = { alias_of: 'gpt-6.2-sol' };
+      return ok(raw);
+    }, '价格表格式不对'],
+    ['有悬空别名的锚点自身报价不合法', () => ok({
+      ...fullTable(), 'gpt-6.2-sol': { ...bareRates, input_cost_per_token: 2, alias_of: 'absent' },
+    }), '价格表格式不对'],
     ['锚点少于 9 个', () => {
       const raw = fullTable();
       delete raw['claude-fable-5-2'];
@@ -681,6 +765,8 @@ describe('DeepSeek 分时段计价', () => {
     ['deepseek/deepseek-flash-latest', true],
     ['deepseek-pro.1', true],
     ['deepseek-v4-pro', true],
+    ['DeepSeek/DeepSeek-V4-Flash', true],
+    ['DeepSeek-Pro', true],
   ] as const)('%s 的低谷半价标记为 %s', async (model, offPeak) => {
     harness.request.mockResolvedValue(ok({ ...fullTable(), [model]: { ...bareRates, input_cost_per_token: 1.32e-6 } }));
     await expect(service.syncIfDue()).resolves.toEqual({ changed: true });
@@ -715,6 +801,60 @@ describe('历史用量按现价重算', () => {
       store.close();
     }
   }
+
+  it('DSH 没写模型名的用量归入未知模型，不列入价格页，也不按旧手填单价收费', async () => {
+    await withStore(async (store, pricing) => {
+      store.upsertEvents([event('dsh', START - DAY, 'dsh-unknown', 70, { tool: 'dsh' })]);
+      pricing.setOverride('dsh-unknown', minimalPrice);
+      const overview = getOverview({ store, pricing, now: harness.deps.now, gemini: { included: true, reason: null } });
+      expect(overview.totalTokens).toBe(70);
+      expect(overview.totalCost).toEqual({ usd: null, unpricedModels: [], unknownTokens: 70 });
+      expect(overview.byModel).toMatchObject([{ id: 'unknown', tokens: 70, costUsd: null }]);
+      expect(pricing.state(usedModels(store)).rows).toEqual([]);
+    });
+  });
+
+  it('32k 输入价与第二段门槛相同，32,001 个输入 token 整次按第二段收费', async () => {
+    await withStore(async (store, pricing) => {
+      harness.request.mockResolvedValue(ok({
+        ...fullTable(),
+        'qwen-parts': {
+          input_cost_per_token_above_32k_tokens: 3e-6,
+          tiered_pricing: [
+            { ...bareRates, range: [0, 32_000] },
+            { range: [32_000, 128_000], input_cost_per_token: 3e-6, output_cost_per_token: 6e-6 },
+          ],
+        },
+      }));
+      await pricing.syncIfDue();
+      store.upsertEvents([event('long', START - DAY, 'qwen-parts', 32_001)]);
+      const overview = getOverview({ store, pricing, now: harness.deps.now, gemini: { included: true, reason: null } });
+      expect(overview.totalCost.usd).toBeCloseTo(0.096003, 12);
+    });
+  });
+
+  it('普通价和三种阶梯并存，32,001 个输入 token 按第二段收费', async () => {
+    await withStore(async (store, pricing) => {
+      harness.request.mockResolvedValue(ok({
+        ...fullTable(),
+        'qwen-direct': {
+          ...bareRates,
+          input_cost_per_token_above_32k_tokens: 3e-6,
+          output_cost_per_token_above_32k_tokens: 6e-6,
+          input_cost_per_token_above_32000_tokens: 7e-6,
+          tiered_pricing: [
+            { range: [0, 32_000], input_cost_per_token: 9e-6, output_cost_per_token: 18e-6 },
+            { range: [32_000, 128_000], input_cost_per_token: 3e-6, output_cost_per_token: 6e-6 },
+          ],
+        },
+      }));
+      await pricing.syncIfDue();
+      expect(pricing.resolve('qwen-direct')?.price.base).toMatchObject({ input: 1e-6, output: 2e-6 });
+      store.upsertEvents([event('direct-long', START - DAY, 'qwen-direct', 32_001)]);
+      const overview = getOverview({ store, pricing, now: harness.deps.now, gemini: { included: true, reason: null } });
+      expect(overview.totalCost.usd).toBeCloseTo(0.096003, 12);
+    });
+  });
 
   it('下载新表后，仪表盘和小条本月合计都按最新单价、门槛重算，重启后费用相同', async () => {
     const todayStart = new Date(START).setHours(0, 0, 0, 0);

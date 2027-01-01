@@ -122,6 +122,8 @@ export const DEEPSEEK_INTERVALS: readonly DeepSeekInterval[] = [5, 15, 30, 60, 3
 
 export type DashboardTab = 'overview' | 'trends' | 'share';
 export type OverviewHeatMetric = 'tokens' | 'cost';
+/** 概览右侧占比的分组。 */
+export type OverviewGroupBy = 'tool' | 'harness' | 'channel';
 export type ShareMetric = 'tokens' | 'cost';
 
 export interface CustomDateRange {
@@ -132,6 +134,7 @@ export interface CustomDateRange {
 export interface DashboardPrefs {
   tab: DashboardTab;
   overviewHeat: OverviewHeatMetric;
+  overviewGroupBy: OverviewGroupBy;
   trends: {
     groupBy: TrendGroupBy;
     chart: TrendChartType;
@@ -151,6 +154,7 @@ export interface DashboardPrefs {
 export const DEFAULT_DASHBOARD_PREFS: DashboardPrefs = {
   tab: 'overview',
   overviewHeat: 'tokens',
+  overviewGroupBy: 'tool',
   trends: { groupBy: 'tool', chart: 'bars', range: '30d' },
   share: { groupBy: 'tool', metric: 'tokens', range: '30d' },
 };
@@ -309,7 +313,7 @@ export interface TrendBar {
 
 export interface TrendsData {
   query: TrendsQuery;
-  /** 7/30/90 天按天，1 年、全部按周。 */
+  /** 7/30/90 天按天，1 年、全部按周；自定义区间不超过 90 天按天，超过按周。 */
   granularity: 'day' | 'week';
   /** 图例：整个范围里每一组的合计，按 token 从多到少。 */
   series: BreakdownItem[];
@@ -427,7 +431,7 @@ export type UpdateErrorCode =
   | 'redirect-blocked' | 'checksum-mismatch' | 'not-writable' | 'unsafe-dir' | 'disk-full' | 'extract-failed' | 'bad-package'
   | 'antivirus-blocked' | 'swap-failed' | 'launch-failed' | 'rollback-failed';
 export interface UpdateState {
-  /** 这个平台支不支持：Windows 为 true（开发模式也是 true，只在预检时报 dev-mode）；macOS 这一轮为 false，界面整行不显示。 */
+  /** 这个平台支不支持：Windows 为 true（开发模式也是 true，只在预检时报 dev-mode）；macOS 只有 Apple 芯片为 true，Intel Mac 为 false，界面整行不显示。 */
   supported: boolean;
   /** 本机版本（app.getVersion()，不带 v）。 */
   currentVersion: string;
@@ -519,11 +523,11 @@ export interface TokenDockApi {
   getClaudePlugin(): Promise<ClaudePluginState>;
   /** 只给设置窗口用：用找到的 Claude Code 安装 tokendock-quota（由 Claude Code 自己去 GitHub 下载，可能要一两分钟）。 */
   installClaudePlugin(): Promise<ClaudePluginInstallResult>;
-  /** 只给设置窗口用：检查更新的当前状态（Mac 上也照常返回 supported: false）。 */
+  /** 只给设置窗口用：检查更新的当前状态（不支持的平台也照常返回 supported: false）。 */
   getUpdateState(): Promise<UpdateState>;
-  /** 只给设置窗口用：点「检查更新」或「重试」，一键到底；已经在进行中就原样返回当前状态。Mac 上拒收。 */
+  /** 只给设置窗口用：点「检查更新」或「重试」，一键到底；已经在进行中就原样返回当前状态。不支持的平台（Mac Intel 等）拒收。 */
   startUpdate(): Promise<UpdateState>;
-  /** 只给设置窗口用：checking / downloading / verifying / extracting 时取消。Mac 上拒收。 */
+  /** 只给设置窗口用：checking / downloading / verifying / extracting 时取消。不支持的平台拒收。 */
   cancelUpdate(): Promise<UpdateState>;
   /** 只给设置窗口用：用浏览器打开本仓库最新 Release 页（主进程里写死地址，不接收参数）。 */
   openReleasePage(): Promise<{ ok: boolean }>;

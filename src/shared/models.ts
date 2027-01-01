@@ -16,11 +16,11 @@ export function canonicalModel(model: string): string {
 }
 
 /**
- * 日志里没写模型名时记下的占位名：Codex 记成 unknown，Antigravity 配不上名字时记成 gemini-model-<编号>。
+ * 日志里没写模型名时记下的占位名：Codex 记成 unknown，DSH 记成 dsh-unknown，Antigravity 配不上名字时记成 gemini-model-<编号>。
  * 这些 token 是真用了的，照常计入；只是不知道是哪个模型，算不出费用，也没法填单价。
  */
 export function isUnknownModel(model: string): boolean {
-  return model === 'unknown' || /^gemini-model-\d+$/.test(model);
+  return model === 'unknown' || model === 'dsh-unknown' || /^gemini-model-\d+$/.test(model);
 }
 
 /** 仪表盘里这些占位名合成一行，id 是 unknown，界面写「模型不明」（不分厂商：unknown 不一定是哪一家的）。 */

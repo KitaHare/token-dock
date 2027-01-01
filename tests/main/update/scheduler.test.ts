@@ -216,6 +216,23 @@ it.each([
   expect(checkSilently).toHaveBeenCalledTimes(3);
 });
 
+it.each([
+  { reopen: 410_000, next: 66 * MINUTE },
+  { reopen: 66 * MINUTE - 10_000, next: 66 * MINUTE + 20_000 },
+])('补查限流后在第 $reopen 毫秒重开，等到启动延迟和限流都结束才检查', async ({ reopen, next }) => {
+  const { scheduler, checkSilently } = setup({ record: { lastCheckedAt: start - DAY + 10 * MINUTE, latestVersion: null } });
+  checkSilently.mockResolvedValueOnce({ kind: 'failure' }).mockResolvedValueOnce({ kind: 'failure', resetAt: start + 65 * MINUTE });
+  await advance(400_000);
+  expect(checkSilently).toHaveBeenCalledTimes(2);
+  scheduler.setEnabled(false);
+  await advance(reopen - 400_000);
+  scheduler.setEnabled(true);
+  await advance(next - reopen - 1);
+  expect(checkSilently).toHaveBeenCalledTimes(2);
+  await advance(1);
+  expect(checkSilently).toHaveBeenCalledTimes(3);
+});
+
 it('缓存的版本缺附件，5 分钟后只补查一次，再缺附件仍按上次成功的周期查', async () => {
   const { checkSilently } = setup({ record: { lastCheckedAt: start - 8 * HOUR, latestVersion: '0.7.2' } });
   checkSilently.mockResolvedValue({ kind: 'incomplete' });

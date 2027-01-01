@@ -1,6 +1,5 @@
 // 仪表盘 · 概览（R-008）：8 项数字、最近 53 周的热力图（token / 费用）、按模型与多维（厂商 / 客户端 / 通道）占比。
-import { useState } from 'react';
-import type { BreakdownItem, HarnessId, OverviewData, OverviewHeatMetric } from '@shared/contracts';
+import type { BreakdownItem, HarnessId, OverviewData, OverviewGroupBy, OverviewHeatMetric } from '@shared/contracts';
 import { formatTokens, formatUsd, formatUsdShort } from '@shared/format';
 import { Seg } from './Seg';
 import { HARNESS_NAMES, TOOL_NAMES, channelColor, channelLabel, costTitle, heatmapScale, localDay, md, modelLabel, weekday, type ShowTip } from './shared';
@@ -64,14 +63,16 @@ function Share({ title, right, items, label, colors }: {
   );
 }
 
-export function Overview({ data, heat, onHeat, onTip, feeNote }: {
+export function Overview({ data, heat, onHeat, groupBy, onGroupBy, onTip, feeNote }: {
   data: OverviewData;
   heat: OverviewHeatMetric;
   onHeat: (next: OverviewHeatMetric) => void;
+  /** 右侧占比的分组 */
+  groupBy: OverviewGroupBy;
+  onGroupBy: (next: OverviewGroupBy) => void;
   onTip: ShowTip;
   feeNote: (unpriced: string[], unknownTokens: number) => React.ReactNode;
 }) {
-  const [rightDim, setRightDim] = useState<'tool' | 'harness' | 'channel'>('tool');
   const mins = data.activeMinutes;
   // 热力图：GitHub 风格（Tukey 去极值后按数值等分 4 档），0 是最暗的底
   const level = heatmapScale(data.heatmap.map((c) => (heat === 'tokens' ? c.tokens : c.costUsd ?? 0)));
@@ -92,13 +93,13 @@ export function Overview({ data, heat, onHeat, onTip, feeNote }: {
   const toolColorMap = Object.fromEntries(data.byTool.map((t) => [t.id, itemColor(t, 'tool', data.modelTiers)]));
   const harnessColorMap = Object.fromEntries((data.byHarness ?? []).map((h) => [h.id, itemColor(h, 'harness', data.modelTiers)]));
   const channelColorMap = Object.fromEntries((data.byChannel ?? []).map((c) => [c.id, channelColor(c.id)]));
-  const rightItems = rightDim === 'tool' ? data.byTool : rightDim === 'harness' ? (data.byHarness ?? []) : (data.byChannel ?? []);
-  const rightColors = rightDim === 'tool' ? toolColorMap : rightDim === 'harness' ? harnessColorMap : channelColorMap;
-  const rightTitle = rightDim === 'tool' ? '按厂商' : rightDim === 'harness' ? '按客户端' : '按通道';
+  const rightItems = groupBy === 'tool' ? data.byTool : groupBy === 'harness' ? (data.byHarness ?? []) : (data.byChannel ?? []);
+  const rightColors = groupBy === 'tool' ? toolColorMap : groupBy === 'harness' ? harnessColorMap : channelColorMap;
+  const rightTitle = groupBy === 'tool' ? '按厂商' : groupBy === 'harness' ? '按客户端' : '按通道';
   const rightLabel = (it: BreakdownItem) => (
-    rightDim === 'tool'
+    groupBy === 'tool'
       ? TOOL_NAMES[it.tool]
-      : rightDim === 'harness'
+      : groupBy === 'harness'
         ? (Object.hasOwn(HARNESS_NAMES, it.id) ? HARNESS_NAMES[it.id as HarnessId] : it.id)
         : channelLabel(it.id)
   );
@@ -146,7 +147,7 @@ export function Overview({ data, heat, onHeat, onTip, feeNote }: {
         <Share title="按模型" items={data.byModel} label={(it) => modelLabel(it.id)} colors={modelColorMap} />
         <Share
           title={rightTitle}
-          right={<Seg label="分布维度" value={rightDim} options={[['tool', '按厂商'], ['harness', '按客户端'], ['channel', '按通道']]} onChange={setRightDim} />}
+          right={<Seg label="分布维度" value={groupBy} options={[['tool', '按厂商'], ['harness', '按客户端'], ['channel', '按通道']]} onChange={onGroupBy} />}
           items={rightItems}
           label={rightLabel}
           colors={rightColors}

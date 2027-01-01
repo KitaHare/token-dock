@@ -171,7 +171,7 @@ describe('数据核心的查询和价格（第二期）', () => {
       store: store as never, ingest, quota: quotaSvc as never, emit: () => {}, log: () => {}, now: () => now,
       pricing, analytics, pricingChanged, ...over,
     }, DEFAULT_SETTINGS);
-    return { host, pricing, analytics, pricingChanged };
+    return { host, pricing, analytics, pricingChanged, ingest };
   }
 
   it('启动时先读价格表缓存，再在后台按时间下载', async () => {
@@ -180,6 +180,34 @@ describe('数据核心的查询和价格（第二期）', () => {
     host.stop();
     expect(pricing.load).toHaveBeenCalledOnce();
     expect(pricing.syncIfDue).toHaveBeenCalledWith(false);
+  });
+
+  it.each(['成功', '失败'])('启动时的价格查询等本地缓存读取%s，不等联网和日志导入', async (result) => {
+    const { host, pricing, ingest } = makeHost();
+    let finish!: () => void;
+    const reading = new Promise<void>((resolve) => { finish = resolve; });
+    let source: PricingState['source'] = 'bundled';
+    pricing.state.mockImplementation(() => ({
+      source, lastSyncedAt: null, lastError: null, syncing: false, catalogSize: source === 'bundled' ? 1 : 2, rows: [],
+    }));
+    pricing.load.mockImplementation(async () => {
+      await reading;
+      if (result === '失败') throw new Error('缓存不可读');
+      source = 'litellm';
+    });
+    pricing.syncIfDue.mockReturnValue(new Promise(() => {}));
+    ingest.runFastPass.mockReturnValue(new Promise(() => {}));
+
+    void host.start();
+    const reply = vi.fn();
+    const query = host.query({ kind: 'pricing' }).then(reply);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(reply).not.toHaveBeenCalled();
+    finish();
+    await query;
+    expect(reply).toHaveBeenCalledWith(expect.objectContaining(result === '成功'
+      ? { source: 'litellm', catalogSize: 2 } : { source: 'bundled', catalogSize: 1 }));
+    host.stop();
   });
 
   it('仪表盘查询转给统计；价格页带上用过的模型', async () => {

@@ -111,6 +111,7 @@ export class CoreHost {
   private fastDone = false;
   private nextPoll = 0;
   private polling: Promise<void> | null = null;
+  private loadingPrices: Promise<void> | null = null;
   private readonly lastQuota = new Map<ProviderId, number>();
   private lastEmitted = '';
   private lastProgressEmit = 0;
@@ -143,14 +144,13 @@ export class CoreHost {
    * 某一家额度查得慢（比如 DeepSeek 等超时）不拖累今日用量和补历史（审查第 1 轮第 11 条）。
    */
   async start(): Promise<void> {
+    const { pricing } = this.deps;
+    if (pricing) this.loadingPrices = this.loadPrices(pricing);
     this.emit();
     // 价格表先读缓存（或内置兜底），小条一出数就带费用；下载在后台，到点才下
-    if (this.deps.pricing) {
-      try {
-        await this.deps.pricing.load();
-      } catch (err) {
-        this.deps.log(`读价格表出错：${errorName(err)}`);
-      }
+    if (this.loadingPrices) {
+      await this.loadingPrices;
+      this.loadingPrices = null;
       void this.syncPricing(false);
     }
     const t0 = this.now();
@@ -375,6 +375,14 @@ export class CoreHost {
     return this.harnessesReading;
   }
 
+  private async loadPrices(pricing: Pricing): Promise<void> {
+    try {
+      await pricing.load();
+    } catch (err) {
+      this.deps.log(`读价格表出错：${errorName(err)}`);
+    }
+  }
+
   /** 价格表到点就下载（R-011）；换了新表：重算费用、出数、通知仪表盘和设置。 */
   private async syncPricing(force: boolean): Promise<void> {
     const pricing = this.deps.pricing;
@@ -396,6 +404,7 @@ export class CoreHost {
   async query(q: CoreQuery): Promise<CoreQueryResult> {
     const { analytics, pricing } = this.deps;
     if (!analytics || !pricing) throw new Error('统计服务没准备好');
+    if (this.loadingPrices) await this.loadingPrices;
     switch (q.kind) {
       case 'overview':
         return analytics.overview();

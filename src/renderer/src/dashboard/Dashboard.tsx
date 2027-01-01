@@ -3,10 +3,10 @@
 // 第 21 轮：三个页签（概览 / 趋势 / 百分比），三路分开取数，改筛选只重查自己那一路（PLAN.md 2.2）。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, CircleAlert, Info, Minus, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { Check, CircleAlert, Minus, RefreshCw, RotateCcw, X } from 'lucide-react';
 import {
   DEFAULT_DASHBOARD_PREFS,
-  type DashboardPrefs, type DashboardTab, type ModelTier, type OverviewData, type OverviewHeatMetric,
+  type DashboardPrefs, type DashboardTab, type ModelTier, type OverviewData, type OverviewGroupBy, type OverviewHeatMetric,
   type ResizeEdge, type ShareData, type TrendsData, type TrendsQuery,
 } from '@shared/contracts';
 import { clampRangeToToday } from '@shared/date-range';
@@ -15,6 +15,7 @@ import { api } from '../state';
 import { Overview } from './Overview';
 import { Trends } from './Trends';
 import { tierOf } from './grouping';
+import { FeeHint } from './FeeHint';
 import { Share, type ShareQuery } from './Share';
 import type { ShowTip, Tip } from './shared';
 import './dashboard.css';
@@ -26,6 +27,7 @@ function isDefaultPrefs(p: DashboardPrefs): boolean {
   const d = DEFAULT_DASHBOARD_PREFS;
   return p.tab === d.tab
     && p.overviewHeat === d.overviewHeat
+    && p.overviewGroupBy === d.overviewGroupBy
     && p.trends.groupBy === d.trends.groupBy
     && p.trends.chart === d.trends.chart
     && p.trends.range === d.trends.range
@@ -81,6 +83,7 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [tab, setTab] = useState<Tab>(initialPrefs.tab);
   const [overviewHeat, setOverviewHeat] = useState<OverviewHeatMetric>(initialPrefs.overviewHeat);
+  const [overviewGroupBy, setOverviewGroupBy] = useState<OverviewGroupBy>(initialPrefs.overviewGroupBy);
   const [query, setQuery] = useState<TrendsQuery>(() => freshRange(initialPrefs.trends));
   // 还原默认时换 key 重建趋势页，连同图例筛选等页内状态一起清掉
   const [trendsKey, setTrendsKey] = useState(0);
@@ -108,7 +111,7 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
 
   // 三路各自只接收最后发出的那次结果；某一路失败不覆盖其他路、也不清掉自己已有的数据
   const seq = useRef({ overview: 0, trends: 0, share: 0 });
-  const prefs: DashboardPrefs = { tab, overviewHeat, trends: query, share: shareQuery };
+  const prefs: DashboardPrefs = { tab, overviewHeat, overviewGroupBy, trends: query, share: shareQuery };
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
   const persistPrefs = useCallback((next: DashboardPrefs) => {
@@ -287,6 +290,10 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
     setOverviewHeat(next);
     persistPrefs({ ...prefsRef.current, overviewHeat: next });
   }
+  function changeOverviewGroupBy(next: OverviewGroupBy) {
+    setOverviewGroupBy(next);
+    persistPrefs({ ...prefsRef.current, overviewGroupBy: next });
+  }
   function changeTrendsQuery(next: TrendsQuery) {
     setQuery(next);
     persistPrefs({ ...prefsRef.current, trends: next });
@@ -299,11 +306,13 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
     const d: DashboardPrefs = {
       tab: DEFAULT_DASHBOARD_PREFS.tab,
       overviewHeat: DEFAULT_DASHBOARD_PREFS.overviewHeat,
+      overviewGroupBy: DEFAULT_DASHBOARD_PREFS.overviewGroupBy,
       trends: { ...DEFAULT_DASHBOARD_PREFS.trends },
       share: { ...DEFAULT_DASHBOARD_PREFS.share },
     };
     setTab(d.tab);
     setOverviewHeat(d.overviewHeat);
+    setOverviewGroupBy(d.overviewGroupBy);
     setQuery(d.trends);
     setTrendsKey((k) => k + 1);
     setShareQuery(d.share);
@@ -346,24 +355,19 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
 
   // 概览上次读到的是空库、之后刷新失败，而趋势或百分比已经读到用量：不算全局空态（审查第 2 轮第 1 条）
   const othersUsed = (trends?.series.some((s) => s.tokens > 0) ?? false) || (share?.totalTokens ?? 0) > 0;
-  const empty = load === 'ready' && overview !== null && overview.totalTokens === 0 && !othersUsed;
+  const empty = load === 'ready' && overview !== null && overview.totalTokens === 0 && !overviewFailed && !othersUsed;
   // 概览第一次就没取到、但趋势或百分比取到了：照常显示页签，出错只放在概览页里（三路独立；审查第 1 轮第 3 条）
   const partial = load === 'error' && (trends !== null || share !== null);
   const bare = (load !== 'ready' && !partial) || empty;
   const gemini = overview?.gemini ?? { included: true, reason: null };
   const feeNote = (unpriced: string[], unknownTokens: number, extra = '') => footEl && createPortal(
-    // 费用说明平时收成一个小提示，鼠标移上去（或键盘聚焦）才展开全文和「去设置填写单价」
     <>
       {extra && <span>{extra}</span>}
-      <span className="feehint" tabIndex={0} aria-describedby="fee-pop">
-        <Info className="icon" aria-hidden="true" />
-        <span>费用为估算{unpriced.length > 0 ? ` · ${unpriced.length} 个模型缺单价` : ''}</span>
-        <span className="feepop" id="fee-pop" role="tooltip">
-          按公开 API 单价折算，不代表订阅实际支出。
-          {unknownTokens > 0 && <>含 {formatTokens(unknownTokens)} token 未记录模型名称，已计入用量但未计入费用。</>}
-          {unpriced.length > 0 && <>未计入 {unpriced.length} 个无单价模型（{unpriced.join('、')}）。<button className="linkbtn" onClick={() => api.openSettings('pricing')}>前往设置补充单价</button></>}
-        </span>
-      </span>
+      <FeeHint text={`费用为估算${unpriced.length > 0 ? ` · ${unpriced.length} 个模型缺单价` : ''}`}>
+        按公开 API 单价折算，不代表订阅实际支出。
+        {unknownTokens > 0 && <>含 {formatTokens(unknownTokens)} token 未记录模型名称，已计入用量但未计入费用。</>}
+        {unpriced.length > 0 && <>未计入 {unpriced.length} 个无单价模型（{unpriced.join('、')}）。<button className="linkbtn" onClick={() => api.openSettings('pricing')}>前往设置补充单价</button></>}
+      </FeeHint>
     </>,
     footEl,
   );
@@ -395,7 +399,7 @@ export function Dashboard({ initialPrefs = DEFAULT_DASHBOARD_PREFS }: { initialP
             <span><b>概览刷新失败</b>　下面是上次读到的数据。<button className="linkbtn" onClick={() => void fetchOverview()}>重新读取</button></span>
           </div>
         )}
-        {tab === 'overview' && overview && <Overview data={overview} heat={overviewHeat} onHeat={changeOverviewHeat} onTip={onTip} feeNote={feeNote} />}
+        {tab === 'overview' && overview && <Overview data={overview} heat={overviewHeat} onHeat={changeOverviewHeat} groupBy={overviewGroupBy} onGroupBy={changeOverviewGroupBy} onTip={onTip} feeNote={feeNote} />}
         {tab === 'overview' && !overview && (
           <div className="dempty" role="alert">
             <CircleAlert className="icon" aria-hidden="true" />
